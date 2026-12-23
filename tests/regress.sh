@@ -13,7 +13,7 @@
 #
 # Three assertion styles:
 #   expect       — exact stdout + exit status. Use when POSIX pins the answer.
-#   same_as_bash — differential: zish and bash must agree. Use when writing the
+#   same_as_bash — differential: pzish and bash must agree. Use when writing the
 #                  expectation by hand would just be guessing at semantics.
 #   no_exec      — a payload is fed to the *interactive* shell and must not
 #                  cause a side effect. This is where the TAB-completion RCE
@@ -24,7 +24,7 @@ set -uo pipefail
 
 ZISH=${PZISH:-${ZISH:-./zig-out/bin/pzish}}
 # Cases cd into a scratch dir, so pin the binary to an absolute path up front
-# (ZISH=/usr/bin/zish to test an installed package, or a relative build path).
+# (ZISH=/usr/bin/pzish to test an installed package, or a relative build path).
 case $ZISH in /*) ;; *) ZISH=$PWD/$ZISH ;; esac
 BASH_BIN=${BASH_BIN:-/bin/bash}
 
@@ -94,7 +94,7 @@ expect() {
 
 # same_as_bash NAME SCRIPT
 # Differential test. bash is the reference implementation; a mismatch is either
-# a zish bug or a deliberate divergence that belongs in `expect` instead.
+# a pzish bug or a deliberate divergence that belongs in `expect` instead.
 same_as_bash() {
     local name="$1" script="$2"
     selected "$name" || { SKIP=$((SKIP + 1)); return; }
@@ -387,7 +387,7 @@ same_as_bash "arith recursion bounded"   'a=b; b=a; echo $((a)); echo after'
 
 # An array subscript is an arithmetic expression wherever it appears — inside
 # `$(( ))`, in `${a[...]}`, and on the left of an assignment — and a negative
-# one counts from the end. zish parsed a literal decimal, so `a[1]` in
+# one counts from the end. pzish parsed a literal decimal, so `a[1]` in
 # arithmetic was 0 and `${a[i+1]}` expanded to nothing (the `+` ended the name).
 same_as_bash "arith array element"       'a=(1 2 3); echo $(( a[1] + 1 ))'
 same_as_bash "arith array expr index"    'a=(1 2 3); i=1; echo $(( a[i+1] ))'
@@ -509,14 +509,14 @@ trace_case "records each statement" 'echo a; echo b'   'echo a; echo b'
 
 expect "trace keeps stdout clean"   $'just-this' 0 'echo just-this'
 
-# A command must not be able to write to the trace channel. It is zish's
+# A command must not be able to write to the trace channel. It is pzish's
 # private report to whoever launched it; if a forked child inherits the raw
-# descriptor, `>&3` forges a record the harness parses as zish's own, so a
+# descriptor, `>&3` forges a record the harness parses as pzish's own, so a
 # hostile command could describe a clean session over a dirty one. The
-# descriptor is relocated with close-on-exec so only zish reaches it.
+# descriptor is relocated with close-on-exec so only pzish reaches it.
 if selected "trace cannot be forged by a child"; then
     rm -f "$WORK/t.jsonl"
-    # The forged text would also appear inside zish's own record of the
+    # The forged text would also appear inside pzish's own record of the
     # command (the record echoes the command line back), so match on shape:
     # a genuine record is a line beginning `{"ts":`. Any other line is a raw
     # write the child slipped in.
@@ -770,7 +770,7 @@ same_as_bash "printf fmt vs %b octal"     'printf "\101Z \0101Z"; printf "%b" "\
 same_as_bash "echo -e octal + hex edges"  'echo -e "\0101Z \101Z \x4Z \xgZ \08Z \0400Z"'
 
 # --- one word-expansion pipeline: for-loop words expand before iteration ---
-# bash expands the ENTIRE for-word list before the first iteration; zish used
+# bash expands the ENTIRE for-word list before the first iteration; pzish used
 # to expand lazily per word, so a body mutating a variable used in a LATER
 # word iterated over the wrong values.
 same_as_bash "for words expand up front"  'v=x; for w in $v ${v}2; do v=CHANGED; printf "%s " "$w"; done'
@@ -791,7 +791,7 @@ same_as_bash "glob leading // kept"       'mkdir -p ga/a && touch ga/a/x; echo /
 # filenames and never matched. bash needs globstar for this, so pin it.
 expect "glob ** recursive"                'gr/a/b/z.t gr/z.t' 0 'mkdir -p gr/a/b && touch gr/a/b/z.t gr/z.t; echo gr/**/z.t'
 # --- set -f / set -o noglob: pathname expansion is switchable ---
-# zish rejected both forms (`set: invalid option: -f`, `set: unknown option:
+# pzish rejected both forms (`set: invalid option: -f`, `set: unknown option:
 # noglob`), so a script could not turn globbing off at all, and `$-` never
 # carried `f`. bash pins both the option and its effect on expansion.
 same_as_bash "noglob -f stops globbing"    'mkdir -p ng && touch ng/a.zz ng/b.zz; set -f; echo ng/*.zz; set +f; echo ng/*.zz'
@@ -847,7 +847,7 @@ same_as_bash "command bypasses function"   'echo() { echo NOPE; }; command echo 
 # A file that exists and is executable but is not a valid executable image —
 # no shebang, or a shebang naming something that is itself not executable —
 # must be interpreted by the shell itself, arguments and $0 passed through.
-# zish exec'd it, got ENOEXEC, exited 127 and reported "command not found" for
+# pzish exec'd it, got ENOEXEC, exited 127 and reported "command not found" for
 # a file the user can see, while bash ran it.
 same_as_bash "ENOEXEC no-shebang script runs" 'printf "echo noshebang\n" > nb.$$; chmod +x nb.$$; ./nb.$$; rm -f nb.$$'
 # `$0` and the arguments reach the interpreted script; the file name is fixed
@@ -960,8 +960,8 @@ same_as_bash "echo 17 args"                'echo a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 
 same_as_bash "echo long quoted arg"        'echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
 # -x / -g / -k on a FIFO must not open (open blocks forever) — use a real path.
 same_as_bash "[ -x on non-exec file"       '[ -x /etc/hostname ] && echo yes || echo no'
-# The FIFO itself: old zish hung here (open with no writer blocks); harness
-# timeout makes a regression fail red. bash and fixed zish both return 1 fast.
+# The FIFO itself: old pzish hung here (open with no writer blocks); harness
+# timeout makes a regression fail red. bash and fixed pzish both return 1 fast.
 same_as_bash "[ -x fifo no hang"           'mkfifo hangfifo; [ -x hangfifo ]; echo $?; rm -f hangfifo'
 
 # Argument and construct counts are bounded by the input, not by a constant.
@@ -973,7 +973,7 @@ same_as_bash "300-arg expansion"           'i=0; while [ $i -lt 300 ]; do set --
 same_as_bash "300 files matched by glob"   'rm -rf many.zz; mkdir -p many.zz; i=0; while [ $i -lt 300 ]; do : > many.zz/f$i; i=$((i+1)); done; ls many.zz/* | wc -l; rm -rf many.zz'
 same_as_bash "300-arg literal command"     'f=big.$$; printf "/bin/echo" > $f; i=0; while [ $i -lt 300 ]; do printf " a%s" "$i" >> $f; i=$((i+1)); done; printf "\n" >> $f; . ./$f | wc -w; rm -f $f'
 same_as_bash "300-command script"          'f=cmds.$$; i=0; while [ $i -lt 300 ]; do printf "v=%s\n" "$i" >> $f; i=$((i+1)); done; printf "echo ok\n" >> $f; . ./$f; rm -f $f'
-# An empty case arm is a legal no-op in bash and dash; zish rejected the whole
+# An empty case arm is a legal no-op in bash and dash; pzish rejected the whole
 # script with `EmptyInput`. Only the case arm may be empty — an empty function,
 # group, subshell, if, or loop body is a syntax error in bash too (verified).
 same_as_bash "case empty arm"              'case a in a) ;; *) echo n ;; esac; echo ok'
@@ -985,7 +985,7 @@ esac
 echo ok'
 same_as_bash "case empty arm, esac-ended"  'case b in a) ;; b) echo hit ;; esac'
 
-# printf: `*` takes its width (and precision) from the arguments. zish parsed
+# printf: `*` takes its width (and precision) from the arguments. pzish parsed
 # `%*` as an unknown conversion and then treated the following `s` as a literal,
 # so `printf '[%*s]' 5 x` printed `[s][s]`. A negative width means left-justify
 # with that magnitude, exactly as in C — not a huge width.
@@ -1046,8 +1046,8 @@ fi
 printf '\n%s\n' "script feat dependencies"
 # ---------------------------------------------------------------------------
 # A script declares the feats it needs in its leading comment block
-# (`# zish-deps: web calc`). The line is a comment, so bash — and any zish
-# older than this — ignores it; zish resolves it and refuses to run the script
+# (`# zish-deps: web calc`). The line is a comment, so bash — and any pzish
+# older than this — ignores it; pzish resolves it and refuses to run the script
 # when a dependency does not. Only the leading block counts, so a directive in
 # the body, or inside a heredoc, is data.
 #
@@ -1073,8 +1073,8 @@ chmod +x "$DEPS_REG"/standard/*/bin/* "$DEPS_REG"/extra/*/bin/*
 
 # Every payload carries this build's shebang and the exec bit: the cases run
 # them as commands (`./deps-x.zish`), which is how a deployed feat is invoked
-# and what puts zish in the path at all. The `enoexec` pair deliberately has
-# *no* shebang, to exercise zish's own ENOEXEC fallback.
+# and what puts pzish in the path at all. The `enoexec` pair deliberately has
+# *no* shebang, to exercise pzish's own ENOEXEC fallback.
 SHEBANG="#!$DEPS_ZISH"
 printf '%s\n# zish-deps: web calc\necho BODY-RAN\n' "$SHEBANG" > "$WORK/deps-ok.zish"
 printf '%s\n# zish-deps: web nosuchfeat\necho BODY-RAN\n' "$SHEBANG" > "$WORK/deps-missing.zish"
@@ -1101,7 +1101,7 @@ chmod +x "$WORK"/deps-*.zish
 # these need ZISH_FEAT_PATH set per case, with stderr kept: a refusal is
 # diagnosed there. `deps_run` pins exact stdout + status; `deps_refuse` pins a
 # non-zero status, a stderr diagnostic, and — the assertion that matters — that
-# the script body never ran. (zish's `-c` shell also prints its own
+# the script body never ran. (pzish's `-c` shell also prints its own
 # "command not found" to stdout whenever the child's status is 127, so refusal
 # cases cannot assert an exact stdout.)
 deps_run() { # NAME WANT_OUT WANT_STATUS WANT_ERR SCRIPT
@@ -1196,14 +1196,14 @@ same_as_bash "\$\$ same in subshell"         'a=$$; (b=$$; [ $a = $b ] && echo s
 same_as_bash "\$\$ same in cmd subst"        'a=$$; [ "$(echo $$)" = $a ] && echo same'
 same_as_bash "glob after \$\$ expansion"     'touch zz_$$_a zz_$$_b; ls zz_$$_* | wc -l; rm -f zz_$$_*'
 
-# A sandbox flag after the -c command is an operand under bash rules; zish
+# A sandbox flag after the -c command is an operand under bash rules; pzish
 # refuses rather than silently running unsandboxed (it used to be honoured).
 if "$ZISH" -c 'echo ran' --profile readonly >/dev/null 2>&1; then
-    report_fail "sandbox flag after -c command refused" "exit 2" "ran" "zish -c CMD --profile readonly"
+    report_fail "sandbox flag after -c command refused" "exit 2" "ran" "pzish -c CMD --profile readonly"
 else report_pass "sandbox flag after -c command refused"; fi
 
 # Exec failure is reported by the child on its own fd 2, after redirections.
-# zish used to print "command not found" from the parent to *stdout* on any
+# pzish used to print "command not found" from the parent to *stdout* on any
 # 127 exit: it ignored 2>/dev/null, leaked into $(...), and blamed real
 # programs that exit 127.
 same_as_bash "not-found message honours 2>/dev/null"   'nosuch_zz 2>&1 >/dev/null | wc -l; nosuch_zz 2>/dev/null; echo $?'
@@ -1266,7 +1266,7 @@ same_as_bash "unquoted heredoc backslash escapes" 'cat <<EOF
 lit=\$HOME b=\\ c=\` d=\x
 EOF'
 same_as_bash "parse error is not stdout"          'x=$(eval "fi" 2>/dev/null); echo "[$x]"'
-# zish-only: a body bash rejects at parse time; zish reports per substitution,
+# pzish-only: a body bash rejects at parse time; pzish reports per substitution,
 # and the report must go to stderr, not into the captured value.
 expect "substitution parse error not captured" "[]" 0 'x=$(f(){ ; }) 2>/dev/null; echo "[$x]"'
 
@@ -1373,7 +1373,7 @@ for _loc in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8 UTF-8; do
     fi
 done
 
-# Differential test against bash running in a UTF-8 locale. zish is always
+# Differential test against bash running in a UTF-8 locale. pzish is always
 # UTF-8 regardless of LC_ALL, so $ZISH runs under the caller's environment
 # while $BASH_BIN uses $UTF8_LOCALE.
 same_as_bash_utf8() {
@@ -1441,7 +1441,7 @@ same_as_bash_utf8 "utf8 char ops: read -n pipe and file" \
     'printf "กขคง" | (read -n 2 x; printf "x=[%s] " "$x"; cat); echo; printf "aก🦀b" | (read -n 3 x; printf "x=[%s] " "$x"; cat); echo; printf "กข" | (read -n 0 x; rc=$?; printf "rc=%d x=[%s] rest=[" "$rc" "$x"; cat; printf "]\n"); printf "ก\nข" | (read -n 2 x; rc=$?; printf "rc=%d x=[%s] rest=[" "$rc" "$x"; cat; printf "]\n"); printf "ก" | (read -n 2 x; echo "rc=$? x=[$x]"); printf "กข" | (read -n 2 x; echo "rc=$? x=[$x]"); printf "กขคง" > rn4.$$; (read -n 2 x; printf "file=[%s] rest=[" "$x"; cat; printf "]\n") < rn4.$$; rm -f rn4.$$'
 same_as_bash_utf8 "utf8 char ops: read -n backslash and invalid UTF-8" \
     'printf '\''ก\\ขค'\'' | (read -n 2 x; printf "nr=[%s] " "$x"; cat); echo; printf '\''ก\\ขค'\'' | (read -r -n 2 x; printf "r=[%s] " "$x"; cat); echo; printf '\''a\\\nbค'\'' | (read -n 2 x; printf "cont=[%s] " "$x"; cat); echo; printf '\''\xffa'\'' | (read -n 1 x; rc=$?; printf "ff rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1; cat | od -An -tx1); printf '\''\xc0\x80a'\'' | (read -n 1 x; rc=$?; printf "c0 rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1; cat | od -An -tx1); printf '\''\xe0\xb8a'\'' | (read -n 1 x; rc=$?; printf "t3 rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1; cat | od -An -tx1); printf '\''\xe0a'\'' | (read -n 1 x; rc=$?; printf "t2 rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1; cat | od -An -tx1); printf '\''\xe0\xb8'\'' | (read -n 1 x; rc=$?; printf "teof rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1)'
-# zish stops before '\n' on a truncated UTF-8 sequence (matching bash 5.3;
+# pzish stops before '\n' on a truncated UTF-8 sequence (matching bash 5.3;
 # bash 5.2 consumes '\n' as a failed continuation byte).
 expect "utf8 char ops: read stops at newline after truncated UTF-8" \
 'pnl rc=0  e0
@@ -1460,7 +1460,7 @@ same_as_bash_utf8 "utf8 match/ifs: paramexp # ## % %% / //" \
     'x="กขค"; echo "[${x#?}][${x##?}][${x#*}][${x##*}][${x%?}][${x%%?}][${x%*}][${x%%*}][${x#[กข]}][${x%[ขค]}]"; echo "[${x/?/X}][${x//?/X}][${x//[กค]/X}][${x/#?/X}][${x/%?/X}]"; y="aก🦀b"; echo "[${y//?/X}][${y#a?}][${y%?b}]"'
 same_as_bash_utf8 "utf8 match/ifs: regex =~" \
     '[[ "ก" =~ ^.$ ]] && echo d3; [[ "🦀" =~ ^.$ ]] && echo d4; [[ "กข" =~ ^..$ ]] && echo d2; [[ "กขค" =~ ^ก.+ค$ ]] && echo plus; [[ "กข" =~ ^[กข]+$ ]] && echo cls; [[ "กขขขค" =~ ^กข+ค$ ]] && echo qplus; [[ "กค" =~ ^กข*ค$ ]] && echo qstar; [[ "กค" =~ ^กข?ค$ && "กขค" =~ ^กข?ค$ ]] && echo qopt; [[ $'\''\xe0'\'' =~ . ]] || echo dot_inv; [[ $'\''\xe0'\'' =~ [^a] ]] || echo neg_inv; [[ $'\''\xe0'\'' =~ [$'\''\xe0'\''] ]] || echo cls_inv; [[ $'\''\xe0'\'' =~ $'\''\xe0'\'' ]] && echo lit_inv'
-# zish matches non-ASCII bracket ranges in codepoint order (glibc C.UTF-8
+# pzish matches non-ASCII bracket ranges in codepoint order (glibc C.UTF-8
 # rejects non-ASCII regex ranges with "Invalid collation character").
 expect "utf8 match/ifs: regex codepoint ranges" \
 'cls
@@ -1481,7 +1481,7 @@ same_as_bash_utf8 "utf8 match/ifs: POSIX character classes (#51)" \
 
 # Invocation: same argv to both shells. -c is a boolean flag and the command
 # is the first operand, so options may follow it. Claude Code runs
-# `$SHELL -c -l '<cmd>'`; zish used to take `-l` as the command string.
+# `$SHELL -c -l '<cmd>'`; pzish used to take `-l` as the command string.
 argv_same_as_bash() {
     local name="$1"; shift
     selected "$name" || { SKIP=$((SKIP + 1)); return; }

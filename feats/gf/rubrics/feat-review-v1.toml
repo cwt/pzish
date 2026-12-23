@@ -1,4 +1,4 @@
-# feat-review-v1 — the rubric a reviewer agent scores a zish feat against.
+# feat-review-v1 — the rubric a reviewer agent scores a pzish feat against.
 #
 # Adapted from SmellBench's 4-dimension LLM-as-Judge rubric (Lin et al.),
 # renamed for feats. A feat is a small standalone tool the shell may exec, so

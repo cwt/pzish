@@ -13,7 +13,7 @@
 - `gf screen <dir>` to run the jevx rubric screen on a source package directory, plus the `benchmark/screen` corpus and threshold harness.
 
 ### fixed
-- Non-interactive `zish -c` and scripts running under a controlling `/dev/tty` no longer touch terminal job control or stop children with `SIGTTOU` (`rc=150`) (#39).
+- Non-interactive `pzish -c` and scripts running under a controlling `/dev/tty` no longer touch terminal job control or stop children with `SIGTTOU` (`rc=150`) (#39).
 - Comment-only `-c` strings, `eval` inputs, and sourced scripts are a valid no-op (status 0) instead of `error.EmptyInput` (#40).
 - Leading or consecutive semicolons (`; echo hi`, `echo hi; ; echo bye`) are syntax errors instead of being silently skipped; `for`/`select` accept newlines after `;` before `do` (#41).
 - `{` and `}` follow POSIX/bash reserved-word rules: `{ echo hi }` requires a separator before `}`, `echo {` / `echo }` / `echo }a` treat braces as literal arguments, and unmatched `{` inside a word no longer swallows whitespace (#42).
@@ -37,7 +37,7 @@
 ## v0.26.0
 
 ### fixed
-- `-c` is a flag and the command is the first operand, so `zish -c -l CMD` and `zish -lc CMD` work as in bash (#9). `--profile` directly after the command string is refused.
+- `-c` is a flag and the command is the first operand, so `pzish -c -l CMD` and `pzish -lc CMD` work as in bash (#9). `--profile` directly after the command string is refused.
 - Exec failures are reported by the command on its own stderr, after its redirections, with 126/127 as in bash (#10, #11).
 - `hash NAME` is silent and fails on a miss (#12). `exec -a NAME` and `exec -l` (#13).
 - Quoting inside a word: quoted parts of a mixed word are not split or globbed, and `${x+word}` operands keep their own quoting, so `${1+"$@"}` works (#14, #15).
@@ -55,12 +55,12 @@
 - A quoted glob character next to an unquoted one (`"app/[id]"/*`) matches literally and the word still globs (#35).
 
 ### added
-- `shopt` for the options zish implements: `expand_aliases`, `nullglob`, and turning `extglob` off. Other names are an error, not a silent no-op (#29).
+- `shopt` for the options pzish implements: `expand_aliases`, `nullglob`, and turning `extglob` off. Other names are an error, not a silent no-op (#29).
 
 ### changed
-- Aliases expand only in interactive shells or after `shopt -s expand_aliases`, as in bash. Scripts and `zish -c` that relied on aliases need that line (#31).
+- Aliases expand only in interactive shells or after `shopt -s expand_aliases`, as in bash. Scripts and `pzish -c` that relied on aliases need that line (#31).
 
-zish now works as Claude Code's shell (`CLAUDE_CODE_SHELL` pointing at a symlink named `bash`).
+pzish now works as Claude Code's shell (`CLAUDE_CODE_SHELL` pointing at a symlink named `bash`).
 
 ## v0.25.5
 
@@ -107,7 +107,7 @@ zish now works as Claude Code's shell (`CLAUDE_CODE_SHELL` pointing at a symlink
 
 ### added
 - `# zish-deps: web calc` in a script's header names the feats it needs. If one
-  is missing, zish refuses to run the script (status 127) and says which.
+  is missing, pzish refuses to run the script (status 127) and says which.
   `feat deps <file>` checks statically, and `feat need <name>` checks at runtime.
 
 ### fixed
@@ -148,14 +148,14 @@ zish now works as Claude Code's shell (`CLAUDE_CODE_SHELL` pointing at a symlink
 - `feat` errors print the usage line.
 
 ### changed
-- The AUR package ships the standard feats in `/usr/share/zish/feats`.
+- The AUR package ships the standard feats in `/usr/share/pzish/feats`.
 
 ## v0.23.0
 
 ### added
 - `feats/lib/feat.zig`, a shared helper library for feats.
 - `bus` feat: a durable message log between agents.
-- `feat list --json`, `session list --json`, `zish --version --json`.
+- `feat list --json`, `session list --json`, `pzish --version --json`.
 - `agent --turns N`.
 
 ### fixed

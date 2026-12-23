@@ -1,9 +1,9 @@
 #!/bin/bash
 
-# Memory usage profiler for zish
+# Memory usage profiler for pzish
 # Tracks RSS, heap allocations, and memory efficiency
 
-echo "=== ZISH MEMORY PROFILE ==="
+echo "=== PZISH MEMORY PROFILE ==="
 
 # Function to measure memory usage
 measure_memory() {
@@ -20,15 +20,15 @@ measure_memory() {
 
 # Test various commands
 echo "1. Basic startup (exit immediately):"
-measure_memory "./zig-out/bin/zish" "exit" "zish startup"
+measure_memory "./zig-out/bin/pzish" "exit" "pzish startup"
 measure_memory "bash" "-c exit" "bash startup"
 
 echo "2. Simple echo command:"
-measure_memory "./zig-out/bin/zish" "echo hello" "zish echo"
+measure_memory "./zig-out/bin/pzish" "echo hello" "pzish echo"
 measure_memory "bash" "-c 'echo hello'" "bash echo"
 
 echo "3. Directory operations:"
-measure_memory "./zig-out/bin/zish" "pwd" "zish pwd"
+measure_memory "./zig-out/bin/pzish" "pwd" "pzish pwd"
 measure_memory "bash" "-c pwd" "bash pwd"
 
 echo "4. Memory efficiency analysis:"
@@ -39,7 +39,7 @@ echo "✓ SIMD operations process 32 bytes per instruction"
 
 # Check binary size
 echo "5. Binary size comparison:"
-ls -lh ./zig-out/bin/zish | awk '{print "zish binary: " $5}'
+ls -lh ./zig-out/bin/pzish | awk '{print "pzish binary: " $5}'
 ls -lh /bin/bash | awk '{print "bash binary: " $5}'
 
 echo

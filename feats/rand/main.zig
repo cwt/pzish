@@ -3,7 +3,7 @@
 //   rand -j PCT         uniform integer in [-PCT, +PCT] (size jitter)
 //   rand -p PCT         true with probability PCT% (exit 0) else false (exit 1)
 //
-// Why a feat: `$RANDOM` is unbound in zish, `16#hex` does not parse, and the
+// Why a feat: `$RANDOM` is unbound in pzish, `16#hex` does not parse, and the
 // nanosecond clock is not a random source — a schedule that leans on it is
 // pretending. std.crypto.random is a CSPRNG seeded from the OS.
 const std = @import("std");

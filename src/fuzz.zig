@@ -1,4 +1,4 @@
-//! Fuzz targets for zish.
+//! Fuzz targets for pzish.
 //!
 //!   zig build fuzz            run every target once (randomized sweep)
 //!   zig build fuzz --fuzz     coverage-guided search (see TOOLCHAIN NOTE)
@@ -57,7 +57,7 @@
 //! Never point a fuzzer at the executor. A coverage-guided fuzzer optimises
 //! for reaching new code, and the new code behind `evaluateCommand` is
 //! `execvpeZ`. It would synthesise `rm -rf ~` and run it, on your machine,
-//! with your permissions. For end-to-end coverage drive `zish -c` from
+//! with your permissions. For end-to-end coverage drive `pzish -c` from
 //! tests/regress.sh, inside a container.
 //!
 //! What these targets look for: index out of bounds, unsigned underflow
@@ -360,9 +360,3 @@ test "sweep: nested braces and subshells" {
         coreParser(buildNested(&buf, depth, "( ", " )"));
     }
 }
-
-// GGUF fuzz targets were removed with src/inference/. They guarded a parser
-// for attacker-supplied model files — the single most hostile input the shell
-// accepted, and where this suite found a real unbounded allocation. Deleting
-// the parser removes the attack surface outright, which is strictly better
-// than fuzzing it.

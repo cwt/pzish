@@ -32,7 +32,7 @@ const MoveCursorAction = input_mod.MoveCursorAction;
 const WordBoundary = input_mod.WordBoundary;
 
 // POSIX getsid — session id of a process (0 = calling process); same extern the
-// shell uses to tell a login/session-leader zish from one running as a job.
+// shell uses to tell a login/session-leader pzish from one running as a job.
 extern "c" fn getsid(pid: std.c.pid_t) std.c.pid_t;
 
 pub fn handleAction(self: *Shell, action: Action) !void {
@@ -79,14 +79,10 @@ pub fn handleAction(self: *Shell, action: Action) !void {
             }
         },
 
-        .cancel_agent => {
-            // The embedded agent was removed; Ctrl+G is now a no-op.
-        },
-
         .suspend_shell => {
             // Ctrl+Z at the prompt. Suspending the shell only makes sense
-            // when zish itself runs as a job under a parent job-control
-            // shell. When zish is the session leader (login shell, top-level
+            // when pzish itself runs as a job under a parent job-control
+            // shell. When pzish is the session leader (login shell, top-level
             // shell on a pty) there is no parent shell to return to — the
             // self-suspend dance just echoed "^Z" and garbled the redraw.
             // bash ignores SIGTSTP for itself and does nothing here; so do

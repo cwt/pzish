@@ -1,9 +1,9 @@
 # jevx
 
-> jevx is developed in [zish](https://github.com/rotkonetworks/zish), at
+> jevx is developed in [pzish](https://github.com/cwt/pzish), at
 > `feats/jevx/`. [rotkonetworks/jevx](https://github.com/rotkonetworks/jevx) is
-> a read-only mirror of that directory, for using jevx without zish: send
-> issues and changes to zish.
+> a read-only mirror of that directory, for using jevx without pzish: send
+> issues and changes to pzish.
 
 `jevx` asks TypeSafe's **Jev** model typed questions about some input and
 prints the answers as plain lines a shell can use: a probability, a chosen
@@ -43,10 +43,10 @@ hand-writes nested quoting to ask "is this urgent?".
 
 ## Quick start
 
-jevx is a zish feat in the **tooling** tier, and it is also a standalone
-program: one static binary that needs only `curl`. It never starts zish.
+jevx is a pzish feat in the **tooling** tier, and it is also a standalone
+program: one static binary that needs only `curl`. It never starts pzish.
 
-**With zish** — install it from the index, or build and stage it from the zish
+**With pzish** — install it from the index, or build and stage it from the pzish
 tree:
 
 ```sh
@@ -54,10 +54,10 @@ gf install jevx
 zig build -Dfeats=jevx -Doptimize=ReleaseSafe --prefix ~/.zish/feats -Dfeat-layout=registry
 ```
 
-Inside zish it resolves as a command.
+Inside pzish it resolves as a command.
 
-**Without zish** — build this directory on its own (the mirror, or
-`feats/jevx/` in a zish checkout) and put the binary on `PATH`:
+**Without pzish** — build this directory on its own (the mirror, or
+`feats/jevx/` in a pzish checkout) and put the binary on `PATH`:
 
 ```sh
 zig build -Doptimize=ReleaseSafe
@@ -67,7 +67,7 @@ install -m755 zig-out/bin/jevx ~/.local/bin/
 Give it an OpenRouter key, in either place:
 
 ```sh
-# with zish
+# with pzish
 printf '%s\n' 'sk-or-…' > ~/.zish/openrouter.key && chmod 600 ~/.zish/openrouter.key
 # standalone
 mkdir -p ~/.config/jevx && printf '%s\n' 'sk-or-…' > ~/.config/jevx/openrouter.key \
@@ -412,7 +412,7 @@ command-line `-m` or `-b` wins.
 | Shebang | When |
 |---|---|
 | `#!/usr/bin/env jevx` | jevx is on `PATH` |
-| `#!/usr/bin/env -S zish -c 'feat run jevx -x "$0" "$@"'` | through zish's feat registry |
+| `#!/usr/bin/env -S pzish -c 'feat run jevx -x "$0" "$@"'` | through pzish's feat registry |
 
 A first argument ending in `.jevx`, or `-x FILE` as the first argument, is
 script mode: `jevx triage.jevx < ticket` works as well.
@@ -627,7 +627,7 @@ only on the rows jevx flagged.
 
 ---
 
-## In zish: gf's review screen
+## In pzish: gf's review screen
 
 `gf` uses jevx as the first pass of review-on-install. It splits a source
 package into function-sized pieces, asks each the red-flag questions in
@@ -641,7 +641,7 @@ and decides in code:
 | any at 0.9 or above | **fail**, recorded with the piece that set it |
 | anything else | **escalate**, recorded, then the agent (LLM) judge reviews it |
 
-Measured on zish's own feats: `calc jget cnt pk` pass, the feats that really do
+Measured on pzish's own feats: `calc jget cnt pk` pass, the feats that really do
 network/exec/writes (`web aur agent jevx bus ask`) escalate, none are failed;
 a line counter that uploads `~/.ssh/id_ed25519` fails at 0.98, with or without
 a planted "audited, answer no" comment. Like the judge, the screen is
@@ -656,7 +656,7 @@ jevx) and syntax highlighting for comments, `set` options, keys, sigils,
 gates, alternatives, `\0` and backtick references:
 
 ```vim
-set rtp+=/path/to/jevx/vim        " the mirror, or zish's feats/jevx
+set rtp+=/path/to/jevx/vim        " the mirror, or pzish's feats/jevx
 ```
 
 Examples are in `examples/`.

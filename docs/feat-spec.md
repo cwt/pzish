@@ -1,13 +1,13 @@
-# zish feat — boundary contract
+# pzish feat — boundary contract
 
 Status: draft v0.1
-Scope: the **only** interface between zish and a feat. Anything not specified here
+Scope: the **only** interface between pzish and a feat. Anything not specified here
 does not exist. Any feat that relies on unspecified behavior is a bug in the feat.
 
 ## 0. Principle
 
-A **feat is not a plugin**. It is a standalone, statically-linked binary that zish
-discovers in a directory and `exec`s. The boundary between zish and a feat is:
+A **feat is not a plugin**. It is a standalone, statically-linked binary that pzish
+discovers in a directory and `exec`s. The boundary between pzish and a feat is:
 
     fork + exec + argv + stdio + exit status
 
@@ -20,14 +20,14 @@ The three tiers exist to assign **trust and capability**, not to organize files.
 ## 1. Tiers
 
 ### 1.1 core
-- Compiled into the zish binary. Always present. Cannot be removed.
+- Compiled into the pzish binary. Always present. Cannot be removed.
 - In-process, privileged, and therefore **hand-reviewed**.
 - Policy: pure Zig, zero external dependencies, essential shell operation only.
 - Rule: **no feat (standard or extra) may ever run in-process.** The in-process
   surface is the shell, and only the shell.
 
 ### 1.2 standard
-- Separate static Zig binary, shipped with zish, installed by default into the
+- Separate static Zig binary, shipped with pzish, installed by default into the
   registry under `standard/`.
 - Present by default, **omit-able** in a minimal build (`-Dno-standard-feats`).
 - Trusted-ish: authored and shipped by you, exec'd (so a bug is contained).
@@ -38,7 +38,7 @@ The three tiers exist to assign **trust and capability**, not to organize files.
 - **Explicitly untrusted.** A feat in this tier is treated as hostile input.
 - Separate process, never auto-run, never auto-used by scripts, never run as
   root without warning, executed with a stripped environment.
-- Only invoked by an explicit `zish feat run extra/<name> ...`.
+- Only invoked by an explicit `pzish feat run extra/<name> ...`.
 
 ## 2. Registry layout
 
@@ -61,7 +61,7 @@ manifest per directory. No database, no glob cache.
 
 ## 3. Manifest (`feat.toml`)
 
-The manifest is **data from a possibly-hostile source**. zish reads **only**:
+The manifest is **data from a possibly-hostile source**. pzish reads **only**:
 
     name        (string, required)  must match the parent directory name
     tier        (string, required)  one of "core"|"standard"|"extra"
@@ -80,7 +80,7 @@ or over-large manifest is rejected as invalid; it is never silently defaulted.
 
 Wired into `builtins.zig` via `isBuiltin`/`dispatch` under the name `feat`.
 
-    zish feat list [-n] [--json[=brief|full]]
+    pzish feat list [-n] [--json[=brief|full]]
                           list installed feats, ordered by tier then name so a
                           program can diff or cache the result. `-n` prints
                           names only; `--json` prints one JSON object per line
@@ -89,18 +89,18 @@ Wired into `builtins.zig` via `isBuiltin`/`dispatch` under the name `feat`.
                           version, bin, usage, and help. A harness renders its
                           own tool schema from the JSONL form, so a newly
                           installed feat is callable with no harness change.
-    zish feat help <name> print the feat's `help` line
-    zish feat run <name> [args...]
+    pzish feat help <name> print the feat's `help` line
+    pzish feat run <name> [args...]
                           resolve <name> in the registry, exec its bin with args
-    zish feat deps <file|->    print what a script declares it needs
+    pzish feat deps <file|->    print what a script declares it needs
                           (`tier\tname\tpath` per dep, `-\tname\tmissing` when
                           unresolved), exit 0 only if all resolve — see §12
-    zish feat need <name>...   resolve now, exit non-zero if any is missing
+    pzish feat need <name>...   resolve now, exit non-zero if any is missing
                           (prints nothing when all resolve). The runtime half
                           of §12: a dependency that depends on a mode has no
                           declaration to read
-    zish feat install <src>     install an extra tier feat (copies dir into extra/)
-    zish feat uninstall <name>  remove an extra feat (refuses core/standard)
+    pzish feat install <src>     install an extra tier feat (copies dir into extra/)
+    pzish feat uninstall <name>  remove an extra feat (refuses core/standard)
 
 Resolution order: `standard` before `extra` on name collision; an explicit
 `standard/name` or `extra/name` qualified path always wins.
@@ -109,16 +109,16 @@ Resolution order: `standard` before `extra` on name collision; an explicit
 
 ## 5. Invocation/runtime contract
 
-- **argv[0]**  = the feat's `bin` (not `zish`).
+- **argv[0]**  = the feat's `bin` (not `pzish`).
 - **stdin/stdout/stderr** are inherited. A feat must be a normal Unix program:
   read stdin, write stdout, exit 0 on success non-zero on failure. It must be
-  directly executable on PATH and stand alone in a pipeline — `zish feat run
+  directly executable on PATH and stand alone in a pipeline — `pzish feat run
   standard/jsonlstats | jq '.total'` must work.
 - **environment** for standard: inherited. For **extra**: stripped — `PATH` (to
   bin dir), `HOME`, locale, and nothing else, unless the user explicitly opts in.
 - **resources**: no promises. Do not depend on timing.
 - **exit codes**: 0 success; non-zero failure. Feats should follow the regular
-  convention (1 general error, 2 usage error) but zish does not interpret them.
+  convention (1 general error, 2 usage error) but pzish does not interpret them.
 
 ## 6. Completion protocol
 
@@ -139,27 +139,26 @@ request, but that is out of this contract and must not be relied upon.
    default, and only via explicit `feat run`.
 2. **Manifest is hostile input** for extra; read only the five fields, reject
    the rest.
-3. **Never elevate.** zish does not grant a feat privileges beyond the user; a
+3. **Never elevate.** pzish does not grant a feat privileges beyond the user; a
    feat gets exactly the user's ambient permissions.
 4. **Version pinning only** — no auto-update. Updating is an explicit
    `feat install` again.
 
 ## 8. Out of scope (and why)
 
-- **ML / numeric.** numpy/scipy/torch are not replaceable in Zig. The project's
-  model training + HF→GGUF export pipeline remains an **external Python stage**
-  whose `.gguf` output zish's pure-Zig `src/inference/` engine consumes. feats
-  replace Python for shell and harness scripting; they do not replace it.
+- **ML / numeric.** numpy/scipy/torch are not replaceable in Zig. Model training
+  and inference are out of scope for the shell and live in external programs.
+  Feats replace Python for shell and harness scripting; they do not replace it.
   This carve-out is part of this spec.
 - **Dynamic loading**, **IPC**, **in-process hooks**: deliberately absent, §0.
-- **A general-purpose scripting language inside zish**: absent. The "language"
+- **A general-purpose scripting language inside pzish**: absent. The "language"
   is the shell pipeline; feats are the leaf atoms.
 
 ---
 
 ## 9. Token economy (design principle)
 
-zish is a shell for **agents**. The token budget is what the shell echoes and
+pzish is a shell for **agents**. The token budget is what the shell echoes and
 emits, not what it does internally. Therefore, as a first-class property:
 
 - **Terse by default.** Feats emit only the useful bytes. No banners, version
@@ -174,7 +173,7 @@ emits, not what it does internally. Therefore, as a first-class property:
   flags is a spec bug, not a user error.
 - **Deterministic, greppable.** Same input → same bytes. Output is stable across
   runs so an agent can regex it without re-reading it.
-- **No reflected noise.** When zish itself runs feats in a script/agent context
+- **No reflected noise.** When pzish itself runs feats in a script/agent context
   it does not echo commands or add framing. The pipeline's stdout is the only
   token cost.
 
@@ -207,7 +206,7 @@ These seven are literally the operations I used Python for this session.
   per-suite `zig build-exe`: a second build site is a second answer to "what is
   a feat", and those answers had already drifted apart.
 - The registry tree the shell reads is
-  `<prefix>/share/zish/feats/standard/<name>/{bin/<name>,feat.toml}`, and
+  `<prefix>/share/pzish/feats/standard/<name>/{bin/<name>,feat.toml}`, and
   `-Dfeat-layout=registry` writes the same thing rooted at the prefix instead —
   so `feat list`/`run` reflect the shipped set either way.
 
@@ -246,21 +245,21 @@ libc is a change to that list *and* to its justification — not a quiet `-lc`.
 
 A script declares the feats it needs in its **leading comment block**:
 
-    #!/usr/local/bin/zish
+    #!/usr/local/bin/pzish
     # zish-deps: web jget calc
 
 - The declaration is a **comment**, so the file stays a valid shell script:
-  bash — and any zish older than this — ignores it and runs the file as before.
+  bash — and any pzish older than this — ignores it and runs the file as before.
   Opting in costs nothing and breaks nothing.
-- zish parses it when it runs the script. Script mode (`zish file`), a `#!`
-  line pointing at zish, and the POSIX ENOEXEC fallback all bind through
+- pzish parses it when it runs the script. Script mode (`pzish file`), a `#!`
+  line pointing at pzish, and the POSIX ENOEXEC fallback all bind through
   `Shell.runScriptFile`, so no entry point can miss it — and a dependency that
   does not resolve **refuses the run** (status 127, nothing executed). The
   message names the missing feats and prints the roots that were searched,
   because a missing feat is nearly always a registry that is not the one the
   caller assumed.
 - `feat run <name>` checks the target's **own** header before exec'ing it, so a
-  script feat gates on what it needs even when its bin is not itself zish.
+  script feat gates on what it needs even when its bin is not itself pzish.
 - Only the **leading** block is read: an optional `#!` line, then comment and
   blank lines. A `zish-deps:` line in the body — or inside a heredoc — is data,
   never a claim.
@@ -268,7 +267,7 @@ A script declares the feats it needs in its **leading comment block**:
   (`standard/web`), and `#` starts a trailing comment.
 - **`extra` is refused, not resolved.** §1.3: an untrusted extra feat is never
   auto-used by a script. Declaring one fails the run, and `feat deps`.
-- `zish feat deps <file|->` is the static half of the same contract: one
+- `pzish feat deps <file|->` is the static half of the same contract: one
   `tier\tname\tpath` line per declared feat (`-\tname\tmissing` when it does
   not resolve), exit 0 only if every one resolves. A deploy proves the image it
   just built can run a script without running it.
@@ -284,7 +283,7 @@ Two rules complete it:
   checker is part of the TCB: `feat` is a builtin, so the thing answering "is it
   here?" cannot itself be a feat that is missing from the registry.
 - **The `zish-` namespace is reserved inside the leading block.** A comment
-  shaped like a directive that zish does not know — `# zish-dep: web`, or a lost
+  shaped like a directive that pzish does not know — `# zish-dep: web`, or a lost
   colon in `# zish-deps web` — is an **error**, not a comment, because the one
   silent failure a declaration has is a typo reading as "no dependencies".
   `feat deps` reports it as `!\tline\tunknown` and exits non-zero.

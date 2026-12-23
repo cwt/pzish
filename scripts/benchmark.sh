@@ -1,21 +1,21 @@
 #!/bin/bash
 
-# Performance benchmark suite for zish vs bash/zsh
+# Performance benchmark suite for pzish vs bash/zsh
 # Measures startup time, command execution, and memory usage
 
 set -e
 
-ZISH_PATH="./zig-out/bin/zish"
+ZISH_PATH="./zig-out/bin/pzish"
 ITERATIONS=10
 WARMUP=3
 
-echo "=== ZISH PERFORMANCE BENCHMARK SUITE ==="
+echo "=== PZISH PERFORMANCE BENCHMARK SUITE ==="
 echo "Target: Sub-millisecond shell operations"
 echo "Iterations: $ITERATIONS"
 echo
 
 # Build optimized version
-echo "Building optimized zish..."
+echo "Building optimized pzish..."
 zig build --release=fast -Dsimd=true -Dlto=true
 echo "✓ Build complete"
 echo
@@ -51,7 +51,7 @@ benchmark_startup() {
     return $avg_ns
 }
 
-benchmark_startup "$ZISH_PATH" "zish"
+benchmark_startup "$ZISH_PATH" "pzish"
 zish_startup=$?
 
 benchmark_startup "bash" "bash"
@@ -62,7 +62,7 @@ zsh_startup=$?
 
 echo
 speedup_vs_bash=$((bash_startup / zish_startup))
-echo "⚡ zish is ${speedup_vs_bash}x faster than bash at startup"
+echo "⚡ pzish is ${speedup_vs_bash}x faster than bash at startup"
 echo
 
 # Command execution benchmark
@@ -96,26 +96,26 @@ benchmark_command() {
 
 # Test simple commands
 echo "Simple echo command:"
-benchmark_command "$ZISH_PATH" "zish" "echo hello"
+benchmark_command "$ZISH_PATH" "pzish" "echo hello"
 zish_echo=$?
 
 benchmark_command "bash" "bash" "echo hello"
 bash_echo=$?
 
 speedup_echo=$((bash_echo / zish_echo))
-echo "⚡ zish echo is ${speedup_echo}x faster than bash"
+echo "⚡ pzish echo is ${speedup_echo}x faster than bash"
 echo
 
 # Test pwd command
 echo "Directory listing (pwd):"
-benchmark_command "$ZISH_PATH" "zish" "pwd"
+benchmark_command "$ZISH_PATH" "pzish" "pwd"
 zish_pwd=$?
 
 benchmark_command "bash" "bash" "pwd"
 bash_pwd=$?
 
 speedup_pwd=$((bash_pwd / zish_pwd))
-echo "⚡ zish pwd is ${speedup_pwd}x faster than bash"
+echo "⚡ pzish pwd is ${speedup_pwd}x faster than bash"
 echo
 
 # Memory usage benchmark
@@ -136,14 +136,14 @@ measure_memory() {
     return $memory_kb
 }
 
-measure_memory "$ZISH_PATH" "zish"
+measure_memory "$ZISH_PATH" "pzish"
 zish_memory=$?
 
 measure_memory "bash" "bash"
 bash_memory=$?
 
 memory_ratio=$((bash_memory * 100 / zish_memory))
-echo "📊 zish uses ${memory_ratio}% of bash's memory"
+echo "📊 pzish uses ${memory_ratio}% of bash's memory"
 echo
 
 # Lexer performance test
@@ -171,20 +171,20 @@ test_lexer_speed() {
     return $avg_ns
 }
 
-test_lexer_speed "$ZISH_PATH" "zish"
+test_lexer_speed "$ZISH_PATH" "pzish"
 zish_lexer=$?
 
 test_lexer_speed "bash" "bash"
 bash_lexer=$?
 
 lexer_speedup=$((bash_lexer / zish_lexer))
-echo "⚡ zish lexer is ${lexer_speedup}x faster than bash"
+echo "⚡ pzish lexer is ${lexer_speedup}x faster than bash"
 echo
 
 # Summary
 echo "=== PERFORMANCE SUMMARY ==="
 echo "🚀 Startup Speed:"
-echo "   zish: $((zish_startup / 1000))μs"
+echo "   pzish: $((zish_startup / 1000))μs"
 echo "   bash: $((bash_startup / 1000))μs"
 echo "   Speedup: ${speedup_vs_bash}x"
 echo
@@ -194,7 +194,7 @@ echo "   PWD speedup: ${speedup_pwd}x"
 echo "   Lexer speedup: ${lexer_speedup}x"
 echo
 echo "💾 Memory Efficiency:"
-echo "   zish: ${zish_memory}KB"
+echo "   pzish: ${zish_memory}KB"
 echo "   bash: ${bash_memory}KB"
 echo "   Efficiency: $((100 - memory_ratio + 100))% better"
 echo

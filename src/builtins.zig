@@ -78,7 +78,7 @@ fn noArgs(comptime f: fn (*Shell) anyerror!u8) fn (*Shell, []const []const u8) a
     }.call;
 }
 
-/// Every builtin zish implements. Aliases (`:` for true, `[` for test, `.` for
+/// Every builtin pzish implements. Aliases (`:` for true, `[` for test, `.` for
 /// source, `which` for type, `readarray` for mapfile, `declare` for local) are
 /// separate rows pointing at the same function, so the alias set is data you
 /// can read rather than `or` clauses buried in a condition.
@@ -1833,10 +1833,10 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
     return ret;
 }
 
-/// shopt [-s|-u] [-q] [-p] [name...]. Only options zish implements are
+/// shopt [-s|-u] [-q] [-p] [name...]. Only options pzish implements are
 /// accepted; anything else is an error rather than a silent no-op, so a
 /// script never believes it got behaviour it did not. `extglob` can be turned
-/// off (zish has no extended globs) but not on.
+/// off (pzish has no extended globs) but not on.
 fn shopt(shell: *Shell, args: []const []const u8) !u8 {
     const Opt = struct { name: []const u8, ptr: ?*bool };
     const opts = [_]Opt{
@@ -2173,7 +2173,7 @@ fn sessionCmd(shell: *Shell, args: []const []const u8) !u8 {
     const out = shell.stdout();
     if (args.len < 2 or std.mem.eql(u8, args[1], "list")) {
         // File-based registry: reads ~/.zish/sessions/*.meta, so it works from
-        // ANY zish process (a Claude Code / IRC front-end lists the interactive
+        // ANY pzish process (a Claude Code / IRC front-end lists the interactive
         // shell's sessions), not just the hosting one. `--json` is one record
         // per line, for a supervisor rather than an eye.
         var json = false;

@@ -20,20 +20,13 @@ pub fn build(b: *std.Build) void {
     // arithmetic loop, which is not a shape real shell work takes.
     const optimize = b.standardOptimizeOption(.{});
 
-    // Performance build options
-    const enable_simd = b.option(bool, "simd", "Enable SIMD optimizations") orelse true;
+    // Build options
     const enable_lto = b.option(bool, "lto", "Enable Link Time Optimization") orelse (optimize != .debug);
-    const profile_guided = b.option(bool, "pgo", "Enable Profile Guided Optimization") orelse false;
     // Strip debug symbols. Off by default so local/dev builds stay debuggable;
     // release artifacts pass -Dstrip=true — release=safe's runtime checks are
     // unaffected (strip removes symbols, not check code), it just drops the
     // debug info end users don't need (~8.3M -> ~1.5M).
     const strip_symbols = b.option(bool, "strip", "Strip debug symbols (for release artifacts)") orelse false;
-
-    const mod = b.addModule("pzish", .{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-    });
 
     const exe = b.addExecutable(.{
         .name = "pzish",
@@ -42,35 +35,21 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .strip = strip_symbols,
-            // Link libc for dlopen/dlsym (GPU Vulkan compute)
+            // Link libc: compat.zig's POSIX layer uses libc (stat, signals,
+            // termios outside Linux) so the shell builds on every POSIX
+            // target; Linux keeps raw-syscall fast paths.
             .link_libc = true,
         }),
         .use_llvm = true,
     });
 
-
     exe.root_module.addAnonymousImport("build.zig.zon", .{
         .root_source_file = b.path("build.zig.zon"),
     });
 
-    // Enable performance optimizations
     if (enable_lto and optimize != .debug) {
         exe.lto = .full;
     }
-
-    // Add performance-focused compile flags
-    if (optimize == .fast or optimize == .small) {
-        // Performance optimizations are enabled through -Doptimize=ReleaseFast
-        // Additional target-specific optimizations can be added here as needed
-    }
-
-    // Define performance-related build options as compile-time constants
-    const build_options = b.addOptions();
-    build_options.addOption(bool, "enable_simd", enable_simd);
-    build_options.addOption(bool, "profile_guided", profile_guided);
-    build_options.addOption(bool, "release_build", optimize != .debug);
-
-    exe.root_module.addOptions("build_options", build_options);
 
     b.installArtifact(exe);
 
@@ -101,7 +80,7 @@ pub fn build(b: *std.Build) void {
     // other than what ships.
     const feat_set = b.option([]const u8, "feats", "feat set to ship: 'core' (default), 'tooling', or 'all'") orelse "core";
     // Where a feat lands relative to --prefix:
-    //   system   <prefix>/share/zish/feats/standard/<name>/  the shell's own
+    //   system   <prefix>/share/pzish/feats/standard/<name>/  the shell's own
     //            system root — what a package or the nix derivation installs
     //   registry <prefix>/standard/<name>/                   a feat registry
     //            root — so `--prefix ~/.zish/feats -Dfeat-layout=registry` is
@@ -204,12 +183,6 @@ pub fn build(b: *std.Build) void {
 
     run_cmd.addPassthruArgs();
 
-    const mod_tests = b.addTest(.{
-        .root_module = mod,
-    });
-
-    const run_mod_tests = b.addRunArtifact(mod_tests);
-
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,
     });
@@ -217,7 +190,7 @@ pub fn build(b: *std.Build) void {
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
     // Fuzz targets over the pure parsing/eval surfaces. Rooted at its own file
-    // rather than main.zig so it needs neither clap nor build_options.
+    // rather than main.zig so it imports only the pure modules.
     // `zig build fuzz` runs each target once (a smoke test); `zig build fuzz
     // --fuzz` searches continuously.
     const fuzz_tests = b.addTest(.{
@@ -233,7 +206,6 @@ pub fn build(b: *std.Build) void {
     fuzz_step.dependOn(&run_fuzz_tests.step);
 
     const test_step = b.step("test", "Run tests");
-    test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
     test_step.dependOn(&run_fuzz_tests.step);
     // The feats' own unit tests live here too: they were two hand-written lines

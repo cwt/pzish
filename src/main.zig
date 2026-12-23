@@ -1,4 +1,4 @@
-// main.zig - zish shell implementation
+// main.zig - pzish shell implementation
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -8,7 +8,6 @@ const sandbox = @import("sandbox.zig");
 const seccomp = @import("seccomp.zig");
 const Shell = @import("Shell.zig");
 const arith = @import("arith.zig");
-const build_options = @import("build_options");
 const compat = @import("compat.zig");
 const trace = @import("trace.zig");
 const session = @import("session.zig");
@@ -137,7 +136,7 @@ pub fn main(init: std.process.Init) void {
         if (profile != .unrestricted) {
             seccomp.apply() catch |err| {
                 var eb: [160]u8 = undefined;
-                const m = std.fmt.bufPrint(&eb, "pzish: cannot enforce syscall restriction for --profile {s}: {s}\n", .{ pname, @errorName(err) }) catch "zish: cannot enforce syscall restriction\n";
+                const m = std.fmt.bufPrint(&eb, "pzish: cannot enforce syscall restriction for --profile {s}: {s}\n", .{ pname, @errorName(err) }) catch "pzish: cannot enforce syscall restriction\n";
                 compat.writeAll(.stderr(), m) catch {};
                 std.process.exit(1);
             };
@@ -187,11 +186,11 @@ pub fn main(init: std.process.Init) void {
     }
     // Fail closed on a misplaced sandbox flag. With a boolean -c, options
     // after the command string are operands ($0, $1, ...), as in bash. Before
-    // this, `zish -c CMD --profile readonly` was sandboxed; silently running it
+    // this, `pzish -c CMD --profile readonly` was sandboxed; silently running it
     // unsandboxed now would be the worst way to change the meaning.
     // Only the operand right after the command string: that is where the old
     // parser kept reading options. Later operands are ordinary arguments
-    // (`zish -c '"$@"' _ aws --profile prod` must pass through).
+    // (`pzish -c '"$@"' _ aws --profile prod` must pass through).
     if (command_mode and res.positionals.len > 1) {
         const p = res.positionals[1];
         if (std.mem.startsWith(u8, p, "--profile") or std.mem.startsWith(u8, p, "--allow-write")) {

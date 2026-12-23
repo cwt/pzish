@@ -1,7 +1,7 @@
 #!/bin/bash
-# Regression harness: run every case through zish and bash, diff the output.
-# Any mismatch is printed as FAIL. Usage: regress.sh /path/to/zish
-Z="${1:-/steam/rotko/zish/zig-out/bin/zish}"
+# Regression harness: run every case through pzish and bash, diff the output.
+# Any mismatch is printed as FAIL. Usage: regress.sh /path/to/pzish
+Z="${1:-./zig-out/bin/pzish}"
 pass=0; fail=0
 t(){
   local desc="$1"; shift
@@ -13,7 +13,7 @@ t(){
     pass=$((pass+1))
   else
     fail=$((fail+1))
-    printf 'FAIL: %s\n   script: %s\n   zish:[%s] (rc=%d)\n   bash:[%s] (rc=%d)\n' \
+    printf 'FAIL: %s\n   script: %s\n   pzish:[%s] (rc=%d)\n   bash:[%s] (rc=%d)\n' \
       "$desc" "$script" "$(printf '%s' "$zo"|tr '\n' '^')" "$zr" "$(printf '%s' "$bo"|tr '\n' '^')" "$br"
   fi
 }
@@ -28,7 +28,7 @@ ti(){
     pass=$((pass+1))
   else
     fail=$((fail+1))
-    printf 'FAIL: %s\n   script: %s\n   zish:[%s]\n   bash:[%s]\n' \
+    printf 'FAIL: %s\n   script: %s\n   pzish:[%s]\n   bash:[%s]\n' \
       "$desc" "$script" "$(printf '%s' "$zo"|tr '\n' '^')" "$(printf '%s' "$bo"|tr '\n' '^')"
   fi
 }

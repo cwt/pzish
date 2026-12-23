@@ -58,7 +58,7 @@ colons as in \fBPATH\fR. Requires a restrictive \fB\-\-profile\fR.
 .B \-\-profile
 applies a Landlock restriction to the shell process at startup. Landlock
 restrictions are inherited by children and cannot be lifted, so the limit
-applies to every command the session runs, and to zish itself.
+applies to every command the session runs, and to pzish itself.
 .TP
 .B none
 No restriction. This is the default.
@@ -68,7 +68,7 @@ The filesystem may be read and executed from, but not written to.
 .TP
 .B workdir
 As \fBreadonly\fR, plus write access beneath the current directory at the
-time zish started.
+time pzish started.
 .PP
 .PP
 .B \-\-allow\-write
@@ -110,13 +110,13 @@ whole filesystem, including credentials, so this bounds damage rather than
 disclosure. Network access, process creation and signals are not restricted.
 It is a blast radius, not a jail.
 .SH TRACING
-When file descriptor 3 is open, zish writes one JSON record per submitted
-command to it, so a program driving zish does not have to parse prompts or
+When file descriptor 3 is open, pzish writes one JSON record per submitted
+command to it, so a program driving pzish does not have to parse prompts or
 ANSI escapes to learn what happened:
 .PP
 .RS
 .nf
-$ zish \-c 'make test' 3>trace.jsonl
+$ pzish \-c 'make test' 3>trace.jsonl
 $ cat trace.jsonl
 {"ts":1786246738163,"cmd":"make test","cwd":"/src","exit":0,"ms":842,"sandbox":"none"}
 .fi
@@ -526,7 +526,7 @@ Print commands and arguments as they are executed.
 Return value of pipeline is the status of the last command
 to exit with non-zero status, or zero if all succeed.
 .SH LINE EDITING
-.B zish
+.B pzish
 uses vim-style modal editing by default.
 The cursor shape changes between modes: block in normal mode,
 bar in insert mode.
@@ -688,7 +688,7 @@ Undo
 .BR p ", " P
 Paste after/before cursor
 .SH COMPLETION
-.B zish
+.B pzish
 provides context-aware tab completion with ghost text prediction.
 .SS Completion Types
 .IP \(bu 2
@@ -726,7 +726,7 @@ Pipe targets (common commands after |)
 .IP \(bu 2
 History-based prefix matching
 .SS Ghost Text
-As you type, zish suggests the rest of the command from your history and from
+As you type, pzish suggests the rest of the command from your history and from
 completion candidates. The part completing the token you are typing is shown
 in cyan; the rest is italic, so a suggestion never reads as committed input.
 .TP
@@ -832,11 +832,11 @@ Escape character
 Begin/end non-printing sequence
 .SH FILES
 .TP
-.B ~/.zishrc
-Startup file for interactive shells.
+.B ~/.pzishrc
+Startup file for interactive shells (falls back to ~/.zishrc).
 .TP
-.B ~/.zish_history
-Command history file.
+.B ~/.config/zish/history.d
+Command history store.
 .TP
 .B ~/.zish/keybindings.json
 Custom keybinding overrides.
@@ -850,7 +850,7 @@ executed exits 126.
 Run a command:
 .RS
 .nf
-zish \-c 'echo hello'
+pzish \-c 'echo hello'
 .fi
 .RE
 .PP

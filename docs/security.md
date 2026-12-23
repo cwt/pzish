@@ -1,8 +1,8 @@
 # Security
 
-zish is meant to be handed to an agent. That changes the threat model: the
+pzish is meant to be handed to an agent. That changes the threat model: the
 thing typing commands is fast, literal, occasionally wrong, and sometimes acting
-on text it read from the internet. This document says what zish does about that,
+on text it read from the internet. This document says what pzish does about that,
 and — more usefully — what it does not.
 
 ## Threat model
@@ -11,18 +11,18 @@ and — more usefully — what it does not.
 
 - A command line reaching the shell that the user did not intend to run:
   from a paste, from a completion, from an agent that misread something.
-- A bug in zish itself — a bad index, an overflow, a stale pointer — being
+- A bug in pzish itself — a bad index, an overflow, a stale pointer — being
   reachable from ordinary input.
 - An agent doing exactly what it was told, in a directory it should not have
   been told to touch.
 
 **Out of scope**
 
-- A hostile local user. zish is not a privilege boundary between accounts, and
+- A hostile local user. pzish is not a privilege boundary between accounts, and
   is not setuid.
 - Network isolation. `--profile` restricts the filesystem; a sandboxed session
   can still open sockets.
-- A malicious binary you install and run. zish executes what you ask it to;
+- A malicious binary you install and run. pzish executes what you ask it to;
   a restriction profile bounds what that binary may write, nothing more.
 - Anything that runs after the restricted session ends. A profile grants
   write access to directories that hold executable configuration — `.git/hooks`,
@@ -40,11 +40,11 @@ checks turn the bug classes they cover into an immediate abort instead of a
 corrupted heap. This costs roughly 10% of throughput against `--release=fast`,
 which is a trade worth making here.
 
-`zish --version` prints the mode, so this is checkable rather than assumed:
+`pzish --version` prints the mode, so this is checkable rather than assumed:
 
 ```
-$ zish --version
-zish 0.16.1 (ReleaseSafe)
+$ pzish --version
+pzish 0.26.4 (ReleaseSafe)
 ```
 
 That output exists because the checks were once silently absent: `build.zig`
@@ -56,17 +56,17 @@ ever unsure which one you are running, ask it.
 ### `--profile` — kernel-enforced filesystem restriction
 
 ```sh
-zish --profile readonly -c 'make test'
-zish --profile workdir  -c 'make build'
+pzish --profile readonly -c 'make test'
+pzish --profile workdir  -c 'make build'
 ```
 
 Implemented with [Landlock](https://docs.kernel.org/userspace-api/landlock.html),
 which needs no root, no container and no `LD_PRELOAD`. Applied once at startup;
 Landlock restrictions are inherited and cannot be lifted, so the limit binds
-every descendant process and zish itself.
+every descendant process and pzish itself.
 
 That last part is the reason it is session-scoped rather than per-command. A
-per-command sandbox would be more flexible, but it would leave zish's own
+per-command sandbox would be more flexible, but it would leave pzish's own
 parser, expander and completion engine running unrestricted — and those are
 exactly the components that take untrusted input. The kernel does not care
 which process has the bug.
@@ -104,7 +104,7 @@ silent default. See [agents.md](agents.md) for the network design.
 
 ### Structured output instead of screen-scraping
 
-With fd 3 open, zish writes one JSON record per submitted command. A harness
+With fd 3 open, pzish writes one JSON record per submitted command. A harness
 that reads exit status from a JSON field cannot be fooled by a command that
 prints something resembling a prompt. See the README section.
 
@@ -113,7 +113,7 @@ prints something resembling a prompt. See the README section.
 The interesting ones, most severe first.
 
 **Tab completion executed the word you were typing.** To offer flag
-completions, zish probed `<word> --help` by building a string and handing it to
+completions, pzish probed `<word> --help` by building a string and handing it to
 `/bin/sh -c`. Any shell metacharacter in the word ran — on TAB, before Enter.
 A pasted line was enough; you never had to submit it. Fixed by spawning argv
 directly with no shell, merging stdout and stderr over a single pipe, and
@@ -136,12 +136,12 @@ the allocator unchecked. Fixed, and then made moot: the inference engine has
 since been removed entirely — about 7,700 lines of parsing, mmap and tensor
 math, gone. Deleting an attack surface beats hardening one.
 
-**Forgeable session trace.** With fd 3 open, zish writes a JSON record per
+**Forgeable session trace.** With fd 3 open, pzish writes a JSON record per
 command — and a harness is meant to trust those records to know what ran. But
 the raw descriptor was inherited by every forked child, so any command (`echo
 … >&3`) could write its own records, letting a hostile agent describe a clean
 session over a dirty one. The descriptor is now relocated to a high number with
-close-on-exec, so only zish's own process can reach it; children see fd 3
+close-on-exec, so only pzish's own process can reach it; children see fd 3
 closed. Regression: "trace cannot be forged by a child".
 
 ## Attacking the sandbox
@@ -167,15 +167,15 @@ not:
   process could otherwise attach to an unrestricted one and act through it.
 
 **Did not hold** — and these are the honest limits, not bugs to be fixed in
-zish:
+pzish:
 
 - **Inherited writable descriptors.** Landlock restricts `open()`, not writes
   to descriptors already open when it was applied. If the process that launches
-  zish leaves a writable fd open — and `stderr` pointed at a real log file is
+  pzish leaves a writable fd open — and `stderr` pointed at a real log file is
   the common case — a sandboxed command can write to it regardless of profile.
   Verified: a harness whose `stderr` was a file outside every granted root had
   that file written from inside the sandbox. Mitigation is on the launcher:
-  don't pass writable fds into a sandboxed zish (`O_CLOEXEC`, or redirect
+  don't pass writable fds into a sandboxed pzish (`O_CLOEXEC`, or redirect
   through a pipe you own).
 - **In-memory execution.** `memfd_create` + `execve` runs code that never
   touched disk. This is not a filesystem escape — the code is still bound by
@@ -199,10 +199,9 @@ zig build fuzz              # parser, lexer, arithmetic, glob
 ```
 
 Every case in `tests/regress.sh` is a bug that was once real, including the
-completion RCE. The pty suite exists because `zish -c` never enters the
+completion RCE. The pty suite exists because `pzish -c` never enters the
 interactive code paths — and that is precisely where the RCE lived.
 
 ## Reporting
 
-Open an issue at <https://github.com/rotkonetworks/zish/issues>. If you would
-rather not do that in public, mail hq@rotko.net.
+Open an issue at <https://github.com/cwt/pzish/issues>.

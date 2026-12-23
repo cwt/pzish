@@ -1,4 +1,4 @@
-// eval.zig - AST evaluation for zish
+// eval.zig - AST evaluation for pzish
 const std = @import("std");
 const builtin = @import("builtin");
 const compat = @import("compat.zig");
@@ -134,8 +134,8 @@ inline fn fastParseI64(s: []const u8) ?i64 {
 /// Allocator for a freshly forked child that keeps running shell code.
 ///
 /// A forked child must not keep using the parent's GeneralPurposeAllocator: if
-/// another thread (ghost inference) held its lock at fork time, the child would
-/// deadlock on the first allocation. But it also cannot simply switch to
+/// another thread held its lock at fork time, the child would deadlock on the
+/// first allocation. But it also cannot simply switch to
 /// page_allocator: the child inherits a heap full of GPA-owned pointers (PWD,
 /// variables, aliases), and the first builtin
 /// that frees one, e.g. `( cd / )` reaching setVar, hands a GPA pointer to
@@ -1392,7 +1392,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
                 // Async when there is a live interactive prompt to return to;
                 // sync (blocking host) everywhere else. isatty(stdout) is the
                 // whole discriminator: command substitution and session `run`
-                // frames swap stdout to a capture file, `zish -c` never enters
+                // frames swap stdout to a capture file, `pzish -c` never enters
                 // run() — all of those need the blocking host.
                 if (shell.running and compat.posix.isatty(compat.posix.STDOUT_FILENO))
                     return try session.launchSession(shell, cmd_name, f.bin, expanded_args.items[1..], f.tier == .extra);
@@ -1565,10 +1565,10 @@ fn needsExpansion(node: *const ast.AstNode) bool {
 // found".
 //
 // The script is interpreted here, in this forked child, by a fresh
-// non-interactive shell — not by re-execing zish. The child already owns the
+// non-interactive shell — not by re-execing pzish. The child already owns the
 // state the script must inherit (pgroup, terminal handover, default signal
 // dispositions, redirections), and Shell.runScriptFile is the same owner that
-// runs `zish <script> <args>`, so the fallback cannot drift from a real script
+// runs `pzish <script> <args>`, so the fallback cannot drift from a real script
 // invocation. Never returns.
 fn runScriptFallback(shell: *Shell, argv: [*:null]const ?[*:0]const u8) noreturn {
     const script = std.mem.sliceTo(argv[0].?, 0);
@@ -3716,7 +3716,7 @@ pub fn evaluateBackground(shell: *Shell, node: *const ast.AstNode) !u8 {
 
     // Job notifications are interactive UI, not command output: bash prints
     // them only when interactive, and to stderr. Printing to stdout made
-    // `zish -c '( ... ) & wait'` emit "[1] 12345" into the script's output.
+    // `pzish -c '( ... ) & wait'` emit "[1] 12345" into the script's output.
     if (shell.job_control) {
         var buf: [64]u8 = undefined;
         const line = std.fmt.bufPrint(&buf, "[{d}] {d}\n", .{ job_id, pid }) catch return 0;
@@ -4782,7 +4782,7 @@ fn writeEscapedToBuf(input: []const u8, buf: []u8) error{BufferTooSmall}!Escaped
 
 // ============================================================================
 // feat — python-replacement feats.
-// A feat is a standalone static binary zish execs (no plugin ABI). The tier is
+// A feat is a standalone static binary pzish execs (no plugin ABI). The tier is
 // the trust model: standard (shipped, exec'd) vs extra (untrusted, exec'd with
 // a stripped env and never as root).
 // ============================================================================
@@ -4794,9 +4794,9 @@ const FEAT_TIER_NAMES = [_][]const u8{ "standard", "extra" };
 // session.zig. Default is oneshot — the manifest opts in to session.
 const FeatKind = enum { oneshot, session };
 
-/// The read-only feat set shipped beside the binary: `<prefix>/share/zish/feats`,
-/// derived from `/proc/self/exe` (so `<prefix>/bin/zish` → `<prefix>/share/zish/
-/// feats`). This is how the standard set — `gf` included — ships with zish and is
+/// The read-only feat set shipped beside the binary: `<prefix>/share/pzish/feats`,
+/// derived from `/proc/self/exe` (so `<prefix>/bin/pzish` → `<prefix>/share/pzish/
+/// feats`). This is how the standard set — `gf` included — ships with pzish and is
 /// found without anything under $HOME, the way `curl` is just on $PATH. Returns
 /// null if the layout doesn't resolve (e.g. running from a build dir).
 fn systemFeatDir(buf: []u8) ?[]const u8 {
@@ -4949,7 +4949,7 @@ fn featResolve(alloc: std.mem.Allocator, raw: []const u8) ?struct { tier: FeatTi
 //
 //   the declaration    `# zish-deps: web jget calc` in a script's leading
 //                      comment block: *data*, read before the script runs.
-//                      A comment, so bash and older zish ignore it and the
+//                      A comment, so bash and older pzish ignore it and the
 //                      file stays a valid shell script; and being data, "can
 //                      this run here?" is answerable without executing
 //                      anything — which is what a deploy needs.

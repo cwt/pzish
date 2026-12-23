@@ -70,8 +70,8 @@
 //     urgent?>.6 Is the customer blocked right now?
 //
 //   The kernel runs it as `jevx ./triage.jevx ARGS`; a first argument ending in
-//   .jevx (or `-x FILE` first) is script mode. Without jevx on PATH, zish can
-//   run it: `#!/usr/bin/env -S zish -c 'feat run jevx -x "$0" "$@"'`.
+//   .jevx (or `-x FILE` first) is script mode. Without jevx on PATH, pzish can
+//   run it: `#!/usr/bin/env -S pzish -c 'feat run jevx -x "$0" "$@"'`.
 //
 //   `set` lines are options, vim-style, several per line: lines probs quiet
 //   text invert json export[=PFX] model=M batch=N — an unknown name is an
@@ -1147,7 +1147,7 @@ fn die(io: std.Io, comptime fmt: []const u8, args: anytype) u8 {
 }
 
 /// The key: a file first, then the environment. Files, in order:
-///   ~/.zish/FILE                          inside zish, beside its other state
+///   ~/.zish/FILE                          inside pzish, beside its other state
 ///   $XDG_CONFIG_HOME/jevx/FILE            standalone (default ~/.config/jevx/FILE)
 /// The first that exists is used. It is held to ssh's rule for a private key:
 /// a regular file (not a symlink), owned by us, no group or other bits. A file
@@ -1252,7 +1252,7 @@ fn run(init: std.process.Init) !u8 {
     var srcs: std.ArrayListUnmanaged([]const u8) = .empty;
 
     // Script mode: `-x FILE` first, or a first argument named *.jevx — the
-    // shape a `#!/usr/bin/env jevx` (or `#!/usr/bin/env -S zish feat run jevx
+    // shape a `#!/usr/bin/env jevx` (or `#!/usr/bin/env -S pzish feat run jevx
     // -x`) line produces. The file's `set` options go first, then the command
     // line; leftover words on the command line are the state, like "$*".
     var script: ?[]const u8 = null;

@@ -2,7 +2,7 @@
 //!
 //! The shell is the fork/exec chokepoint, which makes it the only place that
 //! can bound what a command may touch *without* trusting the command. An agent
-//! driving zish can therefore ask for less authority than it has, and get it
+//! driving pzish can therefore ask for less authority than it has, and get it
 //! enforced by the kernel rather than by convention.
 //!
 //! Restriction is applied in the child, after fork and before exec. Landlock

@@ -1,5 +1,5 @@
 {
-    // ~/.zish/keybindings.json — Custom keybindings for zish
+    // ~/.zish/keybindings.json — Custom keybindings for pzish
     //
     // Format: "key": "action"
     // Keys:   ctrl+a through ctrl+z, alt+a through alt+z, alt+.
@@ -12,7 +12,7 @@
     //              kill_to_end, kill_to_beginning, yank_killed
     //              transpose_chars, insert_last_arg, undo
     //   History:   history_up, history_down, search_backward, search_forward
-    //   Control:   cancel, cancel_agent, clear_screen, exit_shell
+    //   Control:   cancel, clear_screen, exit_shell
     //              suspend_shell, execute_command, tab_complete
     //   Vi:        enter_normal_mode
     //   Disable:   none
@@ -25,7 +25,6 @@
     // "ctrl+d": "exit_shell",
     // "ctrl+e": "move_line_end",
     // "ctrl+f": "move_right",
-    // "ctrl+g": "cancel_agent",
     // "ctrl+k": "kill_to_end",
     // "ctrl+l": "clear_screen",
     // "ctrl+n": "history_down",

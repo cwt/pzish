@@ -3,7 +3,7 @@
 # Each [[lens]] gives a team ROLE a STYLE to *embody* — "you approach this like
 # <name>: <style>". Not "you are an expert" (weak, generic) and not a biography
 # (makes models roleplay instead of work): a compressed, behavioural instruction
-# set. These six are zish's own review lenses (see CLAUDE.md), which were once
+# set. These six are pzish's own review lenses (see CLAUDE.md), which were once
 # literally the shell's agent personas.
 #
 # Roles the `team` feat assigns:

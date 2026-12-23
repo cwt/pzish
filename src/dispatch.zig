@@ -13,7 +13,6 @@ const input = @import("input.zig");
 
 const Action = input.Action;
 const CTRL_C = input.CTRL_C;
-const CTRL_G = input.CTRL_G;
 const CTRL_Z = input.CTRL_Z;
 
 // Normal-mode key dispatch. Most keys map to a single self-contained Action
@@ -56,7 +55,7 @@ pub fn normalModeDispatch(self: *Shell, char: u8) !Action {
         // The ONLY normal-mode keys not owned by vim.zig: history navigation,
         // incremental search, line submit, and the signal keys. Everything else
         // — including visual entry (v/V) — goes to the one state machine.
-        'j', 'k', '/', '?', '\n', '\r', CTRL_C, CTRL_G, CTRL_Z => normalModeAction(char),
+        'j', 'k', '/', '?', '\n', '\r', CTRL_C, CTRL_Z => normalModeAction(char),
         else => viStateMachineKey(self, char),
     };
 }
@@ -129,7 +128,6 @@ fn normalModeAction(char: u8) Action {
         '\n', '\r' => .execute_command,
 
         CTRL_C => .cancel,
-        CTRL_G => .cancel_agent,
         CTRL_Z => .suspend_shell,
 
         else => .none,

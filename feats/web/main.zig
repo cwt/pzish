@@ -21,7 +21,7 @@ const alloc = std.heap.page_allocator;
 // including whether it links libc.
 const feat = @import("lib/feat.zig");
 
-const UA = "Mozilla/5.0 (X11; Linux x86_64) zish-web/1";
+const UA = "Mozilla/5.0 (X11; Linux x86_64) pzish-web/1";
 const FETCH_CAP = 4 * 1024 * 1024; // read cap from curl
 const DEFAULT_MAX = 20000; // bytes of text handed back
 const MAX_RESULTS = 8;

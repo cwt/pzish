@@ -1,15 +1,16 @@
-//! Zig 0.16 compatibility layer.
+//! Zig 0.16/0.17 compatibility layer.
 //!
-//! 0.16 moved file/dir APIs behind an explicit `std.Io` parameter and removed
-//! most process-level functions from `std.posix`. zish is a synchronous,
-//! linux-only program that does raw fd work for job control, so:
+//! Zig moved file/dir APIs behind an explicit `std.Io` parameter and removed
+//! most process-level functions from `std.posix`. pzish is a synchronous POSIX
+//! shell that does raw fd work for job control, so:
 //!
 //! - `compat.io()` exposes one global `std.Io` for the whole process,
 //!   wired from `std.process.Init` in main (lazy `Io.Threaded` fallback
 //!   for tests).
 //! - `compat.posix` re-exports what survives in `std.posix` and lifts the
-//!   removed functions from the 0.15.2 stdlib (libc-backed, linux paths only),
-//!   keeping the old error-union signatures so call sites stay unchanged.
+//!   removed functions from the 0.15.2 stdlib (libc-backed, with Linux
+//!   raw-syscall fast paths where the platform supports them), keeping the
+//!   old error-union signatures so call sites stay unchanged.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -449,7 +450,7 @@ pub const posix = struct {
             // Not "always a race condition": fstat on a descriptor that was
             // never opened is how you *probe* for one, which is exactly what
             // the session trace does for fd 3. Asserting here turned "no
-            // harness attached" into a panic on every plain `zish -c`.
+            // harness attached" into a panic on every plain `pzish -c`.
             .BADF => return error.BadFileDescriptor,
             .NOMEM => return error.SystemResources,
             .ACCES => return error.AccessDenied,

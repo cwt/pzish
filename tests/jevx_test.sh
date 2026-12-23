@@ -15,7 +15,7 @@ mkdir -p "$T/.zish"
 unset JEVX_BACKEND JEVX_ENDPOINT JEVX_MODEL OPENROUTER_API_KEY TYPESAFE_API_KEY XDG_CONFIG_HOME
 
 # The binary under test: $JEVX if given (the standalone build: `zig build
-# suite` passes its own), else what zish's `zig build` installed.
+# suite` passes its own), else what pzish's `zig build` installed.
 FEAT_BIN=${FEAT_BIN:-$(pwd)/zig-out/share/pzish/feats/standard}
 J=${JEVX:-$FEAT_BIN/jevx/bin/jevx}
 case "$J" in /*) ;; *) J="$(pwd)/$J" ;; esac
@@ -36,7 +36,7 @@ JSONL
 Q=('u? Does this convey urgency?' 'd/ Which team? \| billing: Payments \| technical: Bugs \| sales' 'f# How frustrated? \| Calm \| Frustrated \| Very angry')
 
 echo "version"
-# feat.toml is at feats/jevx/ in zish and at the top of the jevx mirror.
+# feat.toml is at feats/jevx/ in pzish and at the top of the jevx mirror.
 toml=feats/jevx/feat.toml; [ -f "$toml" ] || toml=feat.toml
 eq "--version matches feat.toml" "$("$J" --version)" "jevx $(sed -n 's/^version = "\(.*\)"/\1/p' "$toml")"
 

@@ -429,7 +429,7 @@ fn exec(args: []const []const u8, opts: ExecOpts) ?ExecResult {
 }
 
 // ---------------------------------------------------------------------------
-// feat resolution (same rules as aur/gf/zish)
+// feat resolution (same rules as aur/gf/pzish)
 // ---------------------------------------------------------------------------
 
 fn featRootPath(io: std.Io, buf: []u8) ?[]const u8 {

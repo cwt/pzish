@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # bonsai — Ternary-Bonsai-2-27B via the PrismML llama.cpp fork, and the switch
-# that points the zish harness at it instead of a cloud API.
+# that points the pzish harness at it instead of a cloud API.
 #
 # The model binds loopback and nothing here speaks to the network, so prompts,
 # secrets and transaction data stay on this machine. That is the only property
@@ -51,7 +51,7 @@ readonly PIDFILE="$RUN/server-$PORT.pid"
 readonly LOGFILE="$RUN/server-$PORT.log"
 
 # Containment. `solo` lets the model fork sh -c with nothing between it and the
-# filesystem, so the agent paths run inside a Landlock-restricted zish session
+# filesystem, so the agent paths run inside a Landlock-restricted pzish session
 # by default: writes beneath $PWD, reads anywhere, plus the roots below.
 # BONSAI_PROFILE=none opts out; it is opt-out precisely because the default is
 # the safe one. Landlock does not restrict the network, so the loopback request
@@ -60,7 +60,7 @@ readonly PROFILE="${BONSAI_PROFILE:-workdir}"
 # $HOME/.zish: agent writes its curl config and request body there (0600) so the
 # API key is never a process argument. /tmp: too many tools assume it.
 readonly ALLOW_WRITE="${BONSAI_ALLOW_WRITE:-$HOME/.zish:/tmp}"
-readonly ZISH_BIN="${BONSAI_ZISH:-zish}"
+readonly ZISH_BIN="${BONSAI_ZISH:-pzish}"
 
 readonly BUS_CHAN="${BONSAI_BUS:-bonsai}"
 readonly BUS_BIN="$HOME/.zish/feats/standard/bus/bin/bus"
@@ -95,7 +95,7 @@ bonsai jobs|out <id>|wait <id>
 bonsai run <cmd> [args...]    any command, harness pointed local
 bonsai --server [args...]     raw llama-server, foreground
 
-agent/bg/run execute inside zish --profile workdir (writes under $PWD only).
+agent/bg/run execute inside pzish --profile workdir (writes under $PWD only).
 BONSAI_PROFILE=none disables it; BONSAI_ALLOW_WRITE adds roots, :-separated.
 finished jobs publish to the bus: bus read bonsai --follow
 env: BONSAI_NGL BONSAI_CTX BONSAI_PORT BONSAI_WAIT BONSAI_TIMEOUT BONSAI_VISION
@@ -194,14 +194,14 @@ srv_status() {
 agent_path() {
     local p
     p=$(command -v agent 2>/dev/null) && { printf '%s\n' "$p"; return 0; }
-    for p in "$AGENT_BIN" /usr/local/share/zish/feats/standard/agent/bin/agent; do
+    for p in "$AGENT_BIN" /usr/local/share/pzish/feats/standard/agent/bin/agent; do
         [[ -x $p ]] && { printf '%s\n' "$p"; return 0; }
     done
     die "agent feat not found"
 }
 
 # The argv that actually runs a command: the command itself, or that command
-# inside a restricted zish session. Set as a global because bash cannot return
+# inside a restricted pzish session. Set as a global because bash cannot return
 # an array. Quoting via %q — the -c argument is a shell string, and a query
 # reaches it verbatim.
 declare -a RUN_ARGV=()

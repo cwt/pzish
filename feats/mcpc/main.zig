@@ -1,4 +1,4 @@
-// mcpc - call one MCP tool and get its result, once, from any zish script.
+// mcpc - call one MCP tool and get its result, once, from any pzish script.
 //   mcpc [-t SECS] [-q] TOOL [JSON] -- CMD [ARGS...]
 //
 //   mcpc dex_tools_quote '{"params":{"input":"200000transfer/channel-18/erc20:0xa00C...","into":"penumbra"}}' \

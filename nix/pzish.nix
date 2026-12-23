@@ -47,7 +47,7 @@ stdenv.mkDerivation {
     # exploitable primitive" in a shell an agent drives; this said
     # `--release=fast`, so nix users were the only ones without them.
     #
-    # ZIG_GLOBAL_CACHE_DIR is pointed into the build's own tmp: zish has no Zig
+    # ZIG_GLOBAL_CACHE_DIR is pointed into the build's own tmp: pzish has no Zig
     # package dependencies (build.zig.zon's `.dependencies` is empty), so no
     # prefetch derivation is needed, and if one is ever added the build fails
     # loudly here — which is the right signal, rather than a pinned hash in this

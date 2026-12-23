@@ -809,7 +809,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         '?' => {
                             // ${VAR:?error} or ${VAR?error}
                             if (use_default) {
-                                std.debug.print("zish: {s}: {s}\n", .{ var_name, if (default_value.len > 0) default_value else "parameter not set" });
+                                std.debug.print("pzish: {s}: {s}\n", .{ var_name, if (default_value.len > 0) default_value else "parameter not set" });
                                 return error.ParameterNotSet;
                             } else if (var_value) |v| {
                                 try result.appendSlice(sh.allocator, v);
@@ -820,7 +820,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             if (var_value) |v| {
                                 try result.appendSlice(sh.allocator, v);
                             } else if (sh.opt_nounset) {
-                                std.debug.print("zish: {s}: unbound variable\n", .{var_name});
+                                std.debug.print("pzish: {s}: unbound variable\n", .{var_name});
                                 return error.UnboundVariable;
                             }
                         },
@@ -848,7 +848,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             try result.appendSlice(sh.allocator, val);
                         } else if (sh.opt_nounset) {
                             // nounset: error on unbound variable
-                            std.debug.print("zish: {s}: unbound variable\n", .{var_name});
+                            std.debug.print("pzish: {s}: unbound variable\n", .{var_name});
                             return error.UnboundVariable;
                         }
                         // If no variable found and nounset not set, leave empty
@@ -917,7 +917,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
 // ---------------------------------------------------------------------------
 
 pub fn executeCommandAndCapture(sh: *Shell, command: []const u8) ![]const u8 {
-    // Execute a command and capture its output using zish's own evaluator so
+    // Execute a command and capture its output using pzish's own evaluator so
     // that shell-local variables, functions, nested substitutions and builtins
     // (echo, printf, ...) behave exactly as in an interactive session.
     const trimmed_cmd = std.mem.trim(u8, command, " \t\n\r");
@@ -935,7 +935,7 @@ pub fn executeCommandAndCapture(sh: *Shell, command: []const u8) ![]const u8 {
         sh.allocator.dupe(u8, "");
 }
 
-/// Run a command through zish's own evaluator with stdout captured, returning
+/// Run a command through pzish's own evaluator with stdout captured, returning
 /// the output. stdout is restored afterwards.
 ///
 /// The capture sink is an unlinked temp file, not a pipe. This is the whole

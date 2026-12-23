@@ -1,10 +1,10 @@
 //! Structured session trace — one JSON record per top-level command.
 //!
-//! A harness driving zish should never have to parse ANSI escapes, prompt
+//! A harness driving pzish should never have to parse ANSI escapes, prompt
 //! redraws or history replay to find out what happened. It opens a file
-//! descriptor, and zish writes it a machine-readable record per command:
+//! descriptor, and pzish writes it a machine-readable record per command:
 //!
-//!     zish -c 'make test' 3>trace.jsonl
+//!     pzish -c 'make test' 3>trace.jsonl
 //!     {"ts":1785303570123,"cmd":"make test","cwd":"/src","exit":0,"ms":842,"sandbox":"none"}
 //!
 //! Design notes
@@ -73,15 +73,15 @@ pub fn init() void {
 
     // Move the trace channel out of reach of the commands we run.
     //
-    // The trace is zish's private report to whoever launched it. Left on the
+    // The trace is pzish's private report to whoever launched it. Left on the
     // inherited descriptor it would be a shared, forgeable channel: every
     // forked child inherits fd 3, so `echo … >&3` from any command — or from
-    // an agent zish is wrapping — writes a record the operator will parse as
-    // zish's own. A harness that trusts the trace to know what ran could be
+    // an agent pzish is wrapping — writes a record the operator will parse as
+    // pzish's own. A harness that trusts the trace to know what ran could be
     // fed a clean-looking session over a dirty one.
     //
     // Duplicate it to a high descriptor with close-on-exec and drop the low
-    // one. zish writes records from its own process (no exec between fork and
+    // one. pzish writes records from its own process (no exec between fork and
     // these writes never run in a child), so CLOEXEC does not affect them; a
     // child, which reaches the channel only across exec, now cannot. The old
     // number is freed for the child's own use.

@@ -1,4 +1,4 @@
-// lexer.zig - flat state machine lexer for zish
+// lexer.zig - flat state machine lexer for pzish
 // Design: one loop, one switch, explicit state transitions
 
 const std = @import("std");

@@ -1,6 +1,6 @@
 //! agent — the model loop (session feat). Drives a chat-completions model over
 //! the v0.3 frame protocol: the model's tool calls become `run` frames executed
-//! by zish, results feed back, final text becomes a `say`.
+//! by pzish, results feed back, final text becomes a `say`.
 //!
 //! Backend (both the loop and `--judge`): default is OpenRouter. Set
 //!   ZISH_AGENT_BACKEND=ollama   [OLLAMA_HOST=host:port]   — local Ollama, no key
@@ -54,9 +54,9 @@ fn resolveMaxTurns(io: std.Io, explicit: ?usize, fallback: usize) usize {
     return std.fmt.parseInt(usize, v, 10) catch fallback;
 }
 const MAX_RETRIES = 5; // per-request retry cap for 429/5xx
-const RESULT_CAP = 8 * 1024 * 1024; // matches zish's session RESULT_CAP
+const RESULT_CAP = 8 * 1024 * 1024; // matches pzish's session RESULT_CAP
 const SYSTEM_PROMPT =
-    "You are an agent in the user's live zish shell. You have one tool, " ++
+    "You are an agent in the user's live pzish shell. You have one tool, " ++
     "run_command, which runs a shell command in the user's REAL session " ++
     "(cwd, variables, and functions persist between calls). Output is captured " ++
     "and returned to you, truncated at 8MiB; exit codes are real. Be terse. " ++
@@ -206,7 +206,7 @@ const Message = struct {
 // the `team` and `ask` feats). Both are plain OpenAI function-tool arrays.
 const SHELL_TOOLS =
     "[{\"type\":\"function\",\"function\":{\"name\":\"run_command\"," ++
-    "\"description\":\"Run a shell command in the user's live zish session and " ++
+    "\"description\":\"Run a shell command in the user's live pzish session and " ++
     "return its stdout and exit code.\",\"parameters\":{\"type\":\"object\"," ++
     "\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"the shell " ++
     "command to run\"}},\"required\":[\"command\"]}}}]";
@@ -298,7 +298,7 @@ fn readLine(buf: []u8) usize {
 
 const RunResult = struct { code: i64, out: []u8 };
 
-/// Emit a `run` frame and block for zish's `result` reply. Returns the parsed
+/// Emit a `run` frame and block for pzish's `result` reply. Returns the parsed
 /// {code, out}. Both fields owned. An empty/errored reply ends the loop.
 fn runCommand(command: []const u8) ?RunResult {
     var b: std.ArrayListUnmanaged(u8) = .empty;

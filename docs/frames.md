@@ -1,7 +1,7 @@
-# zish frames — the session-feat hostcall protocol
+# pzish frames — the session-feat hostcall protocol
 
 Status: draft v0.1 (tracks frame protocol v0.3)
-Scope: the **complete** wire contract between zish and a **session feat**.
+Scope: the **complete** wire contract between pzish and a **session feat**.
 Anything not specified here does not exist. See [feat-spec.md](feat-spec.md)
 for what a feat *is* (the `fork + exec + argv + stdio` boundary and the trust
 tiers), and [philosophy.md](philosophy.md) for why this lives in a shell.
@@ -10,10 +10,10 @@ tiers), and [philosophy.md](philosophy.md) for why this lives in a shell.
 
 A normal feat is a one-shot filter: `fork + exec + argv + stdio`, run to
 completion, reap. A **session feat** (`feat.toml` `kind = "session"`) is
-long-lived and speaks a terse, newline-delimited JSON protocol with zish over a
+long-lived and speaks a terse, newline-delimited JSON protocol with pzish over a
 pipe pair. The model is **host / guest**:
 
-- **zish is the host.** It owns the terminal, the executor, the sandbox, the
+- **pzish is the host.** It owns the terminal, the executor, the sandbox, the
   filesystem — all real authority.
 - **the session feat is the guest.** It has *zero ambient authority*. Its
   stdio is pipes, never the terminal. It cannot touch the world except by
@@ -21,7 +21,7 @@ pipe pair. The model is **host / guest**:
 - **frames are the hostcall table.** Each frame the guest emits is an *intent*:
   a request for the host to do something on its behalf.
 - **`run` is the universal hypercall.** It executes an arbitrary command
-  through zish's own parser → evaluator → sandbox → fd-3 trace. Because `run`
+  through pzish's own parser → evaluator → sandbox → fd-3 trace. Because `run`
   carries the whole shell surface, the frame vocabulary stays tiny: new
   capability is a new *command* or a new *feat*, never a new frame.
 
@@ -47,7 +47,7 @@ works. Direction is host↔guest.
 
 | frame | shape | intent |
 |-------|-------|--------|
-| `run` | `{"t":"run","cmd":"<shell command>"}` | execute `cmd` via zish, capture its stdout; reply is a `result` |
+| `run` | `{"t":"run","cmd":"<shell command>"}` | execute `cmd` via pzish, capture its stdout; reply is a `result` |
 | `say` | `{"t":"say","text":"<text>"}` | display a line to the human (implies a trailing newline) |
 | `stream` | `{"t":"stream","text":"<text>"}` | append text with **no** implied newline (token-by-token output) |
 | `prompt` | `{"t":"prompt","text":"<question>"}` | ask the human a question; the answer arrives later as an `event` |
@@ -126,7 +126,7 @@ Two hosts, one protocol:
 - **async** (interactive shell, stdout is a tty): frames are serviced from the
   line editor's input poll — the prompt stays live between frames. A `prompt`
   parks as a pending question answered with `session answer`.
-- **sync** (`zish -c`, scripts, command substitution — stdout not a tty): a
+- **sync** (`pzish -c`, scripts, command substitution — stdout not a tty): a
   blocking loop services frames until `done`/EOF. A `prompt` is answered
   `cancelled` — nobody is there to ask.
 
@@ -153,7 +153,7 @@ guest pid directly.
 The guest is untrusted. The host enforces:
 
 - **Every guest byte that reaches the terminal passes through the sanitizer**
-  (`sanitize.zig`) — no raw ANSI/OSC ever. Echoed lines carry a zish-drawn dim
+  (`sanitize.zig`) — no raw ANSI/OSC ever. Echoed lines carry a pzish-drawn dim
   `[id:name]` provenance prefix the feat cannot forge (its own SGR is stripped).
 - **Frame lines are capped** (`MAX_FRAME`); an oversized line ends the session.
 - **Writes to the guest are bounded** by a poll timeout; a guest that stops

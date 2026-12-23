@@ -3,7 +3,7 @@
 //! validate → stage.
 //!
 //! Trust stays with the human (or a reviewer agent). A tarball from a
-//! user-pointed index or a bare URL lands in `extra/`, where zish runs it with a
+//! user-pointed index or a bare URL lands in `extra/`, where pzish runs it with a
 //! stripped environment, refuses it as root, and masks the run/prompt hostcalls
 //! for session feats. A sha-verified tarball from the built-in default index
 //! installs to `standard/` and is callable at once; promoting anything else is a
@@ -114,7 +114,7 @@ fn validName(s: []const u8) bool {
 }
 
 /// The value of `key = "value"` on its own line, or null — same terse,
-/// hostile-input semantics as zish's featManifestField (unknown fields are
+/// hostile-input semantics as pzish's featManifestField (unknown fields are
 /// ignored, never parsed).
 fn manifestField(content: []const u8, key: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, content, '\n');
@@ -1318,7 +1318,7 @@ pub fn main(init: std.process.Init) void {
     linux.exit(run(init));
 }
 
-/// Feat root: same resolution as zish (ZISH_FEAT_PATH overrides).
+/// Feat root: same resolution as pzish (ZISH_FEAT_PATH overrides).
 fn featRootPath(init: std.process.Init, buf: []u8) ?[]const u8 {
     if (feat.env(init.arena.allocator(), init.io, "ZISH_FEAT_PATH")) |p| return p;
     const home = feat.env(init.arena.allocator(), init.io, "HOME") orelse return null;
@@ -1942,7 +1942,7 @@ fn run(init: std.process.Init) u8 {
                     // A user-pointed ZISH_FEAT_INDEX or a bare `gf <url>` stays
                     // quarantined in extra/ — quarantine protects against
                     // third-party publishers, not against the same release
-                    // channel that ships zish itself.
+                    // channel that ships pzish itself.
                     if (ix.is_default) to_standard = true;
                 },
                 .git => {
@@ -1956,7 +1956,7 @@ fn run(init: std.process.Init) u8 {
         break :blk first;
     };
 
-    // feat root: same resolution as zish (ZISH_FEAT_PATH overrides). The
+    // feat root: same resolution as pzish (ZISH_FEAT_PATH overrides). The
     // destination tier is decided above (to_standard): a trusted default-index
     // tarball lands in standard/ (instantly callable), everything else in
     // extra/ (quarantined).

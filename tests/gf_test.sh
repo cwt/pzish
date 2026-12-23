@@ -479,7 +479,7 @@ fi
 if ! command -v ssh-keygen >/dev/null 2>&1; then
     printf '  \033[33mSKIP\033[0m ssh-keygen not available — publish/verify tests skipped\n'
 else
-    ssh-keygen -q -t ed25519 -N '' -C 'pub@zish' -f "$T/pubkey" </dev/null
+    ssh-keygen -q -t ed25519 -N '' -C 'pub@pzish' -f "$T/pubkey" </dev/null
     ssh-keygen -q -t ed25519 -N '' -f "$T/otherkey" </dev/null
     git init -q --bare "$T/origin.git"
     mkdir -p "$T/wf/src"

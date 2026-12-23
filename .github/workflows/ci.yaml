@@ -44,7 +44,7 @@ jobs:
         run: ./tests/regress.sh
 
       # Interactive paths: line editor, job control signals, terminal handover.
-      # regress.sh drives `zish -c`, which never enters any of them — the
+      # regress.sh drives `pzish -c`, which never enters any of them — the
       # tab-completion RCE lived in exactly this untested surface.
       - name: pty suite
         timeout-minutes: 6
@@ -61,7 +61,7 @@ jobs:
 
   # ── Debian package ─────────────────────────────────────────────────────────
   # Builds the static-musl .deb the release ships and install-tests it: the
-  # regression suite then runs against the installed /usr/bin/zish, so the
+  # regression suite then runs against the installed /usr/bin/pzish, so the
   # musl binary gets the same bash-differential bar as the glibc one.
   # Both arches on native runners, so arm64 is proven here before a tag.
   deb:
@@ -93,8 +93,8 @@ jobs:
 
   # ── Portability ────────────────────────────────────────────────────────────
   #
-  # zish is Linux-only, but must build for non-x86 Linux too. This cross-build
-  # stops a raw std.os.linux call that only compiles on x86_64 from slipping in.
+  # The Linux target must build for non-x86 Linux too. This cross-build stops
+  # a raw std.os.linux call that only compiles on x86_64 from slipping in.
   cross-build:
     runs-on: ubuntu-latest
     strategy:

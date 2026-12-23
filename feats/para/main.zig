@@ -57,7 +57,7 @@ const Job = struct {
 };
 
 // Whether per-job output grouping is available. It needs a writable temp file;
-// under a read-only sandbox (`zish --profile readonly`) /tmp is not writable, so
+// under a read-only sandbox (`pzish --profile readonly`) /tmp is not writable, so
 // grouping is impossible. Rather than fail, degrade: jobs inherit stdout/stderr
 // directly and their output interleaves, but parallelism still works.
 var group = true;

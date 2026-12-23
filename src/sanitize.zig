@@ -1,9 +1,9 @@
 //! sanitize.zig — escape-sequence sanitization for feat-rendered text.
 //!
-//! Everything a session feat asks zish to render (`say`, `stream`, `status`,
+//! Everything a session feat asks pzish to render (`say`, `stream`, `status`,
 //! `prompt` questions) is HOSTILE INPUT: model output and tool stdout painted
 //! onto the user's terminal. Unsanitized it can clobber terminal state or spoof
-//! zish's own UI chrome (a forged "hunk accepted" card is an attack on the
+//! pzish's own UI chrome (a forged "hunk accepted" card is an attack on the
 //! review gate). This module is the single chokepoint: no feat-supplied byte
 //! reaches the terminal except through here.
 //!

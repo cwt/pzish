@@ -2,26 +2,26 @@
 //!
 //! A normal feat is a one-shot filter: fork+exec+argv+stdio, run to completion,
 //! reap. A *session feat* is long-lived and speaks a terse newline-delimited
-//! JSON frame protocol with zish over a pipe pair. This is the atom of the
-//! agent-armor layer: the feat emits request frames, zish executes them through
+//! JSON frame protocol with pzish over a pipe pair. This is the atom of the
+//! agent-armor layer: the feat emits request frames, pzish executes them through
 //! its OWN executor (the same parse→eval→sandbox→fd-3 path everything else
 //! uses), and writes result frames back. Single-threaded; a session feat's
 //! stdio is pipes, never the terminal.
 //!
 //! Frame protocol v0.3 (one JSON object per line):
-//!   zish → feat, once at session start
+//!   pzish → feat, once at session start
 //!     {"t":"hello","proto":0,"caps":["say","stream","done",...]}
 //!         the session's hostcall capability mask — the guest knows its world
 //!         up front and degrades instead of probing by denial
-//!   feat → zish
-//!     {"t":"run","cmd":"<shell command>"}   execute via zish, capture stdout
+//!   feat → pzish
+//!     {"t":"run","cmd":"<shell command>"}   execute via pzish, capture stdout
 //!     {"t":"say","text":"<text>"}           display a line to the human
 //!     {"t":"stream","text":"<text>"}        append text (no implied newline)
 //!     {"t":"prompt","text":"<question>"}    ask the human; answer arrives as an
 //!                                           event frame (async: via the
 //!                                           `session answer` builtin)
 //!     {"t":"done"}                          end the session
-//!   zish → feat
+//!   pzish → feat
 //!     {"t":"result","code":<int>,"out":"<captured stdout>"}   reply to "run"
 //!         `code` is the command's REAL exit status (128+sig if signaled;
 //!         255 if the status was reaped elsewhere, e.g. a user's bare `wait`)
@@ -61,14 +61,14 @@
 //!     Feat text is sanitized, appended to a transcript file, and echoed above
 //!     the live prompt. A `prompt` frame parks as a pending question answered
 //!     with `session answer`.
-//!   - **sync** (`zish -c`, scripts, command substitution — stdout not a tty):
+//!   - **sync** (`pzish -c`, scripts, command substitution — stdout not a tty):
 //!     `hostSessionFeat` blocks servicing frames until done/EOF, as v0 did.
 //!     A `prompt` frame is answered `cancelled` (nobody is there to ask).
 //!
 //! Hostile-input discipline (the feat is untrusted):
 //!   - EVERY feat-supplied byte that reaches the terminal or the transcript
 //!     passes through sanitize.writeSanitized — no raw ANSI/OSC, ever. Echoed
-//!     lines carry a zish-drawn dim `[id:name]` provenance prefix the feat
+//!     lines carry a pzish-drawn dim `[id:name]` provenance prefix the feat
 //!     cannot forge (SGR is stripped from its text).
 //!   - Frame lines are capped (MAX_FRAME); an oversized line ends the session.
 //!   - Writes to the feat are bounded by a poll timeout; a feat that stops
@@ -83,7 +83,7 @@
 //! unresponsive until it returns. The fix is pidfd-pollable tool-children in
 //! the poll set — the next slice, not optional hardening.
 //!
-//! v0.1 inherits zish's environment into the feat and applies no extra sandbox
+//! v0.1 inherits pzish's environment into the feat and applies no extra sandbox
 //! narrowing — per-exec Landlock/seccomp and the secrets channel land with the
 //! model loop.
 
@@ -140,8 +140,8 @@ pub const Session = struct {
     id: u32,
     name: []u8, // owned; display + transcript naming
     pid: compat.posix.pid_t,
-    r: compat.posix.fd_t, // feat stdout → zish (O_NONBLOCK, CLOEXEC)
-    w: compat.posix.fd_t, // zish → feat stdin (CLOEXEC)
+    r: compat.posix.fd_t, // feat stdout → pzish (O_NONBLOCK, CLOEXEC)
+    w: compat.posix.fd_t, // pzish → feat stdin (CLOEXEC)
     transcript_fd: compat.posix.fd_t,
     transcript_path: []u8, // owned
     caps: Caps,
@@ -171,7 +171,7 @@ const Spawned = struct { pid: compat.posix.pid_t, r: compat.posix.fd_t, w: compa
 fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untrusted: bool) !Spawned {
     const alloc = shell.allocator;
 
-    // to_feat: zish writes → feat's stdin.  from_feat: feat's stdout → zish reads.
+    // to_feat: pzish writes → feat's stdin.  from_feat: feat's stdout → pzish reads.
     const to_feat = try compat.posix.pipe();
     const from_feat = try compat.posix.pipe();
 
@@ -296,7 +296,7 @@ pub fn hostSessionFeat(shell: *Shell, bin_path: []const u8, args: []const []cons
     const alloc = shell.allocator;
     const caps = Caps.forTier(untrusted);
     const sp = spawn(shell, bin_path, args, untrusted) catch {
-        try shell.stdout().print("zish: session spawn failed\n", .{});
+        try shell.stdout().print("pzish: session spawn failed\n", .{});
         return 1;
     };
     defer compat.posix.close(sp.w);
@@ -377,12 +377,12 @@ fn handleSyncFrame(shell: *Shell, line: []const u8, w: compat.posix.fd_t, caps: 
 pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args: []const []const u8, untrusted: bool) !u8 {
     const alloc = shell.allocator;
     if (shell.sessions.items.len >= MAX_SESSIONS) {
-        try shell.stdout().print("zish: session limit ({d}) reached\n", .{MAX_SESSIONS});
+        try shell.stdout().print("pzish: session limit ({d}) reached\n", .{MAX_SESSIONS});
         return 1;
     }
     const caps = Caps.forTier(untrusted);
     const sp = spawn(shell, bin_path, args, untrusted) catch {
-        try shell.stdout().print("zish: session spawn failed\n", .{});
+        try shell.stdout().print("pzish: session spawn failed\n", .{});
         return 1;
     };
     setNonblock(sp.r);
@@ -390,7 +390,7 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
         compat.posix.close(sp.w);
         compat.posix.close(sp.r);
         reapSessionChild(sp.pid);
-        try shell.stdout().print("zish: session hello failed\n", .{});
+        try shell.stdout().print("pzish: session hello failed\n", .{});
         return 1;
     }
 
@@ -774,7 +774,7 @@ fn denyHostcall(shell: *Shell, s: *Session, call: []const u8, err_frame: []const
     return !writeFrame(s.w, err_frame);
 }
 
-/// Fork a subshell child that evaluates `cmd` through zish's own executor
+/// Fork a subshell child that evaluates `cmd` through pzish's own executor
 /// (plan #2's tool-call execution context: no terminal claim, captured stdout,
 /// stdin from /dev/null, own process group, state-isolated by the fork).
 /// The parent gets a ToolChild to await — pollable via pidfd or blocking.
@@ -1359,7 +1359,7 @@ fn endAbovePrompt(shell: *Shell) void {
 }
 
 /// Echo every complete line buffered in s.echo above the prompt, each with the
-/// zish-drawn dim provenance prefix (unforgeable: the feat's own SGR is
+/// pzish-drawn dim provenance prefix (unforgeable: the feat's own SGR is
 /// stripped, so it cannot paint this chrome).
 fn echoCompleteLines(shell: *Shell, s: *Session) void {
     const last_nl = std.mem.lastIndexOfScalar(u8, s.echo.items, '\n') orelse return;

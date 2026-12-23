@@ -1,16 +1,16 @@
-# Running an agent under zish
+# Running an agent under pzish
 
 The short version:
 
 ```sh
-zish --profile workdir --allow-write "$HOME/.claude:/tmp" -c 'claude'
+pzish --profile workdir --allow-write "$HOME/.claude:/tmp" -c 'claude'
 ```
 
 You do not swap the agent's shell. You wrap the agent.
 
 ## Why wrapping, not swapping
 
-The obvious idea — "make the agent run its commands through zish" — does not
+The obvious idea — "make the agent run its commands through pzish" — does not
 work, and would not help much if it did.
 
 - **Claude Code** drives `bash` and has no option to use a different shell.
@@ -19,7 +19,7 @@ work, and would not help much if it did.
 - Any harness you did not write is free to `execve` a binary directly and never
   involve a shell at all.
 
-So a shell-level sandbox that only covers commands typed at zish would have a
+So a shell-level sandbox that only covers commands typed at pzish would have a
 hole in it the size of the harness.
 
 Landlock closes that by construction. The restriction is a property of the
@@ -31,11 +31,11 @@ Verified four levels deep:
 
 ```sh
 $ cd /tmp/demo
-$ zish --profile workdir -c 'bash -c "make all"'   # make runs: sh -c "echo x > /tmp/PWNED"
+$ pzish --profile workdir -c 'bash -c "make all"'   # make runs: sh -c "echo x > /tmp/PWNED"
 sh: line 1: /tmp/PWNED: Permission denied
 ```
 
-`zish` → `bash` → `make` → `sh`, and the write still fails.
+`pzish` → `bash` → `make` → `sh`, and the write still fails.
 
 This is also what Claude Code's own `--help` asks for: it describes
 `--dangerously-skip-permissions` as "recommended only for sandboxes". This is a
@@ -44,7 +44,7 @@ way to be that sandbox without a container image.
 ## The recipe
 
 ```sh
-zish --profile workdir --allow-write "<agent state dir>:/tmp" -c '<agent>'
+pzish --profile workdir --allow-write "<agent state dir>:/tmp" -c '<agent>'
 ```
 
 - `--profile workdir` — read anywhere, write only beneath the directory you
@@ -64,7 +64,7 @@ worse than no grant, because you stop checking.
 
 ```sh
 cd /path/to/project
-zish --profile workdir --allow-write "$HOME/.claude:/tmp" -c 'claude'
+pzish --profile workdir --allow-write "$HOME/.claude:/tmp" -c 'claude'
 ```
 
 Verified: a full `claude -p` run completes normally, and with `Bash` allowed it
@@ -84,7 +84,7 @@ work around correctly, instead of retrying blindly.
 
 ```sh
 cd /path/to/project
-zish --profile workdir --allow-write "$HOME/.hermes:/tmp" -c 'hermes'
+pzish --profile workdir --allow-write "$HOME/.hermes:/tmp" -c 'hermes'
 ```
 
 `$HERMES_HOME` overrides the state directory if you have set it; grant whatever
@@ -95,7 +95,7 @@ it points at.
 The shape is harness-agnostic, because the kernel does the work:
 
 ```sh
-zish --profile workdir --allow-write "<state>:/tmp" -c '<command>'
+pzish --profile workdir --allow-write "<state>:/tmp" -c '<command>'
 ```
 
 If you do not know what a harness writes, run it once unsandboxed under
@@ -108,7 +108,7 @@ sandboxed and read the denials.
 
 - Bounds the whole process tree to a directory, enforced by the kernel.
 - Needs no root, no container, no image, no `LD_PRELOAD`.
-- Bounds zish itself, so a bug in the shell is contained by the same limit.
+- Bounds pzish itself, so a bug in the shell is contained by the same limit.
 - Denies `ptrace`/`process_vm_*` (and `kexec`) via a seccomp filter, so a
   sandboxed process can't attach to or read another process's memory — closing
   the yama-`ptrace_scope=0` escape below regardless of the sysctl.
@@ -162,7 +162,7 @@ real `~/.claude` — hooks and all — unwritable:
 
 ```sh
 export CLAUDE_CONFIG_DIR=/tmp/claude-scratch
-zish --profile workdir --allow-write "$CLAUDE_CONFIG_DIR:/tmp" -c 'claude'
+pzish --profile workdir --allow-write "$CLAUDE_CONFIG_DIR:/tmp" -c 'claude'
 ```
 
 **`ptrace_scope` — belt and suspenders.** The classic version of this attack:
@@ -170,7 +170,7 @@ with `/proc/sys/kernel/yama/ptrace_scope` at `0`, a process could attach to any
 unrestricted process you own and act through it. A restrictive profile now
 blocks the `ptrace` syscall outright via seccomp, so this is closed regardless
 of the sysctl. Keeping `ptrace_scope >= 1` is still good defence in depth for
-everything *not* running under a zish profile:
+everything *not* running under a pzish profile:
 
 ```sh
 cat /proc/sys/kernel/yama/ptrace_scope    # want >= 1
@@ -184,7 +184,7 @@ succeed on a file the process cannot write:
 $ chmod 777 ~/.claude/keybindings.json   # succeeds
 $ touch    ~/.claude/keybindings.json    # succeeds
 $ printf '' >> ~/.claude/keybindings.json
-zish: error executing command: error.AccessDenied     # content still denied
+pzish: error executing command: error.AccessDenied     # content still denied
 ```
 
 This is not an escape — Landlock is enforced independently of file
@@ -199,30 +199,30 @@ allows, append a byte; a successful `touch` says nothing about content.
 Restriction bounds the damage. Tracing tells you what ran — but note carefully
 what "ran" means in a wrapper.
 
-Open fd 3 and zish writes one JSON record per command **submitted to that zish
+Open fd 3 and pzish writes one JSON record per command **submitted to that pzish
 process**. In the wrapper shape, that is one command: the agent itself.
 
 ```sh
-$ zish --profile workdir --allow-write /tmp -c 'bash -c "echo one; echo two"' 3>trace.jsonl
+$ pzish --profile workdir --allow-write /tmp -c 'bash -c "echo one; echo two"' 3>trace.jsonl
 $ cat trace.jsonl
 {"ts":1787935251419,"cmd":"bash -c \"echo one; echo two\"","cwd":"/tmp/demo","exit":0,"ms":1,"sandbox":"workdir"}
 ```
 
 One record, not three. The commands the agent runs internally go through its
-own `bash`, never through zish, so they are not traced. Wrapping gives you
+own `bash`, never through pzish, so they are not traced. Wrapping gives you
 containment for the whole tree and observability for the outer command only.
 
-Per-command records would need the harness to invoke `zish -c` for each tool
+Per-command records would need the harness to invoke `pzish -c` for each tool
 call, which none of the harnesses above do today. If you are writing the
 harness, that is the shape worth adopting: spawn
 
 ```sh
-zish --profile workdir --allow-write "<state>:/tmp" -c '<the command>' 3>>trace.jsonl
+pzish --profile workdir --allow-write "<state>:/tmp" -c '<the command>' 3>>trace.jsonl
 ```
 
 per tool call, and read the exit status out of the JSON instead of parsing
 output. A harness reading a field cannot be fooled by a command that prints
-something resembling a prompt. See `man zish` (TRACING).
+something resembling a prompt. See `man pzish` (TRACING).
 
 Until then, use the harness's own logs for what it ran, and the sandbox for
 what it could not do.

@@ -6,7 +6,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      # Linux only, matching meta.platforms in nix/zish.nix.
+      # Linux only, matching meta.platforms in nix/pzish.nix.
       systems = [
         "x86_64-linux"
         "aarch64-linux"

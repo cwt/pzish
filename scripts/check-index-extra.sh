@@ -1,6 +1,6 @@
 #!/bin/sh
 # Validate feats/index-extra.jsonl: the feats that live in OTHER repos (e.g.
-# rotko-feats) but are published in zish's gf index. gf installs entries from
+# rotko-feats) but are published in pzish's gf index. gf installs entries from
 # its own default index into the standard tier, callable at once, so every
 # line here is a trust decision and is held to the shape `make dist-all`
 # itself emits:

@@ -1,19 +1,19 @@
 #!/bin/sh
 # Publish feats/jevx as a standalone repo: the read-only jevx mirror.
 #
-# zish is where jevx is developed; the mirror is that directory made to stand
-# alone, for people who want jevx without zish. It is a SNAPSHOT mirror, not a
+# pzish is where jevx is developed; the mirror is that directory made to stand
+# alone, for people who want jevx without pzish. It is a SNAPSHOT mirror, not a
 # `git subtree split`: feats/jevx/lib/feat.zig is a symlink to
 # ../../lib/feat.zig, which a split would carry over pointing at nothing, so
 # each sync copies the tree with that link resolved to the real file. History
-# is kept as one mirror commit per sync, naming the zish commit and listing
+# is kept as one mirror commit per sync, naming the pzish commit and listing
 # the jevx commits it brings in.
 #
 #   scripts/mirror-jevx.sh [options] [MIRROR_DIR]
 #
 #   MIRROR_DIR     a git checkout of the mirror (default ../jevex, or
 #                  $JEVX_MIRROR); an empty directory is initialised
-#   --rev REV      the zish commit to publish (default HEAD)
+#   --rev REV      the pzish commit to publish (default HEAD)
 #   --worktree     publish the working tree instead of a commit — for trying
 #                  the mirror out before committing; never for a real sync
 #   --no-commit    stage the sync in the mirror but do not commit it
@@ -51,14 +51,14 @@ mkdir -p "$snap/src"
 
 if [ "$worktree" = 1 ]; then
     sha=$(git rev-parse HEAD)
-    label="zish worktree (on $(git rev-parse --short HEAD), uncommitted)"
+    label="pzish worktree (on $(git rev-parse --short HEAD), uncommitted)"
     # tar keeps symlinks as symlinks, like git archive does
     tar -cf - $FILES | tar -xf - -C "$snap/src"
 else
     sha=$(git rev-parse --verify "$rev^{commit}") || die "no such commit: $rev"
     git cat-file -e "$sha:feats/jevx/main.zig" 2>/dev/null \
         || die "feats/jevx is not in $(git rev-parse --short "$sha") — commit it first (or try --worktree)"
-    label="zish@$(git rev-parse --short "$sha")"
+    label="pzish@$(git rev-parse --short "$sha")"
     git archive "$sha" $FILES | tar -xf - -C "$snap/src"
 fi
 
@@ -161,20 +161,20 @@ jobs:
           install -m755 jevx-$VER-\$a-linux-musl/jevx ~/.local/bin/
           \`\`\`
 
-          Changes: https://github.com/rotkonetworks/zish/blob/main/CHANGELOG.md
+          Changes: https://github.com/cwt/pzish/blob/main/CHANGELOG.md
 
-          Built from $(sed -n 's/^Source: //p' MIRROR). Inside zish: gf install jevx.
+          Built from $(sed -n 's/^Source: //p' MIRROR). Inside pzish: gf install jevx.
           EOF
           gh release create "v$VER" dist/* --title "jevx $VER" --notes-file notes.md --target "$GITHUB_SHA"
 YAML
 cat > "$out/MIRROR" <<EOF
-This repository is generated. It is a read-only mirror of feats/jevx in zish:
-  https://github.com/rotkonetworks/zish
+This repository is generated. It is a read-only mirror of feats/jevx in pzish:
+  https://github.com/cwt/pzish
 Source: $label
 Commit: $sha
 
 Do not edit it here: changes made in this repository are overwritten by the
-next sync. Send issues and changes to zish.
+next sync. Send issues and changes to pzish.
 EOF
 find "$out" -type l | grep -q . && die "the snapshot still contains a symlink: $(find "$out" -type l | head -1)"
 

@@ -1,13 +1,13 @@
-# zish philosophy — does this belong in a shell?
+# pzish philosophy — does this belong in a shell?
 
 Status: living doc
-Scope: the standing test every ambitious addition to zish must pass. An
-agent-armor layer has grown *around* zish — but almost none of it is *in* the
+Scope: the standing test every ambitious addition to pzish must pass. An
+agent-armor layer has grown *around* pzish — but almost none of it is *in* the
 shell. The shell core added exactly one thing: a **session-hosting substrate**
 (a poll-multiplexed, newline-delimited frame protocol over pipes). Everything
 else — the package manager (`gf`), agent inference and review, the reputation
 ledger, the eventual economic/chain layer — are **feats** (separate programs
-the shell `exec`s) and **text files**. They are extensions, not parts of zish.
+the shell `exec`s) and **text files**. They are extensions, not parts of pzish.
 That separation *is* the point; this doc is the discipline that preserves it.
 The day any of it leaks into the shell binary, it has rotted into an
 everything-daemon.
@@ -22,7 +22,7 @@ capability has to pass, every time:
 
 > Is this a new small program talking text — or am I fattening the one binary?
 
-Ask it on every addition. Keep asking it, and zish stays Unix. Stop asking it,
+Ask it on every addition. Keep asking it, and pzish stays Unix. Stop asking it,
 and it becomes Emacs — the anti-Unix monolith.
 
 ## 1. Why a shell is the right host (the reframe)
@@ -98,12 +98,12 @@ chain layer. That is the tell that the line is drawn correctly:
 
 The economic layer does not lean on shell primitives because it does not need
 to. It uses the shell as its first execution host and can leave — it is feats
-plus an open, package-manager-agnostic protocol. zish is its birthplace and
+plus an open, package-manager-agnostic protocol. pzish is its birthplace and
 reference host, not its permanent sole owner.
 
 ## 4. The proof-of-extension test
 
-> Delete every agent feat, and zish is still a complete, fast shell.
+> Delete every agent feat, and pzish is still a complete, fast shell.
 
 Nothing in the interpreter depends on the agent layer. That is the difference
 between an **extension** and a **mutation**. If deleting the agent feats ever
@@ -150,7 +150,7 @@ not drift:
 ## 6. The failure mode and the guard
 
 The failure mode is **the monolith**: the day inference, reputation math, or
-chain logic is compiled *into* the shell binary, zish is Emacs. It is a live
+chain logic is compiled *into* the shell binary, pzish is Emacs. It is a live
 temptation every time something feels easier to just-put-in-the-core.
 
 The guard is one rule:

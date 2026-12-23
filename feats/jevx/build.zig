@@ -1,8 +1,8 @@
 //! jevx, built on its own: `zig build` in this directory.
 //!
-//! Inside zish, jevx is also built by zish's root build.zig as a feat; this
+//! Inside pzish, jevx is also built by pzish's root build.zig as a feat; this
 //! file exists so the directory stands alone — the read-only mirror
-//! (rotkonetworks/jevx) is this directory, published by zish's
+//! (rotkonetworks/jevx) is this directory, published by pzish's
 //! scripts/mirror-jevx.sh.
 //!
 //!   zig build                         zig-out/bin/jevx
@@ -32,7 +32,7 @@ pub fn build(b: *std.Build) void {
     b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(tests).step);
 
     // The suite lives at tests/jevx_test.sh in the mirror, and at
-    // ../../tests/jevx_test.sh inside zish; whichever exists.
+    // ../../tests/jevx_test.sh inside pzish; whichever exists.
     const suite = b.addSystemCommand(&.{ "sh", "-c", "s=tests/jevx_test.sh; [ -f \"$s\" ] || s=../../tests/jevx_test.sh; JEVX=\"$(realpath \"$1\")\" bash \"$s\"", "suite" });
     suite.addArtifactArg(exe);
     b.step("suite", "Run the binary suite").dependOn(&suite.step);

@@ -7,7 +7,7 @@
 //!   ask "What should the service be called?"                   # open-ended (free text)
 //!   ask -t 60 "Proceed?" "Yes" "No"                            # 60s timeout
 //!
-//! Protocol (file-based, matches zish's file-shaped org state): writes the
+//! Protocol (file-based, matches pzish's file-shaped org state): writes the
 //! question to ~/.zish/asks/<id>.json, then polls for ~/.zish/asks/<id>.answer.
 //! For multiple choice the answer file holds the chosen 0-based INDEX; ask prints
 //! that option's text. With -m (checkbox) it holds comma-separated indices and
@@ -96,7 +96,7 @@ fn nowNs() u64 {
 // Herdr lifecycle reporting (best-effort, never blocks the ask)
 // ---------------------------------------------------------------------------
 
-const HERDR_SOURCE = "custom:zish-ask";
+const HERDR_SOURCE = "custom:pzish-ask";
 const HERDR_AGENT = "ask";
 const HERDR_MESSAGE_CAP = 200;
 const HERDR_REPORT_WAIT_MS: u64 = 5000;

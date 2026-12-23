@@ -1,10 +1,6 @@
 .zig-cache/
 zig-out/
-zishrc
-test_infer
-test_gguf_open
-test_buffered
-root
+pzishrc
 result
 result-*
 
@@ -13,7 +9,6 @@ result-*
 .claude/settings.local.json
 .claude/worktrees/
 scripts/__pycache__/
-scripts/shell_training_data.jsonl
 tests/__pycache__/
 __pycache__/
 dist/

@@ -200,7 +200,7 @@ pub fn apply() Error!void {
     }
 
     // TSYNC applies the filter to every thread of the process, not just this
-    // one. zish is single-threaded at this point (the filter is installed at
+    // one. pzish is single-threaded at this point (the filter is installed at
     // startup, before any worker thread is spawned) — but a plain
     // SET_MODE_FILTER covers only the calling thread, so relying on that
     // invariant means a future thread-spawn moved earlier would silently leave

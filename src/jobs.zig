@@ -1,4 +1,4 @@
-// jobs.zig - Job control for zish
+// jobs.zig - Job control for pzish
 const std = @import("std");
 const builtin = @import("builtin");
 const compat = @import("compat.zig");
@@ -542,14 +542,14 @@ pub fn launchProcess(pid: posix.pid_t, pgid: posix.pid_t, foreground: bool, term
         // EACCES means child already exec'd, ESRCH means process gone
         // both can happen in race conditions and are ignorable
         if (err != error.PermissionDenied and err != error.ProcessNotFound) {
-            std.debug.print("zish: setpgid failed: {}\n", .{err});
+            std.debug.print("pzish: setpgid failed: {}\n", .{err});
         }
     };
 
     // if foreground, give it the terminal
     if (foreground) {
         tcsetpgrp(terminal, actual_pgid) catch |err| {
-            std.debug.print("zish: tcsetpgrp failed: {}\n", .{err});
+            std.debug.print("pzish: tcsetpgrp failed: {}\n", .{err});
         };
     }
 

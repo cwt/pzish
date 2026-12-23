@@ -8,7 +8,7 @@ const posix = compat.posix;
 const CryptoContext = crypto_mod.CryptoContext;
 
 // log entry header (unencrypted, 32 bytes)
-const MAGIC = "ZENT"; // zish entry
+const MAGIC = "ZENT"; // pzish entry
 const VERSION: u8 = 1;
 
 pub const EntryHeader = extern struct {

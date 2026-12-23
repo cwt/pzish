@@ -175,7 +175,7 @@ fn expandPS1(allocator: std.mem.Allocator, ps1: []const u8, buf: *[PROMPT_BUF_SI
             '$' => put(buf, &len, &visible, nonprint, &truncated, if (compat.posix.geteuid() == 0) "#" else "$"),
             'e' => put(buf, &len, &visible, nonprint, &truncated, "\x1b"),
             'a' => put(buf, &len, &visible, nonprint, &truncated, "\x07"),
-            's' => put(buf, &len, &visible, nonprint, &truncated, "zish"),
+            's' => put(buf, &len, &visible, nonprint, &truncated, "pzish"),
             else => {
                 // unknown escape: emit backslash + char literally
                 var eb: [2]u8 = .{ '\\', e };

@@ -1,6 +1,6 @@
 " Vim syntax file
-" Language: jevx — jevx decision scripts (zish feats/jevx)
-" Install:  set rtp+=~/rotko/zish/feats/jevx/vim
+" Language: jevx — jevx decision scripts (pzish feats/jevx)
+" Install:  set rtp+=/path/to/pzish/feats/jevx/vim
 if exists('b:current_syntax') | finish | endif
 
 syn match   jevxComment   /^\s*".*$/ contains=@Spell

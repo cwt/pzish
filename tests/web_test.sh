@@ -107,13 +107,13 @@ esac
 
 echo "== search: DuckDuckGo markup parsed (default backend) =="
 gone
-o=$(W search zish shell); rc=$?
+o=$(W search pzish shell); rc=$?
 [ "$rc" -eq 0 ] && ok "search exits 0" || bad "search exit $rc: $o"
 case "$o" in *"1. Example Title"*) ok "title parsed, inline tags stripped" ;; *) bad "no first title: <$o>" ;; esac
 case "$o" in *"https://example.com/a"*) ok "uddg= redirect unwrapped to the real URL" ;; *) bad "url not decoded: <$o>" ;; esac
 case "$o" in *"A snippet about it."*) ok "snippet parsed" ;; *) bad "no snippet: <$o>" ;; esac
 case "$o" in *"2. Other & Co"*) ok "second result numbered, entities decoded" ;; *) bad "no second result: <$o>" ;; esac
-grep -q 'html.duckduckgo.com/html/?q=zish%20shell' "$STUB_LOG" \
+grep -q 'html.duckduckgo.com/html/?q=pzish%20shell' "$STUB_LOG" \
     && ok "multi-word query percent-encoded into the search URL" \
     || bad "search URL: $(cat "$STUB_LOG")"
 
@@ -122,7 +122,7 @@ W s hi >/dev/null 2>&1
 grep -q 'html.duckduckgo.com/html/?q=hi' "$STUB_LOG" && ok "'s' is an alias for search" || bad "s alias: $(cat "$STUB_LOG")"
 
 gone
-o=$(W zish 2>&1 | head -1)
+o=$(W pzish 2>&1 | head -1)
 case "$o" in *"Example Title"*) ok "bare 'web <query>' searches (verb is the query)" ;; *) bad "bare search: <$o>" ;; esac
 
 echo "== search: custom backend template, and empty results =="
@@ -134,7 +134,7 @@ grep -q 'http://stub/search?q=a%2Fb%20c&format=json' "$STUB_LOG" \
     || bad "backend URL: $(cat "$STUB_LOG")"
 
 printf '<html><body><p>nothing to parse here</p></body></html>\n' > "$T/none.html"
-o=$(STUB_BODY="$T/none.html" W search zish 2>&1); rc=$?
+o=$(STUB_BODY="$T/none.html" W search pzish 2>&1); rc=$?
 [ "$rc" -eq 1 ] && ok "no parseable results -> exit 1" || bad "no-results exit $rc: $o"
 case "$o" in *"no results parsed"*) ok "no-results says why on stderr" ;; *) bad "diagnostic missing: <$o>" ;; esac
 

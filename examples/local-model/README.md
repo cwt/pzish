@@ -43,7 +43,7 @@ One tool, `run_command`, defined in `feats/agent/main.zig`:
 
 ```json
 {"name": "run_command", "description": "Run a shell command in the user's live
- zish session and return its stdout and exit code."}
+ pzish session and return its stdout and exit code."}
 ```
 
 That is the whole tool set, and it is why this works at all: every feat you
@@ -58,13 +58,13 @@ The same tool schema is sent either way; what differs is who runs the command.
 
 | invocation | executor | gate |
 |---|---|---|
-| `agent <query>` | the **session host** (zish) executes the tool and returns the result over the frame protocol | the host can refuse |
+| `agent <query>` | the **session host** (pzish) executes the tool and returns the result over the frame protocol | the host can refuse |
 | `agent solo <query>` | the agent process forks `sh -c` itself | none in the agent: a bounded output read and a 3×-repeat loop guard. Contain it with `--profile`, below |
 | `agent --ask <query>` | no tools at all, one-shot text | n/a |
 
 Run `agent <query>` standalone and it emits `{"t":"run","cmd":"..."}` to nobody,
 waits, and gives up with *"a command could not run (denied or session ended)"*.
-That is not a bug — it is the mode that requires zish to be hosting the session.
+That is not a bug — it is the mode that requires pzish to be hosting the session.
 Anything detached (a background job, a cron) must use `solo`.
 
 `solo` is a bare token, not a flag. `--solo` is silently ignored.
@@ -83,7 +83,7 @@ $ bonsai run sh -c 'echo x > $HOME/ROOTED'
 That is the kernel refusing, not the script checking. What it expands to:
 
 ```sh
-zish --profile workdir --allow-write "$HOME/.zish:/tmp" -c '<the agent>'
+pzish --profile workdir --allow-write "$HOME/.zish:/tmp" -c '<the agent>'
 ```
 
 - `workdir` — write beneath `$PWD`, read anywhere. Inherited by the agent, by
@@ -144,7 +144,7 @@ invariant you can turn off with an environment variable is not one.
 - **`solo` has no gatekeeper of its own.** The model forks `sh -c` with nothing
   in between, which is what the sandbox above is for. If you want a human in
   the loop rather than a blast radius, host the session instead: `agent
-  <query>` under zish, where every `run` frame is something you can refuse.
+  <query>` under pzish, where every `run` frame is something you can refuse.
 - **`agent` sends `~/.zish/openrouter.key` as a bearer header to whatever
   endpoint it is given.** A local `llama-server` ignores it, but your cloud key
   does reach a local socket.

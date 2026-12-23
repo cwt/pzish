@@ -28,7 +28,7 @@ pub const SourceError = error{ ArithSyntax, DivideByZero, ArithRecursion, OutOfM
 
 /// The recursion limit bash uses (EXPR_NEST_MAX). A variable whose value names
 /// another variable is evaluated recursively — `a=b; b=a; $(( a ))` recurses
-/// forever — and zish *segfaulted* on it: a stack overflow, reachable from any
+/// forever — and pzish *segfaulted* on it: a stack overflow, reachable from any
 /// script that reads two variables pointing at each other.
 const max_depth: u16 = 1024;
 

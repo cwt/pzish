@@ -13,7 +13,7 @@
 //!
 //! **Zero libc.** Zig 0.16 removed `std.posix.getenv` and
 //! `std.process.getEnvVarOwned`, which is the only reason several feats linked
-//! libc at all; `env` here reads `/proc/self/environ` instead. zish is
+//! libc at all; `env` here reads `/proc/self/environ` instead. pzish is
 //! Linux-only, so that is not a portability cost.
 //!
 //! ## How a feat uses this

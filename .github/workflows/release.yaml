@@ -3,7 +3,7 @@ name: release
 # Cut a release by pushing a tag:  git tag v0.22.0 && git push origin v0.22.0
 # The tag is the single source of truth. This workflow refuses to publish if
 # the tag and build.zig.zon disagree, if tests fail, or if any build fails —
-# then creates the GitHub release with the zish binaries and the feat catalog.
+# then creates the GitHub release with the pzish binaries and the feat catalog.
 # (AUR is published by hand from packaging/PKGBUILD — see issue #6.)
 # The .debs feed the apt repo at repo.rotko.net, which pulls them from here.
 on:
@@ -89,7 +89,7 @@ jobs:
   # ── Debian/Ubuntu/Proxmox .deb (static musl), install-tested natively ─────
   # One static binary per arch, so one .deb covers every Debian derivative.
   # Each arch builds and installs on its OWN runner: check.sh runs the full
-  # regression suite against the installed /usr/bin/zish, so arm64 is tested
+  # regression suite against the installed /usr/bin/pzish, so arm64 is tested
   # on arm64 rather than only cross-linked. The release exists (build made it).
   deb:
     needs: build

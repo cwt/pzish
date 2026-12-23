@@ -54,8 +54,8 @@ pub const PathCacheEntry = struct {
 const CTRL_C = input_mod.CTRL_C;
 
 /// POSIX getsid — session id of a process (0 = calling process). Used to tell
-/// a top-level/login zish (session leader; Ctrl+Z self-suspend is meaningless)
-/// from a zish running as a job under a parent job-control shell.
+/// a top-level/login pzish (session leader; Ctrl+Z self-suspend is meaningless)
+/// from a pzish running as a job under a parent job-control shell.
 extern "c" fn getsid(pid: std.c.pid_t) std.c.pid_t;
 const CTRL_R = input_mod.CTRL_R;
 
@@ -236,7 +236,7 @@ exec_depth: u16 = 0,
 // EXPR_NEST_MAX and reports "expression recursion level exceeded".
 arith_depth: u16 = 0,
 // True once Shell.run() has installed interactive job-control signal handlers
-// (SIGTTOU/SIGTTIN/SIGTSTP ignored). Non-interactive invocations (`zish -c`,
+// (SIGTTOU/SIGTTIN/SIGTSTP ignored). Non-interactive invocations (`pzish -c`,
 // scripts) leave this false so foreground.Session never touches /dev/tty or
 // calls tcsetpgrp with SIGTTOU at SIG_DFL.
 job_control: bool = false,
@@ -297,7 +297,7 @@ cache: completion_mod.CacheState = .{},
 // ghost text autosuggestion state (grouped sub-struct)
 ghost: GhostState = .{},
 
-// git info display (set via .zishrc: set git_prompt on)
+// git info display (set via .pzishrc: set git_prompt on)
 show_git_info: bool = false,
 
 // track displayed command lines for proper clearing
@@ -714,7 +714,7 @@ pub fn isExported(self: *Shell, name: []const u8) bool {
 
 /// `$-`: the single-letter shell options currently set, one letter each, in a
 /// fixed order. bash reports only the options it has on, and only the ones
-/// zish actually implements are reported here (`e`, `u`, `x`, `f`) — printing
+/// pzish actually implements are reported here (`e`, `u`, `x`, `f`) — printing
 /// a letter for an option nothing honours would be a lie a script could test.
 pub fn optionFlags(self: *Shell, buf: *[4]u8) []const u8 {
     var n: usize = 0;
@@ -766,7 +766,7 @@ pub fn setPositionals(self: *Shell, name: ?[]const u8, args: []const []const u8)
     put(self, "#", count);
 }
 
-/// Run a script file the way `zish <script> <args>` does: bind $0/$1.., read
+/// Run a script file the way `pzish <script> <args>` does: bind $0/$1.., read
 /// the file, execute it, run the EXIT trap and exit with its status. Returns
 /// nothing — both callers (main's script mode and the POSIX ENOEXEC fallback
 /// in eval) are finished with this process once the script has run, and
@@ -1495,7 +1495,7 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
 /// completion reported; without it they stay unreaped until `jobs`/`wait`
 /// happens to run. Only called from the interactive prompt loop in run() and
 /// right after a command finishes, never mid-line-edit, and never from
-/// `zish -c` (which never reaches run()).
+/// `pzish -c` (which never reaches run()).
 pub fn notifyBackgroundJobs(self: *Shell) void {
     self.job_table.updateJobStatuses();
 

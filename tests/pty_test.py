@@ -3,7 +3,7 @@
 
     ./tests/pty_test.py [-v] [-k PATTERN]
 
-Everything in tests/regress.sh runs `zish -c`, which never touches the line
+Everything in tests/regress.sh runs `pzish -c`, which never touches the line
 editor, job control signals, or terminal handover. That is most of what an
 interactive shell *is*, and none of it had any coverage — the tab-completion
 RCE lived there, and so does the TIOCSPGRP path that the macOS port computes
@@ -11,7 +11,7 @@ but has never exercised.
 
 A pty is the only way to test it. Piping stdin makes isatty() false and the
 shell takes an entirely different path, which is exactly why the earlier
-ad-hoc `printf ... | zish` attempts produced misleading results: prompt
+ad-hoc `printf ... | pzish` attempts produced misleading results: prompt
 redraws and history replay land in the same stream as the output.
 
 Design notes:
@@ -72,12 +72,12 @@ def clean(s: str) -> str:
 
 
 class Shell:
-    """An interactive zish on the far side of a pty."""
+    """An interactive pzish on the far side of a pty."""
 
     def __init__(self, env_extra=None, cols=None, rows=None):
         env = dict(os.environ)
         # A predictable prompt and no user config: otherwise the assertions
-        # depend on whoever's ~/.zishrc is on the machine.
+        # depend on whoever's ~/.pzishrc or ~/.zishrc is on the machine.
         env["PS1"] = "READY> "
         # A private HOME per shell. History is persistent, so without this the
         # up-arrow test recalls whatever the *previous* test ran — which is
@@ -187,7 +187,7 @@ def test(name):
                 print("        --- session ---")
                 for line in clean(sh.buf).splitlines()[-25:]:
                     print(f"        | {line}")
-        except Exception as e:  # harness problem, not a zish problem
+        except Exception as e:  # harness problem, not a pzish problem
             failed += 1
             failures.append(name)
             print(f"\033[31m  ERROR\033[0m {name}: {type(e).__name__}: {e}")
@@ -511,7 +511,7 @@ def _(sh):
     sh.read(timeout=3)
     sh.sendline("./ask < /dev/null")   # stdin redirected; prompt still reads /dev/tty
     time.sleep(0.4)
-    sh.sendline("yes")                  # the answer must reach ./ask, not zish
+    sh.sendline("yes")                  # the answer must reach ./ask, not pzish
     expect_soon(sh, "GOT:yes", timeout=6)
 
 
@@ -572,7 +572,7 @@ def _(sh):
 
 @test("ctrl-z at an idle prompt is a clean no-op")
 def _(sh):
-    # zish is the session leader on this pty (no parent job-control shell to
+    # pzish is the session leader on this pty (no parent job-control shell to
     # return to), so self-suspend is meaningless: Ctrl+Z at an empty prompt
     # used to echo "^Z" repeatedly and garble the redraw. It must do nothing.
     for _ in range(3):
@@ -717,16 +717,16 @@ def _(sh):
     expect_soon(sh, "fg_restop_78")
 
 
-@test("non-interactive zish -c under a controlling tty does not stop on SIGTTOU")
+@test("non-interactive pzish -c under a controlling tty does not stop on SIGTTOU")
 def _(sh):
     # Regression (#39): foreground.Session.begin() opened /dev/tty and ran
-    # setpgid -> tcsetpgrp even in non-interactive `zish -c` (where SIGTTOU
+    # setpgid -> tcsetpgrp even in non-interactive `pzish -c` (where SIGTTOU
     # stays SIG_DFL), immediately stopping every child with SIGTTOU (rc=150).
     zish_bin = os.path.abspath(ZISH)
     sh.sendline(f'"{zish_bin}" -c \'(echo sub_$((11 * 3)))\'; echo "rc=$?"')
     out = expect_soon(sh, "sub_33", timeout=8)
-    assert "rc=0" in out, f"non-interactive zish -c failed under tty: {out[-300:]!r}"
-    assert "Stopped" not in out, f"non-interactive zish -c stopped on SIGTTOU: {out[-300:]!r}"
+    assert "rc=0" in out, f"non-interactive pzish -c failed under tty: {out[-300:]!r}"
+    assert "Stopped" not in out, f"non-interactive pzish -c stopped on SIGTTOU: {out[-300:]!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -861,7 +861,7 @@ def _(sh):
 def _(sh):
     # % from '(' lands on ')'; x deletes it, proving the jump landed exactly
     # on the close paren rather than somewhere else in the line. The parens
-    # are inside a quoted argument — zish (like bash) treats a bare unquoted
+    # are inside a quoted argument — pzish (like bash) treats a bare unquoted
     # '(' as a subshell-opening metacharacter, which is a shell-parsing
     # concern orthogonal to what this test is checking (vim.zig's bracket
     # matching operates on raw buffer bytes and does not know about quoting).
@@ -1200,7 +1200,7 @@ print("\nmultiline rendering")
 
 @test("SIGWINCH reflows the current line immediately, no keystroke needed")
 def _(sh):
-    # zsh reflows the edit line the instant the window resizes. zish blocked in
+    # zsh reflows the edit line the instant the window resizes. pzish blocked in
     # read() with the resize flag set but unchecked until the next keypress,
     # because the libc read/poll wrappers retry EINTR — so a bare resize did
     # nothing. poll-gating the read lets SIGWINCH's EINTR reach run()'s loop.
@@ -1545,7 +1545,7 @@ def _(sh):
 @test("agent model loop drives a tool call end to end (mock transport)")
 def _(sh):
     # The real agent feat, transport mocked: a tool-call response runs a
-    # command through zish, then a final-text response ends the turn. Proves
+    # command through pzish, then a final-text response ends the turn. Proves
     # the whole loop — request build, response parse, run-frame mapping,
     # result feedback — with no network. The transcript is the evidence the
     # tool executed with REAL output (the mock's canned text alone wouldn't
@@ -1651,7 +1651,7 @@ def _(sh):
     # The org registry (~/.zish/sessions/*.meta) is what makes `session list`
     # work from ANY process — the unlock for external front-ends. Start a
     # session that parks awaiting an answer in the interactive shell, then read
-    # it back from a separate `zish -c 'session list'` sharing the same HOME.
+    # it back from a separate `pzish -c 'session list'` sharing the same HOME.
     import subprocess as _sp
     featroot = make_session_featroot("pester", PESTER_SCRIPT)
     small = Shell(env_extra={"ZISH_FEAT_PATH": featroot})
@@ -1690,7 +1690,7 @@ def _(sh):
 def _(sh):
     # The write half of the file-based org surface. The registry made sessions
     # *visible* cross-process; the per-session control FIFO makes them
-    # *controllable*: `session answer` in an unrelated zish process resolves
+    # *controllable*: `session answer` in an unrelated pzish process resolves
     # the id via ~/.zish/sessions/*.meta and writes into the hosting shell's
     # <hostpid>-<id>.ctl, which sits in its input poll set. Red on the old
     # binary: the separate process printed "session: no session 1".

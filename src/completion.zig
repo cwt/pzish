@@ -1,4 +1,4 @@
-// completion.zig - Tab completion logic for zish
+// completion.zig - Tab completion logic for pzish
 const std = @import("std");
 const compat = @import("compat.zig");
 const Shell = @import("Shell.zig");
@@ -3199,21 +3199,6 @@ pub fn cycleGhostCandidate(self: *Shell, direction: i8) bool {
     return true;
 }
 
-/// Start the ghost inference background thread (called when completion_model is configured).
-// Model-backed ghost text was removed along with src/inference/.
-//
-// Ghost text itself still works: the suggestion comes from history prefix
-// matching (searchHistoryGhost) and completion candidates, which is where the
-// useful suggestions came from anyway — a local model only helped on the tail,
-// commands you had not run before.
-//
-// What went with it: a GGUF parser handling attacker-supplied model files, a
-// Vulkan backend loaded by dlopen, a fork-server with its own wire protocol,
-// and a CTM implementation. ~7,700 lines whose only job in a shell was to grey
-// out a suggestion. The shell executes commands with the user's full authority;
-// it should not also be a model runtime.
-
-
 /// Accept ghost text — append it to the edit buffer.
 /// Returns true if ghost text was accepted.
 pub fn acceptGhostText(self: *Shell) bool {
@@ -3284,7 +3269,7 @@ pub fn acceptGhostWord(self: *Shell) bool {
 }
 
 // -------- feat builtin completion (subcommands + feat names) --------
-// The shipped feat set beside the binary (<prefix>/share/zish/feats), mirroring
+// The shipped feat set beside the binary (<prefix>/share/pzish/feats), mirroring
 // eval.zig's systemFeatDir so completion offers system-tier feats too.
 fn featSystemDir(buf: []u8) ?[]const u8 {
     if (@import("builtin").os.tag != .linux) return null;

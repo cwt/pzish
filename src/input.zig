@@ -1,4 +1,4 @@
-// input.zig - Key handling and input modes for zish
+// input.zig - Key handling and input modes for pzish
 const std = @import("std");
 const compat = @import("compat.zig");
 
@@ -92,7 +92,6 @@ pub const Action = union(enum) {
     enter_paste_mode,
     exit_paste_mode,
     suspend_shell,
-    cancel_agent, // Ctrl+G: cancel agent work
     // readline bindings
     kill_to_beginning, // Ctrl+U: kill from cursor to start of line
     kill_to_end, // Ctrl+K: kill from cursor to end of line
@@ -136,7 +135,6 @@ pub const BindableAction = enum(u8) {
     search_forward,
     // shell control
     cancel,
-    cancel_agent,
     clear_screen,
     exit_shell,
     suspend_shell,
@@ -173,7 +171,6 @@ pub const BindableAction = enum(u8) {
             .search_backward => .{ .enter_search_mode = .backward },
             .search_forward => .{ .enter_search_mode = .forward },
             .cancel => .cancel,
-            .cancel_agent => .cancel_agent,
             .clear_screen => .clear_screen,
             .exit_shell => .exit_shell,
             .suspend_shell => .suspend_shell,
@@ -223,7 +220,7 @@ pub const KeyBindings = struct {
         t[3] = .exit_shell;            // ctrl+d (0x04)
         t[4] = .move_line_end;         // ctrl+e (0x05)
         t[5] = .move_right;            // ctrl+f (0x06)
-        t[6] = .cancel_agent;          // ctrl+g (0x07)
+        // t[6] = ctrl+g (0x07) — unbound
         // t[7] = backspace (ctrl+h=0x08) — handled structurally, not here
         // t[8] = tab (ctrl+i=0x09) — handled structurally, not here
         // t[9] = enter (ctrl+j=0x0A) — handled structurally, not here

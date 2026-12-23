@@ -12,8 +12,8 @@
 //! even started.
 //!
 //! **POSIX option termination.** The first non-option argument ends option
-//! parsing, so `zish script.sh -c foo` passes `-c foo` to the *script* rather
-//! than to zish. A general-purpose parser gets this wrong for shells because
+//! parsing, so `pzish script.sh -c foo` passes `-c foo` to the *script* rather
+//! than to pzish. A general-purpose parser gets this wrong for shells because
 //! it keeps scanning for flags. That also makes positionals a contiguous tail
 //! of argv, which is why no copying is needed.
 //!
@@ -232,29 +232,29 @@ fn av(comptime items: []const []const u8) []const []const u8 {
 }
 
 test "short and long boolean flags" {
-    const r = try parse(&test_spec, av(&.{ "zish", "-h" }));
+    const r = try parse(&test_spec, av(&.{ "pzish", "-h" }));
     try std.testing.expect(r.isSet("help"));
     try std.testing.expect(!r.isSet("version"));
 
-    const r2 = try parse(&test_spec, av(&.{ "zish", "--version" }));
+    const r2 = try parse(&test_spec, av(&.{ "pzish", "--version" }));
     try std.testing.expect(r2.isSet("version"));
 }
 
 test "value flags: separate, and --long=value" {
-    const r = try parse(&test_spec, av(&.{ "zish", "-c", "echo hi" }));
+    const r = try parse(&test_spec, av(&.{ "pzish", "-c", "echo hi" }));
     try std.testing.expectEqualStrings("echo hi", r.value("c").?);
 
-    const r2 = try parse(&test_spec, av(&.{ "zish", "--debug-log-file=/tmp/l" }));
+    const r2 = try parse(&test_spec, av(&.{ "pzish", "--debug-log-file=/tmp/l" }));
     try std.testing.expectEqualStrings("/tmp/l", r2.value("debug-log-file").?);
 
-    const r3 = try parse(&test_spec, av(&.{ "zish", "-d", "/tmp/l" }));
+    const r3 = try parse(&test_spec, av(&.{ "pzish", "-d", "/tmp/l" }));
     try std.testing.expectEqualStrings("/tmp/l", r3.value("debug-log-file").?);
 }
 
 test "first non-option ends option parsing (POSIX)" {
-    // `-c` here belongs to the script, not to zish. A parser that keeps
+    // `-c` here belongs to the script, not to pzish. A parser that keeps
     // scanning would steal it and change what the script receives.
-    const r = try parse(&test_spec, av(&.{ "zish", "script.sh", "-c", "arg" }));
+    const r = try parse(&test_spec, av(&.{ "pzish", "script.sh", "-c", "arg" }));
     try std.testing.expect(!r.isSet("c"));
     try std.testing.expectEqual(@as(usize, 3), r.positionals.len);
     try std.testing.expectEqualStrings("script.sh", r.positionals[0]);
@@ -262,50 +262,50 @@ test "first non-option ends option parsing (POSIX)" {
 }
 
 test "-- forces the rest positional" {
-    const r = try parse(&test_spec, av(&.{ "zish", "--", "-h", "x" }));
+    const r = try parse(&test_spec, av(&.{ "pzish", "--", "-h", "x" }));
     try std.testing.expect(!r.isSet("help"));
     try std.testing.expectEqual(@as(usize, 2), r.positionals.len);
     try std.testing.expectEqualStrings("-h", r.positionals[0]);
 }
 
 test "a bare - is positional, not a flag" {
-    const r = try parse(&test_spec, av(&.{ "zish", "-" }));
+    const r = try parse(&test_spec, av(&.{ "pzish", "-" }));
     try std.testing.expectEqual(@as(usize, 1), r.positionals.len);
     try std.testing.expectEqualStrings("-", r.positionals[0]);
 }
 
 test "errors: unknown flag and missing value" {
-    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "zish", "-Z" })));
-    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "zish", "--nope" })));
-    try std.testing.expectError(Error.MissingValue, parse(&test_spec, av(&.{ "zish", "-c" })));
-    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "zish", "--help=x" })));
+    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "pzish", "-Z" })));
+    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "pzish", "--nope" })));
+    try std.testing.expectError(Error.MissingValue, parse(&test_spec, av(&.{ "pzish", "-c" })));
+    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "pzish", "--help=x" })));
 }
 
 test "flags after a value are still parsed" {
-    const r = try parse(&test_spec, av(&.{ "zish", "-d", "/tmp/l", "-h" }));
+    const r = try parse(&test_spec, av(&.{ "pzish", "-d", "/tmp/l", "-h" }));
     try std.testing.expect(r.isSet("help"));
     try std.testing.expectEqualStrings("/tmp/l", r.value("debug-log-file").?);
 }
 
 test "clustered short flags" {
-    const r = try parse(&test_spec, av(&.{ "zish", "-hv" }));
+    const r = try parse(&test_spec, av(&.{ "pzish", "-hv" }));
     try std.testing.expect(r.isSet("help"));
     try std.testing.expect(r.isSet("version"));
 
     // The last letter may take a value.
-    const r2 = try parse(&test_spec, av(&.{ "zish", "-hd", "/tmp/l", "x" }));
+    const r2 = try parse(&test_spec, av(&.{ "pzish", "-hd", "/tmp/l", "x" }));
     try std.testing.expect(r2.isSet("help"));
     try std.testing.expectEqualStrings("/tmp/l", r2.value("debug-log-file").?);
     try std.testing.expectEqualStrings("x", r2.positionals[0]);
 
     // A value-taking flag in the middle is an error, not a silent misparse.
-    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "zish", "-dh", "/tmp/l" })));
-    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "zish", "-hZ" })));
+    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "pzish", "-dh", "/tmp/l" })));
+    try std.testing.expectError(Error.UnknownFlag, parse(&test_spec, av(&.{ "pzish", "-hZ" })));
 }
 
 test "renderHelp lists every flag" {
     var buf: [1024]u8 = undefined;
-    const out = renderHelp(&test_spec, "usage: zish [options] [script]", &buf);
+    const out = renderHelp(&test_spec, "usage: pzish [options] [script]", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "--help") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "--debug-log-file") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "CMD") != null);

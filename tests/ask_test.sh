@@ -50,9 +50,9 @@ o=$("$A" -t 10 "pick one" "alpha" "beta" "gamma" "delta"); rc=$?
 [ "$o" = "gamma" ] && ok "index 2 -> 'gamma'" || bad "got '$o' (want gamma)"
 
 echo "== open question: echoes the free-text answer =="
-( answer_with "call it zish" ) &
+( answer_with "call it pzish" ) &
 o=$("$A" -t 10 "what name?"); rc=$?
-[ "$o" = "call it zish" ] && ok "free text passed through" || bad "got '$o'"
+[ "$o" = "call it pzish" ] && ok "free text passed through" || bad "got '$o'"
 
 echo "== pending question record is well-formed JSON with the options =="
 ( sleep 0.4; qf=$(ls "$T/.zish/asks"/*.json | head -1); id=$(basename "$qf" .json); \
@@ -105,9 +105,9 @@ rm -f "$LOG"
 o=$(HERDR_ENV=1 HERDR_PANE_ID=w1:p2 HERDR_BIN_PATH="$FAKE" FAKE_LOG="$LOG" "$A" -t 10 "deploy?" "no" "yes")
 [ "$o" = "yes" ] && ok "answer unaffected by reporting" || bad "got '$o'"
 if [ -f "$LOG" ]; then
-  grep -q '^pane report-agent w1:p2 --source custom:zish-ask --agent ask --state blocked --message deploy?$' "$LOG" \
+  grep -q '^pane report-agent w1:p2 --source custom:pzish-ask --agent ask --state blocked --message deploy?$' "$LOG" \
     && ok "report-agent blocked carried pane, source, and question" || bad "bad report line: $(cat "$LOG")"
-  grep -q '^pane release-agent w1:p2 --source custom:zish-ask --agent ask$' "$LOG" \
+  grep -q '^pane release-agent w1:p2 --source custom:pzish-ask --agent ask$' "$LOG" \
     && ok "release-agent sent" || bad "no release: $(cat "$LOG")"
   [ "$(head -1 "$LOG" | cut -d' ' -f2)" = "report-agent" ] && [ "$(tail -1 "$LOG" | cut -d' ' -f2)" = "release-agent" ] \
     && ok "report precedes release" || bad "order: $(cat "$LOG")"
