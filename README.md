@@ -88,7 +88,10 @@ zig build test -Dfeats=all # unit tests for shell and feats
 python3 tests/pty_test.py  # interactive PTY suite
 ```
 
-Add a test for whatever you fix.
+Add a test for whatever you fix. Both Zig 0.16.0 and 0.17.x are supported;
+format with Zig 0.16.0 only. Coverage-guided `zig build fuzz --fuzz` is
+currently available on Zig 0.17.x only; Zig 0.16.0 runs the PRNG fuzz sweeps
+as part of `zig build test`.
 
 ## Credits & License
 

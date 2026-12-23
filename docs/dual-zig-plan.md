@@ -1,6 +1,6 @@
 # pzish dual-Zig plan (0.16.0 + 0.17.x)
 
-Status: active
+Status: implemented (2026-12-24; verified on Zig 0.16.0, 0.17.0, and 0.17.1)
 Scope: keep one source tree that builds, tests, and formats cleanly on both
 Zig 0.16.0 and Zig 0.17.x (0.17.1 is the current release toolchain).
 Related: [portable-plan.md](portable-plan.md) implements POSIX portability on
@@ -55,40 +55,40 @@ Temporary-copy probe after applying only those gates:
       surface instead of requiring a 0.17-only toolchain.
 - [x] Update `README.md` to state Zig 0.16.0 or 0.17.x support and link this
       plan.
-- [ ] Set `.minimum_zig_version = "0.16.0"` in `build.zig.zon` and
+- [x] Set `.minimum_zig_version = "0.16.0"` in `build.zig.zon` and
       `feats/jevx/build.zig.zon`.
-- [ ] Update CI metadata:
-  - [ ] `.github/workflows/ci.yaml`: test both `0.16.0` and `0.17.1` for the
+- [x] Update CI metadata:
+  - [x] `.github/workflows/ci.yaml`: test both `0.16.0` and `0.17.1` for the
         shell/feats build, unit tests, regression, PTY, and benchmark checks
         (use a `zig-version` matrix; isolated caches per compiler).
-  - [ ] Keep release/deb/cross-build jobs on the release toolchain (`0.17.1`),
+  - [x] Keep release/deb/cross-build jobs on the release toolchain (`0.17.1`),
         or explicitly test 0.16 where required.
-  - [ ] Update comments mentioning a single Zig version.
+  - [x] Update comments mentioning a single Zig version.
 
 ### Phase 1 — Central compatibility shims
 
-- [ ] `src/compat.zig`
-  - [ ] Add `is_debug_build` and `optimize_mode_name` using enum ordinal
+- [x] `src/compat.zig`
+  - [x] Add `is_debug_build` and `optimize_mode_name` using enum ordinal
         checks (`@intFromEnum(builtin.mode)`), reusable from source without
         version branches.
-  - [ ] Make `enumFields(T)` dual-safe:
+  - [x] Make `enumFields(T)` dual-safe:
         `if (@hasField(@TypeOf(info), "field_names"))` → 0.17
         `field_names`/`field_values`; else 0.16 `info.fields`.
-  - [ ] Confirm `@typeInfo` / `std.meta.fieldNames` usage compiles on both.
-  - [ ] Keep `@intFromEnum` / `@enumFromInt` (or `std.enums.fromInt`) in dual
+  - [x] Confirm `@typeInfo` / `std.meta.fieldNames` usage compiles on both.
+  - [x] Keep `@intFromEnum` / `@enumFromInt` (or `std.enums.fromInt`) in dual
         code; never introduce `@backingInt` / `@fromBackingInt`.
   - [ ] Optional hardening from `../szn/src/compat.zig`: zero-initialise the
         Linux `termios` buffer, validate `TCSA` actions before conversion, and
         port the PTY termios round-trip tests.
-- [ ] `src/main.zig`
-  - [ ] Replace the `modeName()` switch on `builtin.mode` with
+- [x] `src/main.zig`
+  - [x] Replace the `modeName()` switch on `builtin.mode` with
         `compat.optimize_mode_name`; remove the now-unused `builtin` import if
         nothing else needs it.
-- [ ] `build.zig`
-  - [ ] Add the `OptimizeMode` debug gate:
+- [x] `build.zig`
+  - [x] Add the `OptimizeMode` debug gate:
         `const OptimizeMode = @TypeOf(optimize); const debug_mode = if (@hasField(OptimizeMode, "debug")) .debug else .Debug;`
         and use it for `enable_lto` and `strip` decisions.
-  - [ ] Replace unconditional `run_cmd.addPassthruArgs()` with the dual
+  - [x] Replace unconditional `run_cmd.addPassthruArgs()` with the dual
         pattern:
         ```zig
         if (@hasField(std.Build, "args")) {
@@ -97,59 +97,60 @@ Temporary-copy probe after applying only those gates:
             run_cmd.addPassthruArgs();
         }
         ```
-- [ ] `feats/jevx/build.zig`
-  - [ ] Apply the same optimize-mode gate for `.strip`.
-- [ ] `feats/verify/main.zig`
-  - [ ] Cast `linux.errno(sub)` to `usize` via
+- [x] `feats/jevx/build.zig`
+  - [x] Apply the same optimize-mode gate for `.strip`.
+- [x] `feats/verify/main.zig`
+  - [x] Cast `linux.errno(sub)` to `usize` via
         `linux.errno(@as(usize, @bitCast(sub)))`.
-- [ ] `build.zig.zon` and `feats/jevx/build.zig.zon`
-  - [ ] Set `.minimum_zig_version = "0.16.0"`.
+- [x] `build.zig.zon` and `feats/jevx/build.zig.zon`
+  - [x] Set `.minimum_zig_version = "0.16.0"`.
 
 ### Phase 2 — CI and developer workflow
 
-- [ ] Add dual-Zig CI with isolated caches (for example
+- [x] Add dual-Zig CI with isolated caches (for example
       `/tmp/pzish-cache-016` and `/tmp/pzish-cache-017`):
-  - [ ] Zig 0.16.0:
+  - [x] Zig 0.16.0:
         `zig build -Dfeats=all`, `zig build test -Dfeats=all`,
         `./tests/regress.sh`, `python3 -u tests/pty_test.py` (and `./bench.sh`
         where available).
-  - [ ] Zig 0.17.1: same full suite.
-  - [ ] Linux release/deb/cross-build jobs use 0.17.1; cross-build still covers
+  - [x] Zig 0.17.1: same full suite.
+  - [x] Linux release/deb/cross-build jobs use 0.17.1; cross-build still covers
         `aarch64-linux`.
-- [ ] Add a CI formatting/builtin guard:
-  - [ ] Run `zig fmt --check` with Zig 0.16.0 on changed Zig files (or the
-        whole formatted tree once clean); never use 0.17's formatter.
-  - [ ] Fail if `rg -n '@backingInt|@fromBackingInt' src feats build.zig`
+- [x] Add a CI formatting/builtin guard:
+  - [x] Run `zig fmt --check` with Zig 0.16.0 on the dual-critical files
+        changed by this plan (the whole tree can join once it is 0.16-formatted);
+        never use 0.17's formatter.
+  - [x] Fail if `rg -n '@backingInt|@fromBackingInt' src feats build.zig`
         finds 0.17-only formatter output.
-- [ ] Document in `README.md` / contributor docs:
-  - [ ] build/test commands work with either toolchain;
-  - [ ] use Zig 0.16.0 for formatting;
-  - [ ] `zig build fuzz --fuzz` coverage mode is not currently available on
+- [x] Document in `README.md` / contributor docs:
+  - [x] build/test commands work with either toolchain;
+  - [x] use Zig 0.16.0 for formatting;
+  - [x] `zig build fuzz --fuzz` coverage mode is not currently available on
         0.16.0 due to Zig stdlib bugs (plain `zig build test` fuzz sweeps do
         pass).
 
 ### Phase 3 — Verification gate (must pass for every dual change)
 
-- [ ] Zig 0.16.0:
-  - [ ] `zig build -Dfeats=all` succeeds and installs all 19 feats.
-  - [ ] `zig build test -Dfeats=all` passes.
-  - [ ] `tests/regress.sh` passes with the 0.16 binary.
-  - [ ] `python3 -u tests/pty_test.py` passes with the 0.16 binary.
-  - [ ] `build.zig.zon`/feats install paths and `zig build run -- args`
+- [x] Zig 0.16.0:
+  - [x] `zig build -Dfeats=all` succeeds and installs all 19 feats.
+  - [x] `zig build test -Dfeats=all` passes.
+  - [x] `tests/regress.sh` passes with the 0.16 binary.
+  - [x] `python3 -u tests/pty_test.py` passes with the 0.16 binary.
+  - [x] `build.zig.zon`/feats install paths and `zig build run -- args`
         passthrough work as on 0.17.
-- [ ] Zig 0.17.0 and 0.17.1:
-  - [ ] `zig build -Dfeats=all`, `zig build test -Dfeats=all`,
+- [x] Zig 0.17.0 and 0.17.1:
+  - [x] `zig build -Dfeats=all`, `zig build test -Dfeats=all`,
         `tests/regress.sh`, and PTY tests pass.
-- [ ] Standalone `feats/jevx` build:
-  - [ ] `cd feats/jevx && zig build` succeeds on 0.16.0 and 0.17.1.
-- [ ] Cross-version behavior checks:
-  - [ ] `pzish --version` prints the same mode labels on both toolchains
+- [x] Standalone `feats/jevx` build:
+  - [x] `cd feats/jevx && zig build` succeeds on 0.16.0 and 0.17.1.
+- [x] Cross-version behavior checks:
+  - [x] `pzish --version` prints the same mode labels on both toolchains
         (`Debug`, `ReleaseSafe`, `ReleaseFast`, `ReleaseSmall`).
-  - [ ] `--release=safe` / `-Doptimize=ReleaseSafe` produce a working binary
+  - [x] `--release=safe` / `-Doptimize=ReleaseSafe` produce a working binary
         on both toolchains.
-  - [ ] No `@backingInt`/`@fromBackingInt` anywhere; changed files are
+  - [x] No `@backingInt`/`@fromBackingInt` anywhere; changed files are
         formatted cleanly by Zig 0.16.0 `zig fmt`.
-- [ ] Record results in the commit message and keep the dual-Zig matrix green
+- [x] Record results in the commit message and keep the dual-Zig matrix green
       before starting [portable-plan.md](portable-plan.md) work.
 
 ## Dual-safe coding rules

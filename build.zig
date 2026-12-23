@@ -20,8 +20,13 @@ pub fn build(b: *std.Build) void {
     // arithmetic loop, which is not a shape real shell work takes.
     const optimize = b.standardOptimizeOption(.{});
 
+    // Zig 0.16 spells the optimize tags with capitals (`.Debug`); 0.17 uses
+    // lowercase (`.debug`). Resolve the debug value once for both toolchains.
+    const OptimizeMode = @TypeOf(optimize);
+    const debug_mode: OptimizeMode = if (@hasField(OptimizeMode, "debug")) .debug else .Debug;
+
     // Build options
-    const enable_lto = b.option(bool, "lto", "Enable Link Time Optimization") orelse (optimize != .debug);
+    const enable_lto = b.option(bool, "lto", "Enable Link Time Optimization") orelse (optimize != debug_mode);
     // Strip debug symbols. Off by default so local/dev builds stay debuggable;
     // release artifacts pass -Dstrip=true — release=safe's runtime checks are
     // unaffected (strip removes symbols, not check code), it just drops the
@@ -47,7 +52,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("build.zig.zon"),
     });
 
-    if (enable_lto and optimize != .debug) {
+    if (enable_lto and optimize != debug_mode) {
         exe.lto = .full;
     }
 
@@ -181,7 +186,12 @@ pub fn build(b: *std.Build) void {
 
     run_cmd.step.dependOn(b.getInstallStep());
 
-    run_cmd.addPassthruArgs();
+    // Zig 0.16 exposes `b.args`; 0.17 replaced it with addPassthruArgs().
+    if (@hasField(std.Build, "args")) {
+        if (b.args) |args| run_cmd.addArgs(args);
+    } else {
+        run_cmd.addPassthruArgs();
+    }
 
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,

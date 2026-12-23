@@ -14,12 +14,14 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const OptimizeMode = @TypeOf(optimize);
+    const debug_mode: OptimizeMode = if (@hasField(OptimizeMode, "debug")) .debug else .Debug;
 
     const mod = b.createModule(.{
         .root_source_file = b.path("main.zig"),
         .target = target,
         .optimize = optimize,
-        .strip = optimize != .debug,
+        .strip = optimize != debug_mode,
     });
     const exe = b.addExecutable(.{ .name = "jevx", .root_module = mod });
     b.installArtifact(exe);

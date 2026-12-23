@@ -16,6 +16,20 @@ const std = @import("std");
 const builtin = @import("builtin");
 const mem = std.mem;
 
+/// Debug is tag 0 of the optimize enum in both Zig 0.16 and 0.17, but the tag
+/// is spelled `.Debug` in 0.16 and `.debug` in 0.17. Ordinal comparison avoids
+/// version branches in caller code.
+pub const is_debug_build = @intFromEnum(builtin.mode) == 0;
+
+/// Canonical optimize-mode label normalized across Zig 0.16 and 0.17 by enum
+/// ordinal (`Debug`, `ReleaseSafe`, `ReleaseFast`, `ReleaseSmall`).
+pub const optimize_mode_name: []const u8 = switch (@intFromEnum(builtin.mode)) {
+    0 => "Debug",
+    1 => "ReleaseSafe",
+    2 => "ReleaseFast",
+    3 => "ReleaseSmall",
+};
+
 // ---------------------------------------------------------------------------
 // Global Io
 // ---------------------------------------------------------------------------
@@ -782,16 +796,21 @@ test "compat getcwd works" {
     try std.testing.expect(cwd.len > 0);
 }
 
-/// One enum member, as `@typeInfo(T).@"enum".fields` gave it before Zig 0.17
-/// split it into parallel `field_names` / `field_values`.
+/// One enum member. Zig 0.16 stores enums as `@typeInfo(T).@"enum".fields`
+/// (`{ name, value }`); Zig 0.17 split that into parallel `field_names` and
+/// `field_values`. This returns the same name/value pairs on both.
 pub const EnumField = struct { name: [:0]const u8, value: comptime_int };
 
 /// Every member of enum `T`, in declaration order, for `inline for`.
-pub fn enumFields(comptime T: type) [@typeInfo(T).@"enum".field_names.len]EnumField {
+pub fn enumFields(comptime T: type) [std.meta.fieldNames(T).len]EnumField {
     comptime {
         const info = @typeInfo(T).@"enum";
-        var out: [info.field_names.len]EnumField = undefined;
-        for (info.field_names, info.field_values, 0..) |name, value, i| out[i] = .{ .name = name, .value = value };
+        var out: [std.meta.fieldNames(T).len]EnumField = undefined;
+        if (@hasField(@TypeOf(info), "field_names")) {
+            for (info.field_names, info.field_values, 0..) |name, value, i| out[i] = .{ .name = name, .value = value };
+        } else {
+            for (info.fields, 0..) |field, i| out[i] = .{ .name = field.name, .value = field.value };
+        }
         return out;
     }
 }

@@ -376,7 +376,7 @@ const Walker = struct {
                         if (w.walkDir(@intCast(sub), depth + 1)) |s| return s;
                         continue;
                     }
-                    const err = linux.errno(sub);
+                    const err = linux.errno(@as(usize, @bitCast(sub)));
                     if (err != .NOTDIR) return w.fail(.inconclusive, "cannot open directory");
                     // ENOTDIR: a non-directory; fall through to the file check.
                 }

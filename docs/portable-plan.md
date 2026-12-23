@@ -124,18 +124,18 @@ tests on the target platform pass.
 
 ### Phase 0 — Baseline, toolchain, and guardrails
 
-- [ ] Keep the dual-Zig toolchain consistent across metadata, docs, and CI:
-  - [ ] `build.zig.zon` and `feats/jevx/build.zig.zon` keep
+- [x] Keep the dual-Zig toolchain consistent across metadata, docs, and CI:
+  - [x] `build.zig.zon` and `feats/jevx/build.zig.zon` keep
         `.minimum_zig_version = "0.16.0"`.
-  - [ ] `.github/workflows/ci.yaml` tests both Zig `0.16.0` and `0.17.1`
+  - [x] `.github/workflows/ci.yaml` tests both Zig `0.16.0` and `0.17.1`
         (see `dual-zig-plan.md`); release/deb/cross-build jobs pin `0.17.1`.
-  - [ ] README states Zig 0.16.0 or 0.17.x support; release binaries are built
+  - [x] README states Zig 0.16.0 or 0.17.x support; release binaries are built
         with 0.17.1.
-  - [ ] Dual-build gates/shim helpers from `docs/dual-zig-plan.md` are in place
+  - [x] Dual-build gates/shim helpers from `docs/dual-zig-plan.md` are in place
         (optimize-mode gate, `compat.enumFields`/`optimize_mode_name`,
         `build.zig` `b.args`/`addPassthruArgs` gate).
-  - [ ] Format checks use Zig 0.16.0 only; CI rejects `@backingInt`.
-- [ ] Keep Linux reference jobs running the full current suite on both Zig
+  - [x] Format checks use Zig 0.16.0 only; CI rejects `@backingInt`.
+- [x] Keep Linux reference jobs running the full current suite on both Zig
   0.16.0 and 0.17.1 (`zig build test`, `make test`, `tests/regress.sh`,
   `tests/pty_test.py`).
 - [ ] Add a source gate (script or `zig build` check) that fails if

@@ -1,7 +1,6 @@
 // main.zig - pzish shell implementation
 
 const std = @import("std");
-const builtin = @import("builtin");
 const build = @import("build.zig.zon");
 const cli = @import("cli.zig");
 const sandbox = @import("sandbox.zig");
@@ -162,7 +161,7 @@ pub fn main(init: std.process.Init) void {
                 &jbuf,
                 "{{\"version\":\"{s}\",\"build\":\"{s}\",\"protocol\":{d}," ++
                     "\"features\":[\"feats\",\"sessions\",\"usage\",\"sandbox\",\"trace\"]}}\n",
-                .{ build.version, modeName(), session.PROTO },
+                .{ build.version, compat.optimize_mode_name, session.PROTO },
             ) catch "{\"version\":\"unknown\"}\n";
             compat.writeAll(.stdout(), json) catch {};
             return;
@@ -173,7 +172,7 @@ pub fn main(init: std.process.Init) void {
         // clean abort. Anyone filing a bug — or deciding whether to let an
         // agent drive this — needs to know which one they are running.
         var vbuf: [96]u8 = undefined;
-        const line = std.fmt.bufPrint(&vbuf, "pzish {s} ({s})\n", .{ build.version, modeName() }) catch "pzish\n";
+        const line = std.fmt.bufPrint(&vbuf, "pzish {s} ({s})\n", .{ build.version, compat.optimize_mode_name }) catch "pzish\n";
         compat.writeAll(.stdout(), line) catch {};
         return;
     }
@@ -256,18 +255,6 @@ pub fn main(init: std.process.Init) void {
             std.process.exit(1);
         };
     }
-}
-
-/// The build mode as `--version` has always printed it (ReleaseSafe, ...).
-/// Zig 0.17 renamed the enum tags to lowercase; harnesses and bug reports
-/// read this string, so it keeps its old spelling.
-fn modeName() []const u8 {
-    return switch (builtin.mode) {
-        .debug => "Debug",
-        .safe => "ReleaseSafe",
-        .fast => "ReleaseFast",
-        .small => "ReleaseSmall",
-    };
 }
 
 const params = [_]cli.Flag{
