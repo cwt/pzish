@@ -26,7 +26,9 @@ Native UTF-8 highlights (built on the UTF-8 PR stack submitted to `rotkonetworks
 
 ## Build from Source
 
-Requires **Zig 0.17+**:
+Requires **Zig 0.16.0 or 0.17.x** (dual-toolchain support; see
+[docs/dual-zig-plan.md](docs/dual-zig-plan.md) and
+[docs/portable-plan.md](docs/portable-plan.md)). Format with Zig 0.16.0 only.
 
 ```sh
 zig build --release=safe                 # shell + core feats

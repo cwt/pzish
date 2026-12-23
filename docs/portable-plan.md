@@ -4,6 +4,8 @@ Status: draft
 Scope: make the pzish shell core and its feat ecosystem run natively on Linux,
 macOS, FreeBSD, OpenBSD, and NetBSD without Linux-specific runtime assumptions.
 Baseline inspected: pzish 0.26.4 (rev 684).
+Toolchain objective: dual Zig 0.16.0 and 0.17.x support from one source tree
+(see [dual-zig-plan.md](dual-zig-plan.md)).
 
 ## Goal and non-negotiables
 
@@ -25,13 +27,15 @@ of places, plus a much larger layer in `feats/`. The portability pass must:
   fallback, `# zish-deps:`, and the `zish-` feat-directive namespace.
 - Treat cross-compilation as a compile check only, **not proof of portability**.
 
-## Zig 0.17.1 as the portability foundation
+## Dual-safe Zig standard-library foundation (0.16.0 + 0.17.x)
 
-Use Zig **0.17.1** across `build.zig.zon`, CI, Nix, and developer docs, and
-prefer standard-library abstractions over raw OS syscalls. The 0.17.x standard
-library already exposes the portable primitives pzish needs:
+pzish supports Zig **0.16.0 and 0.17.x** from one source tree; Zig 0.17.1 is the
+current release toolchain. See [dual-zig-plan.md](dual-zig-plan.md) for the
+version gates and formatter rules. Prefer standard-library abstractions over
+raw OS syscalls, and use the shared 0.16/0.17 stdlib surface so portability
+work does not introduce 0.17-only code:
 
-| Need | Use in Zig 0.17.1 | Replaces |
+| Need | Use in Zig 0.16.0 / 0.17.x | Replaces |
 | --- | --- | --- |
 | Process startup data | `std.process.Init`: `init.io`, `init.gpa`, `init.arena`, `init.environ_map`, `init.minimal.args`, `init.minimal.environ` | `/proc/self/environ` in `feats/lib/feat.zig`; direct `std.c.environ` where practical |
 | Current executable path | `std.process.executablePath`, `executablePathAlloc`, `executableDirPath`, `executableDirPathAlloc`, `openExecutable` | `/proc/self/exe` `readlink` in `eval.zig`, `completion.zig`, `gf` |
@@ -43,6 +47,21 @@ library already exposes the portable primitives pzish needs:
 | Spawning child processes | `std.process.spawn` (`SpawnOptions`: `.argv`, `.stdin`/`.stdout`/`.stderr`, `.cwd`, `.environ_map`, `.pgid`, `request_resource_usage_statistics`) + `Child.wait` / `Child.kill`, or `std.process.run` | raw `fork`/`pipe2`/`dup2`/`execve`/`waitpid`/`kill` in feats and helper subprocesses |
 | Signals, polling, terminal, process groups | `std.posix` (`sigaction`, `kill`, `poll`, `openat`, `read`, `tcgetattr`, `tcsetattr`, `F`, `O`, `FD_CLOEXEC`, `T`, `W`, `POLL`, `SIG`) with `builtin.os.tag` only where a real kernel difference exists | raw `linux.tcgetattr`, hardcoded `F_GETFL`/`F_SETFL`/`O_NONBLOCK`/`F_DUPFD_CLOEXEC`/`TIOCGWINSZ` constants |
 | Linux-only containment | `std.os.linux` **only** inside explicitly named Linux backend files, guarded by `builtin.os.tag == .linux` | unguarded `std.os.linux` in shared code |
+
+Dual-Zig constraints on using these APIs:
+
+- **Format with Zig 0.16.0 only.** Never run `zig fmt` from 0.17 on this tree:
+  it rewrites `@intFromEnum(v)` to 0.17-only `@backingInt(v)`, which 0.16.0
+  cannot compile. Keep `@backingInt`/`@fromBackingInt` out of the source.
+- All APIs in the table exist in both 0.16.0 and 0.17.1. Two details to wrap
+  rather than call directly in shared code:
+  - `std.process.openExecutable` takes `File.OpenFlags` in 0.16 and
+    `Dir.OpenFileOptions` in 0.17; add a small `compat` wrapper or avoid it.
+  - `std.os.linux.errno` takes `usize` in 0.16 and `anytype` in 0.17; always
+    pass an explicit `@as(usize, @bitCast(result))`.
+- Keep version branches centralized (`build.zig`, `src/compat.zig`,
+  `src/main.zig` optimize-name label) as described in `dual-zig-plan.md`;
+  do not scatter `builtin.zig_version` checks through the interpreter.
 
 Important constraints on using these APIs:
 
@@ -105,14 +124,20 @@ tests on the target platform pass.
 
 ### Phase 0 — Baseline, toolchain, and guardrails
 
-- [ ] Bump the toolchain to Zig **0.17.1** consistently:
-  - [ ] `build.zig.zon` `.minimum_zig_version = "0.17.1"`.
-  - [ ] `.github/workflows/ci.yaml` and `release.yaml` `setup-zig` version
-        `0.17.1`.
-  - [ ] Nix/flake package inputs or pinned Zig where applicable.
-  - [ ] Update README/man page “Requires Zig 0.17.1+”.
-- [ ] Keep a Linux reference job that runs the full current suite on Zig 0.17.1
-  (`zig build test`, `make test`, `tests/regress.sh`, `tests/pty_test.py`).
+- [ ] Keep the dual-Zig toolchain consistent across metadata, docs, and CI:
+  - [ ] `build.zig.zon` and `feats/jevx/build.zig.zon` keep
+        `.minimum_zig_version = "0.16.0"`.
+  - [ ] `.github/workflows/ci.yaml` tests both Zig `0.16.0` and `0.17.1`
+        (see `dual-zig-plan.md`); release/deb/cross-build jobs pin `0.17.1`.
+  - [ ] README states Zig 0.16.0 or 0.17.x support; release binaries are built
+        with 0.17.1.
+  - [ ] Dual-build gates/shim helpers from `docs/dual-zig-plan.md` are in place
+        (optimize-mode gate, `compat.enumFields`/`optimize_mode_name`,
+        `build.zig` `b.args`/`addPassthruArgs` gate).
+  - [ ] Format checks use Zig 0.16.0 only; CI rejects `@backingInt`.
+- [ ] Keep Linux reference jobs running the full current suite on both Zig
+  0.16.0 and 0.17.1 (`zig build test`, `make test`, `tests/regress.sh`,
+  `tests/pty_test.py`).
 - [ ] Add a source gate (script or `zig build` check) that fails if
   `std.os.linux` or Linux numeric syscall/ioctl constants appear outside the
   allow-listed Linux backend files. Start in warn-only mode, then flip to
@@ -198,13 +223,13 @@ cross-build is not portability.
 
 - [ ] In `src/eval.zig systemFeatDir()`, replace the `builtin.os.tag == .linux`
   guard and `/proc/self/exe` `readlink` with
-  `std.process.executablePath`/`executableDirPath` (Zig 0.17.1) and keep the
-  `<prefix>/share/pzish/feats` derivation.
+  `std.process.executablePath`/`executableDirPath` (available in both Zig
+  0.16.0 and 0.17.x) and keep the `<prefix>/share/pzish/feats` derivation.
 - [ ] In `src/completion.zig featSystemDir()`, call the same shared helper
   (one owner; do not duplicate path logic).
 - [ ] Remove `/proc/self/exe` use from `feats/gf/main.zig` re-exec and replace
-  it with `std.process.executablePath`/`openExecutable` or a portable
-  re-exec strategy.
+  it with `std.process.executablePath` (or an `openExecutable` wrapper that
+  handles the 0.16/0.17 flag-type difference) or a portable re-exec strategy.
 - [ ] Test: system-tier feat resolution and Tab completion discover
   `<prefix>/share/pzish/feats` on macOS/BSD and Linux; `ZISH_FEAT_PATH`
   override still wins.
@@ -229,13 +254,15 @@ cross-build is not portability.
 - [ ] Add a unit test in `feats/lib` or a shell script that exercises `env`,
   `isTty`, `spillTemp`, `unlink` on every target.
 
-### Phase 5 — Port feats from raw Linux syscalls to Zig 0.17.1 APIs
+### Phase 5 — Port feats from raw Linux syscalls to dual-safe Zig APIs
 
-Convert `std.os.linux` calls feature-by-feature. Prefer `std.Io` for files,
-time, random, and `std.process.spawn`/`run` for child programs; use
-`std.posix` for signals/poll/termios. For shell job-control semantics in the
-core, keep fork/exec in the evaluator and route through the existing
-`foreground.zig` owner.
+Convert `std.os.linux` calls feature-by-feature using APIs shared by Zig
+0.16.0 and 0.17.x. Prefer `std.Io` for files, time, random, and
+`std.process.spawn`/`run` for child programs; use `std.posix` for
+signals/poll/termios. For shell job-control semantics in the core, keep
+fork/exec in the evaluator and route through the existing `foreground.zig`
+owner. Keep `dual-zig-plan.md` gates intact and cast raw Linux syscall results
+to `usize` before calling `std.os.linux.errno`.
 
 - [ ] **Simple core feats**
   - [ ] `rand`: replace `linux.getrandom`/`linux.getpid` seed with
@@ -348,7 +375,8 @@ message explaining that no kernel sandbox backend is available yet.
 
 For each target marked supported in README:
 
-- [ ] `zig build --release=safe -Dfeats=all` succeeds on Zig 0.17.1.
+- [ ] `zig build --release=safe -Dfeats=all` succeeds on both Zig 0.16.0 and
+  Zig 0.17.x (CI release artifact uses 0.17.1).
 - [ ] `zig build test` passes (including fuzz smoke).
 - [ ] `make test` passes, with any platform-specific skips documented and
       individually justified.
@@ -358,9 +386,9 @@ For each target marked supported in README:
       terminal resize).
 - [ ] `pzish -c`, script mode, pipeline/job control, redirections, heredocs,
       arithmetic, globbing, and process substitution behave as on Linux.
-- [ ] `feat list/run/deps/need` work; system feat root resolves via Zig 0.17.1
-      executable-path APIs; all feats build and pass their own suites or have
-      an explicit platform note.
+- [ ] `feat list/run/deps/need` work; system feat root resolves via the
+      dual-safe Zig executable-path APIs (0.16.0/0.17.x); all feats build and
+      pass their own suites or have an explicit platform note.
 - [ ] `--profile` either uses a native backend or fails closed with a clear
       non-zero error; it never silently runs unrestricted.
 - [ ] No unguarded `std.os.linux` or Linux-only numeric constants remain
@@ -371,10 +399,12 @@ For each target marked supported in README:
 ## Quick verification commands while executing
 
 ```sh
-# Linux baseline after every change
-zig build test -Dfeats=all
-./tests/regress.sh
+# Dual-Zig Linux baseline after every change (isolated caches)
+zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-016   # Zig 0.16.0
+/opt/zig/0.17.1/zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-017
+./tests/regress.sh                                             # tested binary
 python3 -u tests/pty_test.py
+zig fmt --check build.zig src/compat.zig src/main.zig          # Zig 0.16 only
 
 # Compile checks for targets (necessary but not sufficient)
 zig build -Dtarget=aarch64-macos -Dfeats=all --prefix /tmp/pzish-macos
@@ -384,4 +414,5 @@ zig build -Dtarget=x86_64-netbsd -Dfeats=all --prefix /tmp/pzish-netbsd
 
 # Guard check (to be added as a build/CI script)
 # fail if std.os.linux appears outside src/sandbox.zig / src/seccomp.zig
+# fail if @backingInt or @fromBackingInt appears anywhere in src/feats/build.zig
 ```
