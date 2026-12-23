@@ -236,8 +236,9 @@ prerequisite for anything here.
 
 **Zero libc.** Zig 0.16 removed `std.posix.getenv` and
 `std.process.getEnvVarOwned`, which is why feats used to link libc for one
-lookup; `feat.env` reads `/proc/self/environ`. The `feat_libc` list in
-`build.zig` names only the feats that still need libc for something real
+lookup; `feat.env` instead reads the startup `std.process.Init.environ_map`
+passed in by the feat's `main` (no `/proc` and no libc). The `feat_libc` list
+in `build.zig` names only the feats that still need libc for something real
 (`para`, for `execvp`), with the reason noted there. A feat that newly needs
 libc is a change to that list *and* to its justification — not a quiet `-lc`.
 

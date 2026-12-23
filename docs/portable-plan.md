@@ -272,23 +272,40 @@ cross-build is not portability.
 
 ### Phase 4 — Port shared feat library (`feats/lib/feat.zig`)
 
-- [ ] Replace `env()`'s `/proc/self/environ` read with the startup environment:
+- [x] Replace `env()`'s `/proc/self/environ` read with the startup environment:
   pass `std.process.Init.environ_map` (or `init.minimal.environ` for minimal
   mains) into the helper, or use `std.process.getEnvVarOwned` where the API
   accepts it. No `/proc` requirement.
-- [ ] Replace `isTty()`'s `std.os.linux.termios`/`std.os.linux.tcgetattr` with
+  - `feat.env` now takes `*const std.process.Environ.Map` and returns a
+    borrowed value (no allocation, no `/proc`). Callers with `init` pass
+    `init.environ_map` (web, verify, budget, ask, gf, jevx, bus); agent and
+    team capture it once in main for their `getEnv` helpers;
+    `feat.rubric`/`feat.spillTemp` take `environ_map` too.
+- [x] Replace `isTty()`'s `std.os.linux.termios`/`std.os.linux.tcgetattr` with
   `std.Io.File.isTty(io)` or a portable `std.posix` fallback.
-- [ ] Replace `spillTemp`'s `std.os.linux.getpid` and raw `unlink`/`mkdir`
+  - `isTty(io, fd)` wraps `std.Io.File{ .handle = fd, ... }.isTty(io)`.
+- [x] Replace `spillTemp`'s `std.os.linux.getpid` and raw `unlink`/`mkdir`
   with `std.Io.File`/`std.Io.Dir` operations (`createDirPath`,
   `deleteFileAbsolute`, exclusive create, `std.Io.randomSecure` for unique
   names where appropriate).
-- [ ] Keep `stdinIsTty`, `slurpStdin`, `publish`, `restoreSigpipe`, JSON/output
+  - Uses `createDirPathStatus` with 0700 permissions, an 8-byte
+    `randomSecure` hex suffix, O_EXCL `publish` with `PathAlreadyExists`
+    retry, and `deleteFileAbsolute` for `unlink(io, path)`.
+- [x] Keep `stdinIsTty`, `slurpStdin`, `publish`, `restoreSigpipe`, JSON/output
   helpers on `std.Io`/`std.posix` portable paths.
-- [ ] Update all feats to pass `io`/environment as required; verify every feat
+- [x] Update all feats to pass `io`/environment as required; verify every feat
   that uses `env`, `rubric`, `spillTemp`, `unlink` still behaves identically
   on Linux.
-- [ ] Add a unit test in `feats/lib` or a shell script that exercises `env`,
+  - Updated every call site (gf, team, agent, ask, bus, budget, verify, web,
+    jevx); Linux feat suites pass (bus_test run with its existing
+    `USER=alice` assumption).
+- [x] Add a unit test in `feats/lib` or a shell script that exercises `env`,
   `isTty`, `spillTemp`, `unlink` on every target.
+  - Added two test blocks in `feats/lib/feat.zig` (env; isTty plus
+    spillTemp/rubric/unlink round-trip) and wired `zig build test` to run the
+    feat library test root directly. Passes natively on Zig 0.16.0/0.17.1 and
+    compiles with `--test-no-exec` for all five non-Linux targets; non-Linux
+    runtime remains in Phase 7 CI.
 
 ### Phase 5 — Port feats from raw Linux syscalls to dual-safe Zig APIs
 
@@ -443,7 +460,7 @@ zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-016   # Zig 0.16.0
 /opt/zig/0.17.1/zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-017
 ./tests/regress.sh                                             # tested binary
 python3 -u tests/pty_test.py
-zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig  # Zig 0.16 only
+zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig feats/lib/feat.zig  # Zig 0.16 only
 
 # Compile checks for targets (necessary but not sufficient)
 zig build -Dtarget=aarch64-macos -Dfeats=all --prefix /tmp/pzish-macos

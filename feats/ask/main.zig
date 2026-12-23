@@ -131,14 +131,11 @@ const HerdrPane = struct {
 
     /// Present only when Herdr says so AND both handles are non-empty.
     fn detect(init: std.process.Init) ?HerdrPane {
-        // The shared primitive hands back allocated values; the process arena
-        // owns them, so they live exactly as long as the environ memory they
-        // replaced.
-        const arena = init.arena.allocator();
-        const env = feat.env(arena, init.io, "HERDR_ENV") orelse return null;
+        // Values are borrowed from the startup environment map (process-lifetime).
+        const env = feat.env(init.environ_map, "HERDR_ENV") orelse return null;
         if (!std.mem.eql(u8, env, "1")) return null;
-        const bin = feat.env(arena, init.io, "HERDR_BIN_PATH") orelse return null;
-        const pane = feat.env(arena, init.io, "HERDR_PANE_ID") orelse return null;
+        const bin = feat.env(init.environ_map, "HERDR_BIN_PATH") orelse return null;
+        const pane = feat.env(init.environ_map, "HERDR_PANE_ID") orelse return null;
         if (bin.len == 0 or pane.len == 0) return null;
         return .{ .bin = bin, .pane = pane };
     }
@@ -286,7 +283,7 @@ fn run(init: std.process.Init) u8 {
         return 2;
     }
 
-    const home = feat.env(init.arena.allocator(), init.io, "HOME") orelse {
+    const home = feat.env(init.environ_map, "HOME") orelse {
         warn("ask: HOME unset\n");
         return 2;
     };

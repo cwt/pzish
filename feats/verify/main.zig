@@ -109,9 +109,8 @@ fn unlinkPath(path: []const u8) void {
 
 /// Is `name` an executable on PATH?
 fn onPath(init: std.process.Init, name: []const u8) bool {
-    // The shared primitive hands back allocated values; the process arena owns
-    // them, so they live exactly as long as the environ memory they replaced.
-    const path_env = feat.env(init.arena.allocator(), init.io, "PATH") orelse "/usr/bin:/bin";
+    // Borrowed from the startup environment map (process-lifetime).
+    const path_env = feat.env(init.environ_map, "PATH") orelse "/usr/bin:/bin";
     var it = std.mem.splitScalar(u8, path_env, ':');
     while (it.next()) |dir| {
         if (dir.len == 0) continue;
@@ -198,7 +197,7 @@ fn runCheckerIn(init: std.process.Init, args: []const []const u8, timeout_s: u32
 /// Compile-check `code` as language `l`. Returns exit 0 (ok) / 1 (fail); prints
 /// diagnostics. Writes a temp file (0600) with the right extension, reaps it.
 fn verifyTimeout(init: std.process.Init, default: u32) u32 {
-    const v = feat.env(init.arena.allocator(), init.io, "ZISH_VERIFY_TIMEOUT") orelse return default;
+    const v = feat.env(init.environ_map, "ZISH_VERIFY_TIMEOUT") orelse return default;
     return std.fmt.parseInt(u32, v, 10) catch default;
 }
 
@@ -231,7 +230,7 @@ fn proofHole(l: Lang, code: []const u8) ?[]const u8 {
 
 fn check(init: std.process.Init, l: Lang, code: []const u8) u8 {
     const sp = spec(l);
-    const home = feat.env(init.arena.allocator(), init.io, "HOME") orelse "/tmp";
+    const home = feat.env(init.environ_map, "HOME") orelse "/tmp";
     const pid = linux.getpid();
     const path = std.fmt.allocPrint(alloc, "{s}/.zish-verify-{d}.{s}", .{ home, pid, sp.ext }) catch return 2;
     defer alloc.free(path);

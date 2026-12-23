@@ -71,7 +71,7 @@ const HOST_ARCH: []const u8 = switch (builtin.target.cpu.arch) {
 /// default (rotko's own release channel) earns a standard-tier install; a
 /// user-pointed index or a bare URL stays quarantined in extra/.
 fn indexUrl(init: std.process.Init) struct { url: []const u8, is_default: bool } {
-    if (feat.env(init.arena.allocator(), init.io, "ZISH_FEAT_INDEX")) |u| return .{ .url = u, .is_default = false };
+    if (feat.env(init.environ_map, "ZISH_FEAT_INDEX")) |u| return .{ .url = u, .is_default = false };
     return .{ .url = DEFAULT_FEAT_INDEX, .is_default = true };
 }
 
@@ -205,9 +205,9 @@ test "forceTier rewrites or appends the tier line" {
 // ===========================================================================
 
 // Environment lookups go through `feat.env`, the shared zero-libc reader (Zig
-// 0.16 dropped `std.posix.getenv`). It wants an io and returns allocated
-// bytes; the process arena `std.process.Init` hands us owns them, so callers
-// never free — the same borrow `std.c.getenv` used to give.
+// 0.16 dropped `std.posix.getenv`). It borrows from the startup
+// `std.process.Init.environ_map`, so callers never free — the same borrow
+// `std.c.getenv` used to give, without touching /proc or libc.
 
 fn toZ(buf: []u8, s: []const u8) ?[*:0]const u8 {
     if (s.len >= buf.len) return null;
@@ -729,10 +729,10 @@ fn screenPackage(init: std.process.Init, root: []const u8, dest: []const u8) ?Sc
     const ar = init.arena.allocator();
     var jbuf: [4096]u8 = undefined;
     const jevx_bin = resolveFeatBin(root, "jevx", &jbuf) orelse return null;
-    const rubric_bytes = feat.rubric(ar, init.io, "feat-review-jev-v1.jevx", @embedFile("rubrics/feat-review-jev-v1.jevx")) orelse return null;
+    const rubric_bytes = feat.rubric(ar, init.environ_map, init.io, "feat-review-jev-v1.jevx", @embedFile("rubrics/feat-review-jev-v1.jevx")) orelse return null;
     var rbuf: [4096]u8 = undefined;
-    const rubric = feat.spillTemp(ar, init.io, &rbuf, "gf-rubric-jev.jevx", rubric_bytes) orelse return null;
-    defer feat.unlink(rubric);
+    const rubric = feat.spillTemp(init.environ_map, init.io, &rbuf, "gf-rubric-jev.jevx", rubric_bytes) orelse return null;
+    defer feat.unlink(init.io, rubric);
 
     // the flag keys, in rubric order: the question lines' keys
     var keys: std.ArrayListUnmanaged(Flag) = .empty;
@@ -780,7 +780,7 @@ fn screenPackage(init: std.process.Init, root: []const u8, dest: []const u8) ?Sc
     const jz = ar.dupeSentinel(u8, jevx_bin, 0) catch return null;
     const rz = ar.dupeSentinel(u8, rubric, 0) catch return null;
     var argv: [9]?[*:0]const u8 = .{ "env", jz.ptr, "-x", rz.ptr, "-s", sz.ptr, null, null, null };
-    if (feat.env(ar, init.io, "ZISH_JEV_MOCK")) |m| {
+    if (feat.env(init.environ_map, "ZISH_JEV_MOCK")) |m| {
         argv[6] = "--mock";
         argv[7] = (ar.dupeSentinel(u8, m, 0) catch return null).ptr;
     }
@@ -820,12 +820,11 @@ fn screenPackage(init: std.process.Init, root: []const u8, dest: []const u8) ?Sc
 /// Run the jev screen on an install and ledger it. `.unavailable` falls
 /// through to the agent judge exactly as before the screen existed.
 fn jevScreen(init: std.process.Init, root: []const u8, dest: []const u8, sha: []const u8) ScreenOutcome {
-    const ar = init.arena.allocator();
     const r = screenPackage(init, root, dest) orelse {
         print("gf: jev screen unavailable; trying the agent judge\n", .{});
         return .unavailable;
     };
-    const reviewer = feat.env(ar, init.io, "JEVX_MODEL") orelse "typesafe/jev-1.13";
+    const reviewer = feat.env(init.environ_map, "JEVX_MODEL") orelse "typesafe/jev-1.13";
     reviewLedgerAppend(root, sha, "feat-review-jev-v1", reviewer, r.verdict, r.json);
     print("gf: jev screen: verdict {s} over {d} chunks (highest: {s} {d:.2} at {s}; recorded in ledger)\n", .{ r.verdict, r.chunks, r.top.key, r.top.max, r.top.at });
     return if (std.mem.eql(u8, r.verdict, "escalate")) .escalate else .decided;
@@ -857,16 +856,16 @@ fn reviewInstalled(init: std.process.Init, root: []const u8, dest: []const u8, n
     // The review sheet is prompt data: an override file if one is configured,
     // else the one this binary compiled in. The judge takes a PATH, so the bytes
     // are spilled to a private file for it and unlinked on the way out.
-    const rubric_bytes = feat.rubric(init.arena.allocator(), init.io, "feat-review-v1.toml", @embedFile("rubrics/feat-review-v1.toml")) orelse {
+    const rubric_bytes = feat.rubric(init.arena.allocator(), init.environ_map, init.io, "feat-review-v1.toml", @embedFile("rubrics/feat-review-v1.toml")) orelse {
         print("gf: no review rubric found; skipping review\n", .{});
         return;
     };
     var rbuf: [4096]u8 = undefined;
-    const rubric = feat.spillTemp(init.arena.allocator(), init.io, &rbuf, "gf-rubric", rubric_bytes) orelse {
+    const rubric = feat.spillTemp(init.environ_map, init.io, &rbuf, "gf-rubric", rubric_bytes) orelse {
         print("gf: cannot stage the review rubric; skipping review\n", .{});
         return;
     };
-    defer feat.unlink(rubric);
+    defer feat.unlink(init.io, rubric);
     var mfbuf: [4096]u8 = undefined;
     const manifest = std.fmt.bufPrint(&mfbuf, "{s}/feat.toml", .{dest}) catch return;
 
@@ -887,7 +886,7 @@ fn reviewInstalled(init: std.process.Init, root: []const u8, dest: []const u8, n
     n += 1;
     argv[n] = push(agent_bin, &held, &nheld) orelse return;
     n += 1;
-    if (feat.env(init.arena.allocator(), init.io, "ZISH_JUDGE_MOCK")) |m| {
+    if (feat.env(init.environ_map, "ZISH_JUDGE_MOCK")) |m| {
         argv[n] = push("--mock", &held, &nheld) orelse return;
         n += 1;
         argv[n] = push(m, &held, &nheld) orelse return;
@@ -928,7 +927,7 @@ fn reviewInstalled(init: std.process.Init, root: []const u8, dest: []const u8, n
     };
     defer parsed.deinit();
     const word = objStr2(parsed.value, "verdict") orelse "unknown";
-    const model = feat.env(init.arena.allocator(), init.io, "ZISH_JUDGE_MODEL") orelse "deepseek/deepseek-v4-flash-0731";
+    const model = feat.env(init.environ_map, "ZISH_JUDGE_MODEL") orelse "deepseek/deepseek-v4-flash-0731";
     reviewLedgerAppend(root, sha, "feat-review-v1", model, word, out);
     print("gf: reviewed {s}: verdict {s} (recorded in ledger)\n", .{ name, word });
 }
@@ -1133,7 +1132,7 @@ test "validSrcName allows one extension dot, rejects traversal" {
 /// Refuse names that collide with an executable on PATH. Dispatch-time
 /// no-shadowing already makes such a feat inert; refusing here is honest UX.
 fn shadowsPath(init: std.process.Init, name: []const u8) bool {
-    const path_env = feat.env(init.arena.allocator(), init.io, "PATH") orelse return false;
+    const path_env = feat.env(init.environ_map, "PATH") orelse return false;
     var dirs = std.mem.splitScalar(u8, path_env, ':');
     while (dirs.next()) |d| {
         if (d.len == 0) continue;
@@ -1328,8 +1327,8 @@ pub fn main(init: std.process.Init) void {
 
 /// Feat root: same resolution as pzish (ZISH_FEAT_PATH overrides).
 fn featRootPath(init: std.process.Init, buf: []u8) ?[]const u8 {
-    if (feat.env(init.arena.allocator(), init.io, "ZISH_FEAT_PATH")) |p| return p;
-    const home = feat.env(init.arena.allocator(), init.io, "HOME") orelse return null;
+    if (feat.env(init.environ_map, "ZISH_FEAT_PATH")) |p| return p;
+    const home = feat.env(init.environ_map, "HOME") orelse return null;
     return std.fmt.bufPrint(buf, "{s}/.zish/feats", .{home}) catch null;
 }
 
@@ -1448,7 +1447,7 @@ fn appendLine(path: []const u8, line: []const u8) bool {
 /// your published tags and your review verdicts.
 fn cmdPublish(init: std.process.Init, dir_arg: ?[]const u8) u8 {
     const dir = dir_arg orelse ".";
-    const key = feat.env(init.arena.allocator(), init.io, "ZISH_SIGN_KEY") orelse
+    const key = feat.env(init.environ_map, "ZISH_SIGN_KEY") orelse
         return fail("set ZISH_SIGN_KEY to your ssh signing key (the same key that signs your reviews)", .{});
 
     var mb: [4096]u8 = undefined;
@@ -1517,7 +1516,7 @@ fn cmdPublish(init: std.process.Init, dir_arg: ?[]const u8) u8 {
 
     // If the index is a local file we control, append the line automatically
     // (cargo-to-crates.io ease). Otherwise print it for the user to add.
-    if (feat.env(init.arena.allocator(), init.io, "ZISH_FEAT_INDEX")) |idx| {
+    if (feat.env(init.environ_map, "ZISH_FEAT_INDEX")) |idx| {
         const local: ?[]const u8 = if (std.mem.startsWith(u8, idx, "file://"))
             idx[7..]
         else if (std.mem.indexOf(u8, idx, "://") == null)
@@ -1565,8 +1564,8 @@ const GF_SETTINGS = [_]SettingDef{
 };
 
 fn gfConfigPath(init: std.process.Init, buf: []u8) ?[]const u8 {
-    if (feat.env(init.arena.allocator(), init.io, "ZISH_GF_CONFIG")) |p| return p;
-    const home = feat.env(init.arena.allocator(), init.io, "HOME") orelse return null;
+    if (feat.env(init.environ_map, "ZISH_GF_CONFIG")) |p| return p;
+    const home = feat.env(init.environ_map, "HOME") orelse return null;
     return std.fmt.bufPrint(buf, "{s}/.zish/gf.conf", .{home}) catch null;
 }
 
@@ -1594,7 +1593,7 @@ fn settingOn(init: std.process.Init, key: []const u8, default_val: bool) bool {
 
 /// Write every known setting to the config file (whole-file rewrite, 0644).
 fn writeSettings(init: std.process.Init, states: []const bool) bool {
-    if (feat.env(init.arena.allocator(), init.io, "HOME")) |h| {
+    if (feat.env(init.environ_map, "HOME")) |h| {
         var zb: [4096]u8 = undefined;
         if (std.fmt.bufPrint(&zb, "{s}/.zish", .{h}) catch null) |zp| mkdirP(zp);
     }

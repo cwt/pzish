@@ -39,6 +39,8 @@ const feat = @import("lib/feat.zig");
 /// symbol `std.c.environ`. Looking a variable *up* is `feat.env`'s job; nothing
 /// here reads this directly. Set at the top of `main`.
 var child_envp: [*:null]const ?[*:0]const u8 = @ptrCast(&[1]?[*:0]const u8{null});
+/// Startup environment map; set once in main. `getEnv` borrows from it.
+var env_map: ?*const std.process.Environ.Map = null;
 
 const DEFAULT_MODEL = "deepseek/deepseek-v4-flash-0731";
 const ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
@@ -49,8 +51,9 @@ const DEFAULT_MAX_TURNS = 24; // model round-trips per query when the caller nam
 /// was the same defect as a hidden cost — a commander could not budget a
 /// worker, so a broad task died mid-collection with no way to give it room.
 fn resolveMaxTurns(io: std.Io, explicit: ?usize, fallback: usize) usize {
+    _ = io;
     if (explicit) |n| return n;
-    const v = getEnv(io, "ZISH_AGENT_MAX_TURNS") orelse return fallback;
+    const v = getEnv("ZISH_AGENT_MAX_TURNS") orelse return fallback;
     return std.fmt.parseInt(usize, v, 10) catch fallback;
 }
 const MAX_RETRIES = 5; // per-request retry cap for 429/5xx
@@ -536,10 +539,11 @@ pub fn main(init: std.process.Init) void {
     // stdout like every other CLI, so restore the default before doing anything.
     feat.restoreSigpipe();
     // `std.process.Init` is the only io this feat has: every function below that
-    // reads an environment variable takes it as an argument. The environment
-    // block itself is captured once — execve hands it to children verbatim, and
-    // it is a kernel-provided constant, not a service with a lifetime.
+    // reads an environment variable goes through `getEnv`. Both the startup
+    // environment map and the raw envp block (execve hands it to children
+    // verbatim) are captured once, not a service with a lifetime.
     const io = init.io;
+    env_map = init.environ_map;
     child_envp = @ptrCast(init.minimal.environ.block.slice.ptr);
     const args = init.minimal.args;
     // Judge mode is a plain one-shot invocation (gf/steward/benchmark exec the
@@ -602,14 +606,14 @@ pub fn main(init: std.process.Init) void {
         };
         mock = .{ .lines = std.mem.splitScalar(u8, contents, '\n') };
     } else {
-        home = getEnv(io, "HOME") orelse {
+        home = getEnv("HOME") orelse {
             say("agent: HOME not set");
             emit("{\"t\":\"done\"}\n");
             return;
         };
         // OpenRouter needs the key file; Ollama/custom endpoints send it only if
         // present (Ollama takes no auth at all).
-        if (agentNeedsKey(io) or getEnv(io, "ZISH_AGENT_ENDPOINT") != null) {
+        if (agentNeedsKey(io) or getEnv("ZISH_AGENT_ENDPOINT") != null) {
             var kbuf: [4096]u8 = undefined;
             const kpath = std.fmt.bufPrint(&kbuf, "{s}/.zish/openrouter.key", .{home}) catch "";
             if (readFileAlloc(kpath)) |k| {
@@ -729,7 +733,8 @@ fn renderToolCallsJson(calls: []const ToolCall) []u8 {
 // marker; the model sees the shape and the ends, not the bulk. Override the window
 // with ZISH_AGENT_TOOL_CAP (bytes of head; tail is half that).
 fn toolHeadCap(io: std.Io) usize {
-    const v = getEnv(io, "ZISH_AGENT_TOOL_CAP") orelse return 3000;
+    _ = io;
+    const v = getEnv("ZISH_AGENT_TOOL_CAP") orelse return 3000;
     return std.fmt.parseInt(usize, v, 10) catch 3000;
 }
 /// Bound `out` to head+tail around an elision marker, trimmed to line boundaries.
@@ -789,13 +794,11 @@ fn sleepMs(ms: u64) void {
     _ = linux.nanosleep(&ts, &ts);
 }
 
-/// Look up an environment variable (HOME, ZISH_AGENT_*, OLLAMA_HOST). The
-/// shared primitive reads /proc/self/environ, which is why this feat no longer
-/// links libc for `std.c.environ`. The value is allocated once per lookup and
-/// never freed — one invocation reads a handful of variables, and the old
-/// borrow-from-environ slices were process-lifetime too.
-fn getEnv(io: std.Io, name: []const u8) ?[]const u8 {
-    return feat.env(alloc, io, name);
+/// Look up an environment variable (HOME, ZISH_AGENT_*, OLLAMA_HOST) from the
+/// startup map captured in main; the value is borrowed for the process lifetime.
+fn getEnv(name: []const u8) ?[]const u8 {
+    const m = env_map orelse return null;
+    return feat.env(m, name);
 }
 
 /// Backend selection. Default is OpenRouter (key from ~/.zish/openrouter.key).
@@ -803,14 +806,15 @@ fn getEnv(io: std.Io, name: []const u8) ?[]const u8 {
 /// API (no key), honoring `OLLAMA_HOST` (host:port or full base URL). A raw
 /// `ZISH_AGENT_ENDPOINT` overrides the URL outright.
 fn backendIsOllama(io: std.Io) bool {
-    const b = getEnv(io, "ZISH_AGENT_BACKEND") orelse return false;
+    _ = io;
+    const b = getEnv("ZISH_AGENT_BACKEND") orelse return false;
     return std.mem.eql(u8, b, "ollama");
 }
 
 fn agentEndpoint(io: std.Io, buf: []u8) []const u8 {
-    if (getEnv(io, "ZISH_AGENT_ENDPOINT")) |e| return e;
+    if (getEnv("ZISH_AGENT_ENDPOINT")) |e| return e;
     if (backendIsOllama(io)) {
-        const host = getEnv(io, "OLLAMA_HOST") orelse "127.0.0.1:11434";
+        const host = getEnv("OLLAMA_HOST") orelse "127.0.0.1:11434";
         if (std.mem.startsWith(u8, host, "http"))
             return std.fmt.bufPrint(buf, "{s}/v1/chat/completions", .{host}) catch ENDPOINT;
         return std.fmt.bufPrint(buf, "http://{s}/v1/chat/completions", .{host}) catch ENDPOINT;
@@ -820,7 +824,7 @@ fn agentEndpoint(io: std.Io, buf: []u8) []const u8 {
 
 /// Only default OpenRouter requires a key file; Ollama needs none.
 fn agentNeedsKey(io: std.Io) bool {
-    if (getEnv(io, "ZISH_AGENT_ENDPOINT")) |_| return false;
+    if (getEnv("ZISH_AGENT_ENDPOINT")) |_| return false;
     return !backendIsOllama(io);
 }
 
@@ -828,15 +832,17 @@ fn agentNeedsKey(io: std.Io) bool {
 /// it for slow local models (a big Ollama model can take minutes to load+generate).
 /// Validated to digits so it stays a clean curl argument.
 fn timeoutStr(io: std.Io) []const u8 {
-    const v = getEnv(io, "ZISH_AGENT_TIMEOUT") orelse return "120";
+    _ = io;
+    const v = getEnv("ZISH_AGENT_TIMEOUT") orelse return "120";
     if (v.len == 0 or v.len > 6) return "120";
     for (v) |c| if (c < '0' or c > '9') return "120";
     return v;
 }
 
 fn parseArgs(io: std.Io, args: std.process.Args) ?Config {
+    _ = io;
     var cfg = Config{};
-    cfg.model = getEnv(io, "ZISH_AGENT_MODEL") orelse DEFAULT_MODEL; // -m overrides
+    cfg.model = getEnv("ZISH_AGENT_MODEL") orelse DEFAULT_MODEL; // -m overrides
     var it = std.process.Args.Iterator.init(args);
     _ = it.skip(); // argv[0]
     var query: std.ArrayListUnmanaged(u8) = .empty;
@@ -914,10 +920,11 @@ fn hasJudgeFlag(args: std.process.Args) bool {
 }
 
 fn parseJudgeArgs(io: std.Io, args: std.process.Args) ?JudgeCfg {
+    _ = io;
     var cfg = JudgeCfg{};
     // model default from env (so a caller like `aur`, which doesn't take -m,
     // still selects the model); an explicit -m overrides.
-    cfg.model = getEnv(io, "ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
+    cfg.model = getEnv("ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
     var subs: std.ArrayListUnmanaged([]const u8) = .empty;
     var it = std.process.Args.Iterator.init(args);
     _ = it.skip();
@@ -942,6 +949,7 @@ fn parseJudgeArgs(io: std.Io, args: std.process.Args) ?JudgeCfg {
 /// Build a plain chat-completions request (no tools) from an explicit system
 /// and user message.
 fn buildJudgeRequest(io: std.Io, model: []const u8, system: []const u8, user: []const u8) ![]u8 {
+    _ = io;
     var b: std.ArrayListUnmanaged(u8) = .empty;
     try b.appendSlice(alloc, "{\"model\":\"");
     try jsonEscape(&b, model);
@@ -952,7 +960,7 @@ fn buildJudgeRequest(io: std.Io, model: []const u8, system: []const u8, user: []
     try b.appendSlice(alloc, "\"}]");
     // ZISH_AGENT_MAX_TOKENS caps completion per call — the hard bound on cost, so
     // no single call can run away (a 40k-token generation becomes impossible).
-    if (getEnv(io, "ZISH_AGENT_MAX_TOKENS")) |mt| {
+    if (getEnv("ZISH_AGENT_MAX_TOKENS")) |mt| {
         var ok = mt.len > 0 and mt.len < 8;
         for (mt) |c| if (c < '0' or c > '9') {
             ok = false;
@@ -1059,7 +1067,8 @@ fn splitReasoning(content: []const u8) struct { think: []const u8, answer: []con
 /// response's `usage`) and the reasoning (a `reasoning` field, else the `<think>`
 /// block) — so a caller like `team` can surface real tokens/cost + thinking.
 fn writeAskMeta(io: std.Io, body: []const u8, inline_think: []const u8, model: []const u8) void {
-    const mp = getEnv(io, "ZISH_ASK_META") orelse return;
+    _ = io;
+    const mp = getEnv("ZISH_ASK_META") orelse return;
     var pt: i64 = 0;
     var ct: i64 = 0;
     var reasoning: []const u8 = "";
@@ -1091,12 +1100,12 @@ fn writeAskMeta(io: std.Io, body: []const u8, inline_think: []const u8, model: [
 }
 
 fn runAsk(io: std.Io, args: std.process.Args) u8 {
-    var model: []const u8 = getEnv(io, "ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
+    var model: []const u8 = getEnv("ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
     var mock_path: ?[]const u8 = null;
     // system prompt: --system <text> wins, else $ZISH_AGENT_SYSTEM, else the
     // default team-member instruction. Lets a caller (e.g. the `captain` feat)
     // reuse this plain-completion transport with its own persona.
-    var system: []const u8 = getEnv(io, "ZISH_AGENT_SYSTEM") orelse ASK_SYSTEM;
+    var system: []const u8 = getEnv("ZISH_AGENT_SYSTEM") orelse ASK_SYSTEM;
     var prompt: std.ArrayListUnmanaged(u8) = .empty;
     defer prompt.deinit(alloc);
     var it = std.process.Args.Iterator.init(args);
@@ -1134,11 +1143,11 @@ fn runAsk(io: std.Io, args: std.process.Args) u8 {
         };
         mock = .{ .lines = std.mem.splitScalar(u8, contents, '\n') };
     } else {
-        home = getEnv(io, "HOME") orelse {
+        home = getEnv("HOME") orelse {
             warn("agent: HOME not set\n");
             return 2;
         };
-        if (agentNeedsKey(io) or getEnv(io, "ZISH_AGENT_ENDPOINT") != null) {
+        if (agentNeedsKey(io) or getEnv("ZISH_AGENT_ENDPOINT") != null) {
             var kbuf: [4096]u8 = undefined;
             const kpath = std.fmt.bufPrint(&kbuf, "{s}/.zish/openrouter.key", .{home}) catch "";
             if (readFileAlloc(kpath)) |k| {
@@ -1235,9 +1244,9 @@ test "stripFences unwraps a fence, preserves indentation, leaves plain text" {
 }
 
 fn runEdit(io: std.Io, args: std.process.Args) u8 {
-    var model: []const u8 = getEnv(io, "ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
+    var model: []const u8 = getEnv("ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
     var mock_path: ?[]const u8 = null;
-    var system: []const u8 = getEnv(io, "ZISH_AGENT_SYSTEM") orelse EDIT_SYSTEM;
+    var system: []const u8 = getEnv("ZISH_AGENT_SYSTEM") orelse EDIT_SYSTEM;
     var instr: std.ArrayListUnmanaged(u8) = .empty;
     defer instr.deinit(alloc);
     var it = std.process.Args.Iterator.init(args);
@@ -1286,11 +1295,11 @@ fn runEdit(io: std.Io, args: std.process.Args) u8 {
         };
         mock = .{ .lines = std.mem.splitScalar(u8, contents, '\n') };
     } else {
-        home = getEnv(io, "HOME") orelse {
+        home = getEnv("HOME") orelse {
             warn("agent: HOME not set\n");
             return 2;
         };
-        if (agentNeedsKey(io) or getEnv(io, "ZISH_AGENT_ENDPOINT") != null) {
+        if (agentNeedsKey(io) or getEnv("ZISH_AGENT_ENDPOINT") != null) {
             var kbuf: [4096]u8 = undefined;
             const kpath = std.fmt.bufPrint(&kbuf, "{s}/.zish/openrouter.key", .{home}) catch "";
             if (readFileAlloc(kpath)) |k| {
@@ -1645,10 +1654,10 @@ fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8
 }
 
 fn runCaptain(io: std.Io, args: std.process.Args) u8 {
-    var model: []const u8 = getEnv(io, "ZISH_CAPTAIN_MODEL") orelse (getEnv(io, "ZISH_AGENT_MODEL") orelse DEFAULT_MODEL);
+    var model: []const u8 = getEnv("ZISH_CAPTAIN_MODEL") orelse (getEnv("ZISH_AGENT_MODEL") orelse DEFAULT_MODEL);
     var thread_path: ?[]const u8 = null;
     var from: []const u8 = "human";
-    var budget: []const u8 = getEnv(io, "ZISH_CAPTAIN_BUDGET") orelse "8";
+    var budget: []const u8 = getEnv("ZISH_CAPTAIN_BUDGET") orelse "8";
     var mock_path: ?[]const u8 = null;
     var msg: std.ArrayListUnmanaged(u8) = .empty;
     defer msg.deinit(alloc);
@@ -1697,13 +1706,13 @@ fn runCaptain(io: std.Io, args: std.process.Args) u8 {
             return 2;
         };
         mock = .{ .lines = std.mem.splitScalar(u8, contents, '\n') };
-        home = getEnv(io, "HOME") orelse "";
+        home = getEnv("HOME") orelse "";
     } else {
-        home = getEnv(io, "HOME") orelse {
+        home = getEnv("HOME") orelse {
             warn("agent captain: HOME not set\n");
             return 2;
         };
-        if (agentNeedsKey(io) or getEnv(io, "ZISH_AGENT_ENDPOINT") != null) {
+        if (agentNeedsKey(io) or getEnv("ZISH_AGENT_ENDPOINT") != null) {
             var kbuf: [4096]u8 = undefined;
             const kpath = std.fmt.bufPrint(&kbuf, "{s}/.zish/openrouter.key", .{home}) catch "";
             if (readFileAlloc(kpath)) |k| {
@@ -1855,7 +1864,7 @@ fn hasSoloFlag(args: std.process.Args) bool {
 }
 
 fn runSolo(io: std.Io, args: std.process.Args) u8 {
-    var model: []const u8 = getEnv(io, "ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
+    var model: []const u8 = getEnv("ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
     var mock_path: ?[]const u8 = null;
     var prompt: std.ArrayListUnmanaged(u8) = .empty;
     defer prompt.deinit(alloc);
@@ -1888,11 +1897,11 @@ fn runSolo(io: std.Io, args: std.process.Args) u8 {
         };
         mock = .{ .lines = std.mem.splitScalar(u8, contents, '\n') };
     } else {
-        home = getEnv(io, "HOME") orelse {
+        home = getEnv("HOME") orelse {
             warn("agent solo: HOME not set\n");
             return 2;
         };
-        if (agentNeedsKey(io) or getEnv(io, "ZISH_AGENT_ENDPOINT") != null) {
+        if (agentNeedsKey(io) or getEnv("ZISH_AGENT_ENDPOINT") != null) {
             var kbuf: [4096]u8 = undefined;
             const kpath = std.fmt.bufPrint(&kbuf, "{s}/.zish/openrouter.key", .{home}) catch "";
             if (readFileAlloc(kpath)) |k| {
@@ -1981,7 +1990,8 @@ fn runSolo(io: std.Io, args: std.process.Args) u8 {
 /// summed usage + model → the ZISH_ASK_META sidecar, so `team` accounts a solo
 /// worker's whole run (all tool round-trips), not just its last call.
 fn writeSoloMeta(io: std.Io, pt: i64, ct: i64, model: []const u8, think: []const u8) void {
-    const mp = getEnv(io, "ZISH_ASK_META") orelse return;
+    _ = io;
+    const mp = getEnv("ZISH_ASK_META") orelse return;
     var m: std.ArrayListUnmanaged(u8) = .empty;
     defer m.deinit(alloc);
     var nb: [64]u8 = undefined;
@@ -2031,11 +2041,11 @@ fn runJudge(io: std.Io, args: std.process.Args) u8 {
         };
         mock = .{ .lines = std.mem.splitScalar(u8, contents, '\n') };
     } else {
-        home = getEnv(io, "HOME") orelse {
+        home = getEnv("HOME") orelse {
             warn("agent: HOME not set\n");
             return 2;
         };
-        if (agentNeedsKey(io) or getEnv(io, "ZISH_AGENT_ENDPOINT") != null) {
+        if (agentNeedsKey(io) or getEnv("ZISH_AGENT_ENDPOINT") != null) {
             var kbuf: [4096]u8 = undefined;
             const kpath = std.fmt.bufPrint(&kbuf, "{s}/.zish/openrouter.key", .{home}) catch "";
             if (readFileAlloc(kpath)) |k| {

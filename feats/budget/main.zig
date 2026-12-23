@@ -42,9 +42,9 @@ const LOCK_UN: i32 = 8;
 // ---------------------------------------------------------------------------
 
 // Environment lookups go through `feat.env`, the shared zero-libc reader (Zig
-// 0.16 dropped `std.posix.getenv`). It wants an io and returns allocated
-// bytes; the process arena `std.process.Init` hands us owns them, so callers
-// never free — the same borrow `std.c.getenv` used to give.
+// 0.16 dropped `std.posix.getenv`). It borrows from the startup
+// `std.process.Init.environ_map`, so callers never free — the same borrow
+// `std.c.getenv` used to give, without touching /proc or libc.
 
 fn toZ(buf: []u8, s: []const u8) ?[*:0]const u8 {
     if (s.len >= buf.len) return null;
@@ -145,14 +145,14 @@ fn objInt(v: std.json.Value, key: []const u8) ?i64 {
 // ---------------------------------------------------------------------------
 
 fn budgetDir(init: std.process.Init, buf: []u8) ?[]const u8 {
-    if (feat.env(init.arena.allocator(), init.io, "ZISH_BUDGET_DIR")) |d| return d;
-    const home = feat.env(init.arena.allocator(), init.io, "HOME") orelse return null;
+    if (feat.env(init.environ_map, "ZISH_BUDGET_DIR")) |d| return d;
+    const home = feat.env(init.environ_map, "HOME") orelse return null;
     return std.fmt.bufPrint(buf, "{s}/.zish/budget", .{home}) catch null;
 }
 
 fn ensureDirs(init: std.process.Init) void {
     // best-effort mkdir of $HOME/.zish then the budget dir (linux.mkdir, no -p)
-    const home = feat.env(init.arena.allocator(), init.io, "HOME") orelse return;
+    const home = feat.env(init.environ_map, "HOME") orelse return;
     var zb: [4096]u8 = undefined;
     if (std.fmt.bufPrint(&zb, "{s}/.zish", .{home})) |p| {
         var z: [4096]u8 = undefined;

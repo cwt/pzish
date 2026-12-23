@@ -124,8 +124,9 @@ pub fn build(b: *std.Build) void {
     };
     // Only `para` links libc, and only for execvp (PATH search + environ). Every
     // other feat reaches the environment through feats/lib/feat.zig, which reads
-    // /proc/self/environ. bus_test and agent_test assert that property, so a
-    // regression fails loudly instead of quietly re-growing a libc dependency.
+    // the startup std.process.Init.environ_map passed by the caller (no /proc).
+    // bus_test and agent_test assert that property, so a regression fails loudly
+    // instead of quietly re-growing a libc dependency.
     const feat_libc = [_][]const u8{"para"};
 
     const install_feats = b.step("install-feats", "Install the feat set (-Dfeats, -Dfeat-layout)");
@@ -215,9 +216,24 @@ pub fn build(b: *std.Build) void {
     const fuzz_step = b.step("fuzz", "Fuzz lexer/parser/arithmetic/glob (add --fuzz to search)");
     fuzz_step.dependOn(&run_fuzz_tests.step);
 
+    // Shared feat-library primitives (env/isTty/spillTemp/rubric/unlink) live
+    // in feats/lib/feat.zig, which is imported by feats rather than being a root
+    // test target of its own. Run its tests explicitly so `zig build test`
+    // exercises the portable std.Io/std.process paths on every host target.
+    const feat_lib_tests = b.addTest(.{
+        .name = "feat-lib-test",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("feats/lib/feat.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const run_feat_lib_tests = b.addRunArtifact(feat_lib_tests);
+
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_exe_tests.step);
     test_step.dependOn(&run_fuzz_tests.step);
+    test_step.dependOn(&run_feat_lib_tests.step);
     // The feats' own unit tests live here too: they were two hand-written lines
     // in the Makefile, which is why only two of sixteen feats had any.
     test_step.dependOn(test_feats);

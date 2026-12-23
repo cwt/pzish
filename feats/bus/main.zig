@@ -38,13 +38,14 @@ const MAX_RECORD = MAX_TEXT * 4;
 /// How long `--follow` waits between polls.
 const POLL_NS: u64 = 200 * 1000 * 1000;
 
-/// The bus root: `$ZISH_BUS`, else `$HOME/.zish/bus`. Values come from the
-/// arena, so nothing here is freed.
-fn busDir(arena: std.mem.Allocator, io: std.Io) ?[]const u8 {
-    if (feat.env(arena, io, "ZISH_BUS")) |p| {
+/// The bus root: `$ZISH_BUS`, else `$HOME/.zish/bus`. Values are borrowed
+/// from the startup environment map or allocated in the arena; nothing here
+/// is freed.
+fn busDir(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator) ?[]const u8 {
+    if (feat.env(env_map, "ZISH_BUS")) |p| {
         if (p.len > 0) return p;
     }
-    const home = feat.env(arena, io, "HOME") orelse return null;
+    const home = feat.env(env_map, "HOME") orelse return null;
     if (home.len == 0) return null;
     return std.fmt.allocPrint(arena, "{s}/.zish/bus", .{home}) catch null;
 }
@@ -91,11 +92,11 @@ fn channelPath(arena: std.mem.Allocator, dir: []const u8, channel: []const u8) ?
 /// its role); otherwise the user. Attribution here is a claim, not a credential —
 /// every writer on the bus is the same uid, so attestation would need the socket
 /// layer, not a bigger string.
-fn senderLabel(arena: std.mem.Allocator, io: std.Io) []const u8 {
-    if (feat.env(arena, io, "ZISH_BUS_FROM")) |v| {
+fn senderLabel(env_map: *const std.process.Environ.Map) []const u8 {
+    if (feat.env(env_map, "ZISH_BUS_FROM")) |v| {
         if (v.len > 0) return v;
     }
-    if (feat.env(arena, io, "USER")) |v| {
+    if (feat.env(env_map, "USER")) |v| {
         if (v.len > 0) return v;
     }
     return "anon";
@@ -143,7 +144,7 @@ fn validThread(id: []const u8) bool {
 /// Append one message. The timestamp gives ordering; the sequence resolves two
 /// publishes inside the same microsecond, and O_EXCL makes the retry a real
 /// race-resolution rather than a guess.
-fn cmdPub(arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
+fn cmdPub(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
     var channel: ?[]const u8 = null;
     var from: ?[]const u8 = null;
     var thread: ?[]const u8 = null;
@@ -208,7 +209,7 @@ fn cmdPub(arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
         return feat.EXIT_USAGE;
     }
 
-    const dir = busDir(arena, io) orelse {
+    const dir = busDir(env_map, arena) orelse {
         _ = feat.err(io, "bus: no HOME (set ZISH_BUS)\n");
         return feat.EXIT_FAIL;
     };
@@ -229,7 +230,7 @@ fn cmdPub(arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
     rec.appendSlice(arena, "{\"ts\":") catch return writesFail(io, "build record");
     rec.appendSlice(arena, std.fmt.bufPrint(&nb, "{d}", .{ts}) catch return writesFail(io, "build record")) catch return writesFail(io, "build record");
     rec.appendSlice(arena, ",\"from\":\"") catch return writesFail(io, "build record");
-    feat.jsonEscape(&rec, arena, from orelse senderLabel(arena, io)) catch return writesFail(io, "build record");
+    feat.jsonEscape(&rec, arena, from orelse senderLabel(env_map)) catch return writesFail(io, "build record");
     // Written only when set: a field that is empty on every message is bytes
     // every reader pays for and no reader uses.
     if (thread) |t| {
@@ -322,7 +323,7 @@ fn printMessage(arena: std.mem.Allocator, io: std.Io, path: []const u8, json: bo
     return feat.print(io, "{d}\t{s}\t{s}\t{s}\n", .{ ts, from, thread, text });
 }
 
-fn cmdRead(arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
+fn cmdRead(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
     var channel: ?[]const u8 = null;
     var after: ?[]const u8 = null;
     var want_thread: ?[]const u8 = null;
@@ -373,7 +374,7 @@ fn cmdRead(arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
         _ = feat.err(io, "bus: usage: bus read <channel> [--after NAME] [--thread ID] [--follow] [--json] [--print-cursor]\n");
         return feat.EXIT_USAGE;
     };
-    const dir = busDir(arena, io) orelse {
+    const dir = busDir(env_map, arena) orelse {
         _ = feat.err(io, "bus: no HOME (set ZISH_BUS)\n");
         return feat.EXIT_FAIL;
     };
@@ -424,8 +425,8 @@ pub fn main(init: std.process.Init) void {
             break :blk feat.EXIT_USAGE;
         }
         const sub = argv[1];
-        if (std.mem.eql(u8, sub, "pub")) break :blk cmdPub(arena, io, argv[2..]);
-        if (std.mem.eql(u8, sub, "read")) break :blk cmdRead(arena, io, argv[2..]);
+        if (std.mem.eql(u8, sub, "pub")) break :blk cmdPub(init.environ_map, arena, io, argv[2..]);
+        if (std.mem.eql(u8, sub, "read")) break :blk cmdRead(init.environ_map, arena, io, argv[2..]);
         _ = feat.eprint(io, "bus: unknown subcommand '{s}'\n", .{sub});
         break :blk feat.EXIT_USAGE;
     };

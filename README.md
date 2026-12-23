@@ -18,10 +18,10 @@ compile-only targets remain in development or planned (see
 | Platform | Status | Milestone / notes |
 | --- | --- | --- |
 | Linux (`x86_64`, `aarch64`) | Supported | Full suite on Zig 0.16.0 and 0.17.x; Landlock + seccomp sandbox |
-| macOS (`aarch64`, `x86_64`) | In development | Compile-only today; Phase 1–3 core portability complete, Phase 4–5 feat porting and runtime CI pending; Seatbelt backend planned |
-| FreeBSD | Planned | Phase 1–3 core portability complete; Phase 4–6 feat/runtime porting pending; Capsicum sandbox backend (Phase 8) |
-| OpenBSD | Planned | Phase 1–3 core portability complete; Phase 4–6 feat/runtime porting pending; `pledge` + `unveil` sandbox backend (Phase 8) |
-| NetBSD | Planned | Phase 1–3 core portability complete; Phase 4–6 feat/runtime porting pending; native or fail-closed sandbox backend (Phase 8) |
+| macOS (`aarch64`, `x86_64`) | In development | Compile-only today; Phase 1–4 core/shared-feat portability complete, Phase 5 feat porting and runtime CI pending; Seatbelt backend planned |
+| FreeBSD | Planned | Phase 1–4 core/shared-feat portability complete; Phase 5–6 feat/runtime porting pending; Capsicum sandbox backend (Phase 8) |
+| OpenBSD | Planned | Phase 1–4 core/shared-feat portability complete; Phase 5–6 feat/runtime porting pending; `pledge` + `unveil` sandbox backend (Phase 8) |
+| NetBSD | Planned | Phase 1–4 core/shared-feat portability complete; Phase 5–6 feat/runtime porting pending; native or fail-closed sandbox backend (Phase 8) |
 
 Native UTF-8 highlights (built on the UTF-8 PR stack submitted to `rotkonetworks/zish`):
 

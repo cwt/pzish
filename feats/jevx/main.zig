@@ -1153,9 +1153,9 @@ fn die(io: std.Io, comptime fmt: []const u8, args: anytype) u8 {
 /// a regular file (not a symlink), owned by us, no group or other bits. A file
 /// that exists but fails that is refused outright — falling through to the
 /// next place would hide the problem.
-fn loadKey(a: std.mem.Allocator, io: std.Io, file: []const u8, env_name: []const u8) !?[]const u8 {
-    if (file.len > 0) if (feat.env(a, io, "HOME")) |home| {
-        const xdg = feat.env(a, io, "XDG_CONFIG_HOME");
+fn loadKey(a: std.mem.Allocator, env_map: *const std.process.Environ.Map, file: []const u8, env_name: []const u8) !?[]const u8 {
+    if (file.len > 0) if (feat.env(env_map, "HOME")) |home| {
+        const xdg = feat.env(env_map, "XDG_CONFIG_HOME");
         const cfg = if (xdg) |x| (if (x.len > 0 and x[0] == '/') x else null) else null;
         const paths = [_][:0]u8{
             try std.fmt.allocPrintSentinel(a, "{s}/.zish/{s}", .{ home, file }, 0),
@@ -1166,7 +1166,7 @@ fn loadKey(a: std.mem.Allocator, io: std.Io, file: []const u8, env_name: []const
         };
         for (paths) |p| if (try readKeyFile(a, p)) |k| return k;
     };
-    const k = feat.env(a, io, env_name) orelse return null;
+    const k = feat.env(env_map, env_name) orelse return null;
     const t = std.mem.trim(u8, k, " \t\r\n");
     return if (t.len > 0) t else null;
 }
@@ -1407,18 +1407,18 @@ fn run(init: std.process.Init) !u8 {
     }
 
     // backend
-    const backend = feat.env(a, io, "JEVX_BACKEND");
+    const backend = feat.env(init.environ_map, "JEVX_BACKEND");
     const backend_ts = if (backend) |b| std.mem.eql(u8, b, "typesafe") else false;
     const local = local_only or (if (backend) |b| std.mem.eql(u8, b, "shingi") else false);
     // --local never looks at JEVX_ENDPOINT: the socket is the only way out.
-    const custom_ep = if (local) null else feat.env(a, io, "JEVX_ENDPOINT");
+    const custom_ep = if (local) null else feat.env(init.environ_map, "JEVX_ENDPOINT");
     const endpoint = if (local) SHINGI_URL else custom_ep orelse if (backend_ts) TYPESAFE_ENDPOINT else OPENROUTER_ENDPOINT;
     if (!local and !std.mem.startsWith(u8, endpoint, "https://")) return die(io, "JEVX_ENDPOINT must be an https:// URL (the request carries a bearer key)", .{});
-    const model = model_opt orelse if (local) SHINGI_MODEL else feat.env(a, io, "JEVX_MODEL") orelse if (backend_ts) TYPESAFE_MODEL else OPENROUTER_MODEL;
+    const model = model_opt orelse if (local) SHINGI_MODEL else feat.env(init.environ_map, "JEVX_MODEL") orelse if (backend_ts) TYPESAFE_MODEL else OPENROUTER_MODEL;
     // Checked before stdin is read, so a refused --local has consumed nothing.
     var socket: ?[]const u8 = null;
     if (local and !dry and mock_path == null) {
-        const sp = feat.env(a, io, "JEVX_SOCKET") orelse if (feat.env(a, io, "XDG_RUNTIME_DIR")) |rd|
+        const sp = feat.env(init.environ_map, "JEVX_SOCKET") orelse if (feat.env(init.environ_map, "XDG_RUNTIME_DIR")) |rd|
             try std.fs.path.join(a, &.{ rd, SHINGI_SOCKET })
         else
             return die(io, "--local: no socket: set $JEVX_SOCKET, or $XDG_RUNTIME_DIR for {s} under it", .{SHINGI_SOCKET});
@@ -1470,7 +1470,7 @@ fn run(init: std.process.Init) !u8 {
                 .{ "typesafe.key", "TYPESAFE_API_KEY" }
             else
                 .{ "openrouter.key", "OPENROUTER_API_KEY" };
-            const loaded = loadKey(a, io, kf[0], kf[1]) catch |e| switch (e) {
+            const loaded = loadKey(a, init.environ_map, kf[0], kf[1]) catch |e| switch (e) {
                 error.KeyFileUnsafe => return die(io, "refusing key: {s}", .{key_msg}),
                 else => return e,
             };

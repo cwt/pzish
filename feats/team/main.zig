@@ -44,9 +44,12 @@ const alloc = std.heap.page_allocator;
 /// The environment block the kernel handed us, for `execve` to pass on verbatim
 /// (a child inherits it, and every worker is such a child). `start.zig` captures
 /// envp off the initial stack for the libc and freestanding start paths alike,
-/// so this replaces the libc symbol `std.c.environ`. Looking a variable *up* is
-/// `feat.env`'s job; nothing here reads this directly. Set at the top of `main`.
+/// so this replaces the libc symbol `std.c.environ`. Variable lookups use the
+/// startup `env_map` below via `feat.env`; nothing here reads this directly.
+/// Both are set at the top of `main`.
 var child_envp: [*:null]const ?[*:0]const u8 = @ptrCast(&[1]?[*:0]const u8{null});
+/// Startup environment map; set once in main. `getEnv` borrows from it.
+var env_map: ?*const std.process.Environ.Map = null;
 
 const MAX_OUT = 16 * 1024 * 1024;
 const MAX_WORKERS = 4;
@@ -167,8 +170,9 @@ fn defaultPrompt(name: []const u8) []const u8 {
 /// Load a prompt template: ~/.zish/prompts/<name>.txt if it exists and is
 /// non-empty, else the built-in default. Owned; caller frees.
 fn loadPrompt(io: std.Io, name: []const u8) []u8 {
+    _ = io;
     const def = defaultPrompt(name);
-    const home = getEnv(io, "HOME") orelse return alloc.dupe(u8, def) catch (alloc.dupe(u8, "") catch unreachable);
+    const home = getEnv("HOME") orelse return alloc.dupe(u8, def) catch (alloc.dupe(u8, "") catch unreachable);
     var pb: [4096]u8 = undefined;
     if (std.fmt.bufPrint(&pb, "{s}/.zish/prompts/{s}.txt", .{ home, name })) |path| {
         if (readFileAlloc(path, MAX_OUT)) |c| {
@@ -257,8 +261,9 @@ fn jesc(s: []const u8, max: usize) []u8 {
 // small helpers (syscall-shaped, matching feats/aur & feats/gf)
 // ---------------------------------------------------------------------------
 
-fn getEnv(io: std.Io, name: []const u8) ?[]const u8 {
-    return feat.env(alloc, io, name);
+fn getEnv(name: []const u8) ?[]const u8 {
+    const m = env_map orelse return null;
+    return feat.env(m, name);
 }
 
 fn toZ(buf: []u8, s: []const u8) ?[*:0]const u8 {
@@ -433,8 +438,9 @@ fn exec(args: []const []const u8, opts: ExecOpts) ?ExecResult {
 // ---------------------------------------------------------------------------
 
 fn featRootPath(io: std.Io, buf: []u8) ?[]const u8 {
-    if (getEnv(io, "ZISH_FEAT_PATH")) |p| return p;
-    const home = getEnv(io, "HOME") orelse return null;
+    _ = io;
+    if (getEnv("ZISH_FEAT_PATH")) |p| return p;
+    const home = getEnv("HOME") orelse return null;
     return std.fmt.bufPrint(buf, "{s}/.zish/feats", .{home}) catch null;
 }
 
@@ -491,6 +497,7 @@ fn budgetBalance(bin: []const u8, id: []const u8) ?i64 {
 /// Call the agent one-shot. When `meta_path` is non-empty, the agent writes its
 /// token usage + thinking there (via ZISH_ASK_META, injected as an `env` NAME=VAL).
 fn callAgent(io: std.Io, bin: []const u8, prompt: []const u8, meta_path: []const u8, cap_n: usize) ?[]u8 {
+    _ = io;
     var masg_buf: [4096]u8 = undefined;
     const masg: []const u8 = if (meta_path.len > 0)
         (std.fmt.bufPrint(&masg_buf, "ZISH_ASK_META={s}", .{meta_path}) catch "")
@@ -510,7 +517,7 @@ fn callAgent(io: std.Io, bin: []const u8, prompt: []const u8, meta_path: []const
     }
     args[n] = bin;
     n += 1;
-    if (getEnv(io, "ZISH_JUDGE_MOCK")) |m| {
+    if (getEnv("ZISH_JUDGE_MOCK")) |m| {
         args[n] = "--mock";
         n += 1;
         args[n] = m;
@@ -536,7 +543,8 @@ fn callAgent(io: std.Io, bin: []const u8, prompt: []const u8, meta_path: []const
 const WorkerModel = struct { model: ?[]const u8, backend: ?[]const u8 };
 
 fn loadModels(io: std.Io, list: *std.ArrayListUnmanaged(WorkerModel)) void {
-    const spec = getEnv(io, "ZISH_TEAM_MODELS") orelse return; // a process-lifetime value
+    _ = io;
+    const spec = getEnv("ZISH_TEAM_MODELS") orelse return; // a process-lifetime value
     var it = std.mem.splitScalar(u8, spec, ',');
     while (it.next()) |raw| {
         const e = std.mem.trim(u8, raw, " \t");
@@ -563,13 +571,15 @@ const AGENT_DEFAULT_MODEL = "deepseek/deepseek-v4-flash-0731";
 /// The model a worker will actually run with: explicit roster model → the
 /// process-wide ZISH_AGENT_MODEL → the agent default. Never "local".
 fn intendedModel(io: std.Io, wm: WorkerModel) []const u8 {
+    _ = io;
     if (wm.model) |m| return m;
-    if (getEnv(io, "ZISH_AGENT_MODEL")) |m| return m;
+    if (getEnv("ZISH_AGENT_MODEL")) |m| return m;
     return AGENT_DEFAULT_MODEL;
 }
 
 fn envUint(io: std.Io, name: []const u8) ?usize {
-    const v = getEnv(io, name) orelse return null;
+    _ = io;
+    const v = getEnv(name) orelse return null;
     if (v.len == 0 or v.len >= 8) return null;
     for (v) |c| if (c < '0' or c > '9') return null;
     return std.fmt.parseInt(usize, v, 10) catch null;
@@ -587,7 +597,8 @@ fn capBase(io: std.Io) usize {
 /// instead of tool-less `--ask` when ZISH_TEAM_TOOLS=1. This is what a long-form,
 /// evidence-gathering run (e.g. formal-verification research) needs.
 fn teamToolsMode(io: std.Io) bool {
-    const v = getEnv(io, "ZISH_TEAM_TOOLS") orelse return false;
+    _ = io;
+    const v = getEnv("ZISH_TEAM_TOOLS") orelse return false;
     return std.mem.eql(u8, v, "1") or std.mem.eql(u8, v, "true");
 }
 
@@ -645,7 +656,7 @@ fn spawnAgentToFile(io: std.Io, bin: []const u8, prompt: []const u8, out_path: [
         if (!push("-m", &held, &nh, &argv, &n)) return null;
         if (!push(m, &held, &nh, &argv, &n)) return null;
     }
-    if (getEnv(io, "ZISH_JUDGE_MOCK")) |mock| {
+    if (getEnv("ZISH_JUDGE_MOCK")) |mock| {
         if (!push("--mock", &held, &nh, &argv, &n)) return null;
         if (!push(mock, &held, &nh, &argv, &n)) return null;
     }
@@ -699,7 +710,8 @@ const Lens = struct { role: []const u8, name: []const u8, style: []const u8 };
 /// Parse `[[lens]]` blocks (role/name/style keys). Returns the owning content
 /// buffer (Lens slices point into it — keep it alive), or null if no file.
 fn loadLenses(io: std.Io, list: *std.ArrayListUnmanaged(Lens)) ?[]u8 {
-    const content = feat.rubric(alloc, io, "lenses.toml", @embedFile("rubrics/lenses.toml")) orelse return null;
+    const em = env_map orelse return null;
+    const content = feat.rubric(alloc, em, io, "lenses.toml", @embedFile("rubrics/lenses.toml")) orelse return null;
     var role: []const u8 = "";
     var name: []const u8 = "";
     var style: []const u8 = "";
@@ -765,7 +777,8 @@ fn lensIntro(lens: ?Lens) []u8 {
 const Expert = struct { name: []const u8, style: []const u8 };
 
 fn loadExperts(io: std.Io, list: *std.ArrayListUnmanaged(Expert)) ?[]u8 {
-    const content = feat.rubric(alloc, io, "experts.toml", @embedFile("rubrics/experts.toml")) orelse return null;
+    const em = env_map orelse return null;
+    const content = feat.rubric(alloc, em, io, "experts.toml", @embedFile("rubrics/experts.toml")) orelse return null;
     var name: []const u8 = "";
     var style: []const u8 = "";
     var open = false;
@@ -1091,7 +1104,7 @@ fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) 
         return 2;
     }
 
-    const home = getEnv(io, "HOME") orelse "";
+    const home = getEnv("HOME") orelse "";
     // ~/.zish/traces holds the whole run: the event stream (.jsonl) AND the full
     // transcript (.md). Both PERSIST — the point is to read what every agent
     // generated, live and after. (No unlink.)
@@ -1196,7 +1209,7 @@ fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) 
     // 1b. human checkpoint (opt-in): show the plan and let the human abort before
     //     spending the fan-out budget. Fail-open — no ask feat, no answer, or a
     //     timeout all proceed; only an explicit "Abort" stops the run.
-    if (getEnv(io, "ZISH_TEAM_CONFIRM") != null and ask_bin.len > 0 and subs.items.len > 0) {
+    if (getEnv("ZISH_TEAM_CONFIRM") != null and ask_bin.len > 0 and subs.items.len > 0) {
         var qb: std.ArrayListUnmanaged(u8) = .empty;
         defer qb.deinit(alloc);
         qb.appendSlice(alloc, "Captain's plan — ") catch {};
@@ -1444,6 +1457,7 @@ pub fn main(init: std.process.Init) u8 {
     // environment variable takes it as an argument. The environment block itself
     // is captured once — it is a kernel-provided constant, not a service with a
     // lifetime — because execve needs it verbatim to give each child its env.
+    env_map = init.environ_map;
     child_envp = @ptrCast(init.minimal.environ.block.slice.ptr);
     return run(init.io, init.minimal.args);
 }
@@ -1484,7 +1498,7 @@ fn run(io: std.Io, args: std.process.Args) u8 {
 
     // remaining args = the task (joined with spaces); `-c <file>` supplies a
     // conversation-context file (thread continuity), also via $ZISH_TEAM_CONTEXT.
-    var ctx_path: ?[]const u8 = getEnv(io, "ZISH_TEAM_CONTEXT");
+    var ctx_path: ?[]const u8 = getEnv("ZISH_TEAM_CONTEXT");
     var task: std.ArrayListUnmanaged(u8) = .empty;
     defer task.deinit(alloc);
     var first = true;

@@ -27,9 +27,9 @@ const DEFAULT_MAX = 20000; // bytes of text handed back
 const MAX_RESULTS = 8;
 
 // Environment lookups go through `feat.env`, the shared zero-libc reader (Zig
-// 0.16 dropped `std.posix.getenv`). It wants an io and returns allocated
-// bytes; the process arena `std.process.Init` hands us owns them, so callers
-// never free — the same borrow `std.c.getenv` used to give.
+// 0.16 dropped `std.posix.getenv`). It borrows from the startup
+// `std.process.Init.environ_map`, so callers never free — the same borrow
+// `std.c.getenv` used to give, without touching /proc or libc.
 fn writeFd(fd: i32, b: []const u8) void {
     var off: usize = 0;
     while (off < b.len) {
@@ -46,7 +46,7 @@ fn warn(b: []const u8) void {
 }
 
 fn webMax(init: std.process.Init) usize {
-    const v = feat.env(init.arena.allocator(), init.io, "ZISH_WEB_MAX") orelse return DEFAULT_MAX;
+    const v = feat.env(init.environ_map, "ZISH_WEB_MAX") orelse return DEFAULT_MAX;
     return std.fmt.parseInt(usize, v, 10) catch DEFAULT_MAX;
 }
 
@@ -68,7 +68,7 @@ fn curlGet(init: std.process.Init, url: []const u8) ?[]u8 {
             return true;
         }
     }.z;
-    const timeout = feat.env(init.arena.allocator(), init.io, "ZISH_WEB_TIMEOUT") orelse "20";
+    const timeout = feat.env(init.environ_map, "ZISH_WEB_TIMEOUT") orelse "20";
     for ([_][]const u8{ "env", "curl", "-sL", "--max-time", timeout, "-A", UA, url }) |a| {
         if (!push(a, &held, &nh, &argv, &n)) return null;
     }
@@ -312,7 +312,7 @@ fn doFetch(init: std.process.Init, url: []const u8) u8 {
 /// redirect param) + their snippets. Falls out gracefully if the markup shifts.
 fn doSearch(init: std.process.Init, query: []const u8) u8 {
     // custom backend?
-    if (feat.env(init.arena.allocator(), init.io, "ZISH_WEB_SEARCH")) |tmpl| {
+    if (feat.env(init.environ_map, "ZISH_WEB_SEARCH")) |tmpl| {
         var url: std.ArrayListUnmanaged(u8) = .empty;
         defer url.deinit(alloc);
         if (std.mem.indexOf(u8, tmpl, "{q}")) |at| {

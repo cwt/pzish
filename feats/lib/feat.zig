@@ -13,8 +13,8 @@
 //!
 //! **Zero libc.** Zig 0.16 removed `std.posix.getenv` and
 //! `std.process.getEnvVarOwned`, which is the only reason several feats linked
-//! libc at all; `env` here reads `/proc/self/environ` instead. pzish is
-//! Linux-only, so that is not a portability cost.
+//! libc at all; `env` here reads the startup `std.process.Init.environ_map`
+//! passed in by the caller, so no `/proc` or libc dependency is needed.
 //!
 //! ## How a feat uses this
 //!
@@ -49,39 +49,15 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_FAIL: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
 
-/// Cap on a `/proc/self/environ` read: the process's whole environment block.
-/// 8 KiB is far past any real one and bounds a hostile case; a larger block is
-/// truncated rather than allowed to grow without limit, and a variable whose
-/// value sits past the cap reads as unset.
-const ENVIRON_CAP = 8 * 1024;
-
-/// The value of environment variable `name`, or null when unset.
+/// The value of environment variable `name` from the startup environment map,
+/// or null when unset.
 ///
-/// The environment is already in this process's memory as a NUL-separated
-/// block, so it is read from `/proc/self/environ` rather than through
-/// `std.c.environ` — one lookup is not worth linking libc for. The caller owns
-/// the returned slice.
-pub fn env(alloc: std.mem.Allocator, io: std.Io, name: []const u8) ?[]u8 {
+/// The returned slice is borrowed from `environ_map` (valid for the process
+/// lifetime) and must not be freed. Using `Init.environ_map` avoids `/proc` and
+/// libc entirely, so it works on every POSIX target.
+pub fn env(environ_map: *const std.process.Environ.Map, name: []const u8) ?[]const u8 {
     if (name.len == 0 or std.mem.indexOfScalar(u8, name, '=') != null) return null;
-    const file = std.Io.Dir.openFileAbsolute(io, "/proc/self/environ", .{}) catch return null;
-    defer file.close(io);
-
-    var buf: [ENVIRON_CAP]u8 = undefined;
-    var len: usize = 0;
-    while (len < buf.len) {
-        const n = file.readStreaming(io, &.{buf[len..]}) catch break;
-        if (n == 0) break;
-        len += n;
-    }
-
-    var entries = std.mem.splitScalar(u8, buf[0..len], 0);
-    while (entries.next()) |entry| {
-        if (entry.len <= name.len) continue;
-        if (entry[name.len] != '=') continue;
-        if (!std.mem.startsWith(u8, entry, name)) continue;
-        return alloc.dupe(u8, entry[name.len + 1 ..]) catch null;
-    }
-    return null;
+    return environ_map.get(name);
 }
 
 /// Everything on stdin, read to EOF. Caller owns the slice.
@@ -121,9 +97,9 @@ pub fn stdinIsTty(io: std.Io) bool {
 /// disagree on failure, and that disagreement is the point. A feat about to read
 /// stdin must treat "unknown" as a terminal; a feat choosing pager-vs-help on a
 /// closed stdin — as `aur` does — must treat it as not one.
-pub fn isTty(fd: std.posix.fd_t) bool {
-    var t: std.os.linux.termios = undefined;
-    return @as(isize, @bitCast(std.os.linux.tcgetattr(fd, &t))) == 0;
+pub fn isTty(io: std.Io, fd: std.posix.fd_t) bool {
+    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    return file.isTty(io) catch false;
 }
 
 /// Restore SIGPIPE to its default disposition: die on a closed stdout.
@@ -242,18 +218,17 @@ const RUBRIC_CAP = 64 * 1024;
 /// is unrepresentable rather than defended against by staging discipline.
 pub fn rubric(
     alloc: std.mem.Allocator,
+    environ_map: *const std.process.Environ.Map,
     io: std.Io,
     name: []const u8,
     default_bytes: []const u8,
 ) ?[]u8 {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    if (env(alloc, io, "ZISH_RUBRIC_DIR")) |d| {
-        defer alloc.free(d);
+    if (env(environ_map, "ZISH_RUBRIC_DIR")) |d| {
         const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ d, name }) catch return null;
         return readFile(alloc, io, p, RUBRIC_CAP) catch null;
     }
-    if (env(alloc, io, "HOME")) |home| {
-        defer alloc.free(home);
+    if (env(environ_map, "HOME")) |home| {
         if (std.fmt.bufPrint(&buf, "{s}/.zish/rubrics/{s}", .{ home, name })) |p| {
             if (readFile(alloc, io, p, RUBRIC_CAP)) |bytes| return bytes else |_| {}
         } else |_| {}
@@ -264,44 +239,90 @@ pub fn rubric(
 /// Write `bytes` to a fresh 0600 file under `$HOME/.zish` and return its path
 /// (into `buf`), for handing to a child that takes a PATH rather than stdin —
 /// the shape `aur` already uses for the message it hands to ssh-keygen. The
-/// caller unlinks it. Null when HOME is unset or the file cannot be created.
+/// caller unlinks it with `unlink(io, path)`. Null when HOME is unset or the
+/// file cannot be created.
 ///
-/// O_EXCL, so a pre-planted name is refused rather than written through, and the
-/// shared state directory is the private one feats already keep their ledgers
-/// in.
-pub fn spillTemp(alloc: std.mem.Allocator, io: std.Io, buf: []u8, tag: []const u8, bytes: []const u8) ?[]const u8 {
-    const home = env(alloc, io, "HOME") orelse return null;
-    defer alloc.free(home);
-
+/// O_EXCL, so a pre-planted name is refused rather than written through; the
+/// name carries fresh random bytes to make a collision (or pre-planting) a
+/// non-issue. The shared state directory is the private one feats already keep
+/// their ledgers in.
+pub fn spillTemp(environ_map: *const std.process.Environ.Map, io: std.Io, buf: []u8, tag: []const u8, bytes: []const u8) ?[]const u8 {
+    const home = env(environ_map, "HOME") orelse return null;
     var dbuf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = std.fmt.bufPrint(&dbuf, "{s}/.zish", .{home}) catch return null;
-    ensureDir(dir);
+    _ = std.Io.Dir.cwd().createDirPathStatus(io, dir, .fromMode(0o700)) catch .existed;
 
-    const p = std.fmt.bufPrint(buf, "{s}/.{s}-{d}", .{ dir, tag, std.os.linux.getpid() }) catch return null;
-    publish(io, p, bytes) catch return null;
-    return p;
+    var attempt: usize = 0;
+    while (attempt < 4) : (attempt += 1) {
+        var rnd: [8]u8 = undefined;
+        std.Io.randomSecure(io, &rnd) catch return null;
+        const hex = std.fmt.bytesToHex(rnd, .lower);
+        const p = std.fmt.bufPrint(buf, "{s}/.{s}-{s}", .{ dir, tag, hex }) catch return null;
+        publish(io, p, bytes) catch |e| switch (e) {
+            error.PathAlreadyExists => continue,
+            else => return null,
+        };
+        return p;
+    }
+    return null;
 }
 
 /// Delete `path`, ignoring failure — the other half of `spillTemp`, so the file
 /// it hands out has one owner for both ends of its life.
-pub fn unlink(path: []const u8) void {
-    var z: [std.fs.max_path_bytes + 1]u8 = undefined;
-    const p = zOf(&z, path) orelse return;
-    _ = std.os.linux.unlink(p);
+pub fn unlink(io: std.Io, path: []const u8) void {
+    std.Io.Dir.deleteFileAbsolute(io, path) catch {};
 }
 
-/// mkdir, ignoring every failure: the expected case is that it already exists,
-/// and a caller that cannot stage its file already reports that itself.
-fn ensureDir(dir: []const u8) void {
-    var z: [std.fs.max_path_bytes + 1]u8 = undefined;
-    const p = zOf(&z, dir) orelse return;
-    _ = std.os.linux.mkdir(p, 0o700);
+test "env reads the startup environment map" {
+    var map = std.process.Environ.Map.init(std.testing.allocator);
+    defer map.deinit();
+    try map.put("ZISH_FEAT_TEST", "hello");
+    try map.put("ZISH_FEAT_EMPTY", "");
+
+    try std.testing.expectEqualStrings("hello", env(&map, "ZISH_FEAT_TEST").?);
+    try std.testing.expectEqualStrings("", env(&map, "ZISH_FEAT_EMPTY").?);
+    try std.testing.expect(env(&map, "ZISH_FEAT_MISSING") == null);
+    try std.testing.expect(env(&map, "") == null);
+    try std.testing.expect(env(&map, "A=B") == null);
 }
 
-/// NUL-terminate `s` into `z` for the raw syscalls above. Null if it does not fit.
-fn zOf(z: []u8, s: []const u8) ?[*:0]const u8 {
-    if (s.len >= z.len) return null;
-    @memcpy(z[0..s.len], s);
-    z[s.len] = 0;
-    return @ptrCast(z.ptr);
+test "isTty rejects non-terminals; spillTemp, rubric, unlink round-trip" {
+    const io = std.testing.io;
+    const alloc = std.testing.allocator;
+
+    const devnull = try std.Io.Dir.openFileAbsolute(io, "/dev/null", .{});
+    defer devnull.close(io);
+    try std.testing.expect(!isTty(io, devnull.handle));
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = try std.fmt.bufPrint(&home_buf, "{s}/.zig-cache/tmp/{s}", .{ cwd_buf[0..cwd_len], tmp.sub_path[0..] });
+
+    var map = std.process.Environ.Map.init(alloc);
+    defer map.deinit();
+    try map.put("HOME", home);
+
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const spilled = spillTemp(&map, io, &pbuf, "feat-test", "secret-bytes") orelse return error.TestUnexpectedResult;
+    const got = try readFile(alloc, io, spilled, 64);
+    defer alloc.free(got);
+    try std.testing.expectEqualStrings("secret-bytes", got);
+    unlink(io, spilled);
+    try std.testing.expectError(error.FileNotFound, readFile(alloc, io, spilled, 64));
+
+    var rdir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const rdir = try std.fmt.bufPrint(&rdir_buf, "{s}/.zish/rubrics", .{home});
+    try std.Io.Dir.cwd().createDirPath(io, rdir);
+    var rpath_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const rpath = try std.fmt.bufPrint(&rpath_buf, "{s}/lenses.toml", .{rdir});
+    try publish(io, rpath, "override-rubric");
+    try map.put("ZISH_RUBRIC_DIR", rdir);
+
+    const r = rubric(alloc, &map, io, "lenses.toml", "default-rubric") orelse return error.TestUnexpectedResult;
+    defer alloc.free(r);
+    try std.testing.expectEqualStrings("override-rubric", r);
+    try std.testing.expect(rubric(alloc, &map, io, "missing.toml", "default-rubric") == null);
 }
