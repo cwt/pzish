@@ -69,7 +69,7 @@ cp -R "$work/feats/standard/." "$root/usr/share/pzish/feats/standard/"
 } > "$root/usr/share/doc/pzish/copyright"
 chmod 644 "$root/usr/share/doc/pzish/copyright"
 
-printf 'pzish (%s-%s) stable; urgency=medium\n\n  * Release %s, see\n    https://github.com/cwt/pzish/releases/tag/v%s\n\n -- Chaiwat Suttipongsakul  %s\n' \
+printf 'pzish (%s-%s) stable; urgency=medium\n\n  * Release %s, see\n    https://github.com/cwt/pzish/releases/tag/v%s\n\n -- Chaiwat Suttipongsakul <cwt@bashell.com>  %s\n' \
     "$version" "$rev" "$version" "$version" \
     "$(LC_ALL=C date -R -d "@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}")" \
     | gzip -9n > "$root/usr/share/doc/pzish/changelog.Debian.gz"
@@ -94,7 +94,7 @@ cat > "$root/DEBIAN/control" <<EOF
 Package: pzish
 Version: $version-$rev
 Architecture: $deb_arch
-Maintainer: Chaiwat Suttipongsakul
+Maintainer: Chaiwat Suttipongsakul <cwt@bashell.com>
 Installed-Size: $size
 Section: shells
 Recommends: curl, ca-certificates

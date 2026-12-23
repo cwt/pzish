@@ -1,4 +1,4 @@
-# Maintainer: Rotko Networks <hq@rotko.net>
+# Maintainer: Chaiwat Suttipongsakul <cwt@bashell.com>
 #
 # Canonical, in-repo source of truth for the AUR package. The release workflow
 # (.github/workflows/release.yaml) copies this into the AUR repo on each tag,
