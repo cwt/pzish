@@ -74,7 +74,7 @@ def clean(s: str) -> str:
 class Shell:
     """An interactive pzish on the far side of a pty."""
 
-    def __init__(self, env_extra=None, cols=None, rows=None):
+    def __init__(self, env_extra=None, cols=None, rows=None, exe=None):
         env = dict(os.environ)
         # A predictable prompt and no user config: otherwise the assertions
         # depend on whoever's ~/.pzishrc or ~/.zishrc is on the machine.
@@ -86,16 +86,20 @@ class Shell:
         self.home = tempfile.mkdtemp(prefix="zish-pty-")
         env["HOME"] = self.home
         env["ZISH_BYPASS_PASSWORD"] = "1"
-        if env_extra:
-            env.update(env_extra)
+        for key, value in (env_extra or {}).items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
 
         if cols:
             env["COLUMNS"], env["LINES"] = str(cols), str(rows)
 
+        executable = exe or ZISH
         self.pid, self.fd = pty.fork()
         if self.pid == 0:  # child
             try:
-                os.execve(ZISH, [ZISH], env)
+                os.execve(executable, [executable], env)
             except Exception:
                 os._exit(127)
         # A real window size, so wrapping and viewport-overflow behave as they
@@ -742,6 +746,40 @@ def _(sh):
     time.sleep(0.5)
     sh.sendline(" $((11 * 5))")
     expect_soon(sh, "55")
+
+
+@test("tab completion discovers system feats beside the binary")
+def _(sh):
+    # A copied binary in <prefix>/bin must discover feats installed beside it
+    # at <prefix>/share/pzish/feats (the same path eval uses), with no
+    # ZISH_FEAT_PATH and no ~/.zish/feats.
+    prefix = tempfile.mkdtemp(prefix="zish-sysfeat-")
+    small = None
+    try:
+        bin_dir = os.path.join(prefix, "bin")
+        feat_dir = os.path.join(prefix, "share", "pzish", "feats", "standard", "sysprobe")
+        os.makedirs(bin_dir)
+        os.makedirs(os.path.join(feat_dir, "bin"))
+        exe = os.path.join(bin_dir, "pzish")
+        shutil.copy2(ZISH, exe)
+        os.chmod(exe, 0o755)
+        with open(os.path.join(feat_dir, "feat.toml"), "w") as f:
+            f.write('name = "sysprobe"\ntier = "standard"\nversion = "1.0.0"\nhelp = "system root probe"\nbin = "sysprobe"\n')
+        probe = os.path.join(feat_dir, "bin", "sysprobe")
+        with open(probe, "w") as f:
+            f.write("#!/bin/sh\necho completion-system-ok\n")
+        os.chmod(probe, 0o755)
+
+        small = Shell(env_extra={"ZISH_FEAT_PATH": None}, exe=exe)
+        small.read()
+        small.send("feat run sysp\t")
+        time.sleep(0.5)
+        small.sendline("")
+        expect_soon(small, "completion-system-ok")
+    finally:
+        if small is not None:
+            small.close()
+        shutil.rmtree(prefix, ignore_errors=True)
 
 
 @test("tab completion does not execute what was typed")

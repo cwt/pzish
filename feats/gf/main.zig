@@ -256,18 +256,26 @@ fn execStatus(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) u8 {
     return @truncate((status >> 8) & 0xff);
 }
 
-/// Re-exec THIS gf binary (fork + execve of /proc/self/exe, resolved in the
-/// still-gf child before the exec). `gf setup` uses it to install each pick
-/// through the exact `gf install <name>` path — same tier, sha-pin, and ledger.
-/// (Routing through `env` would not work: env replaces the image, so
-/// /proc/self/exe would then point at env, not gf.)
+/// Re-exec THIS gf binary (fork + execve of the resolved executable path).
+/// `gf setup` uses it to install each pick through the exact `gf install <name>`
+/// path — same tier, sha-pin, and ledger. Resolving via
+/// `std.process.executablePath` is portable (Linux procfs, macOS
+/// `_NSGetExecutablePath`, BSD sysctl) instead of a Linux-only /proc/self/exe.
+/// (Routing through `env` would not work: env replaces the image, so the
+/// resolved path would then point at env, not gf.)
 fn execSelf(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) u8 {
+    var self_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const self_len = std.process.executablePath(init.io, &self_buf) catch return 255;
+    if (self_len >= self_buf.len) return 255;
+    self_buf[self_len] = 0;
+    const self_z: [*:0]const u8 = @ptrCast(self_buf[0..self_len :0].ptr);
+
     const pid_rc = linux.fork();
     const pid: isize = @bitCast(pid_rc);
     if (pid < 0) return 255;
     if (pid == 0) {
         // the inherited environment block, handed to us by the startup (envp)
-        _ = linux.execve("/proc/self/exe", argv, init.minimal.environ.block.slice.ptr);
+        _ = linux.execve(self_z, argv, init.minimal.environ.block.slice.ptr);
         linux.exit(127);
     }
     var status: u32 = 0;
@@ -1739,9 +1747,9 @@ fn cmdSetup(init: std.process.Init) u8 {
     }
 
     // each pick toggles: available → install, installed → remove. Both go
-    // through a re-exec of this same gf binary (/proc/self/exe), inheriting the
-    // environment, so the index/tier/pin rules are identical to running the
-    // command directly.
+    // through a re-exec of this same gf binary (resolved executable path),
+    // inheriting the environment, so the index/tier/pin rules are identical to
+    // running the command directly.
     var did: usize = 0;
     var fail_n: usize = 0;
     for (chosen.items) |i| {

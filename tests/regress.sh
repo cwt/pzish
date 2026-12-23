@@ -472,6 +472,61 @@ if selected "feat list --json describes every feat"; then
     esac
 fi
 
+# System-tier feat discovery derives <prefix>/share/pzish/feats from the
+# running executable (portable executablePath, not Linux /proc/self/exe), and
+# ZISH_FEAT_PATH still replaces the search roots with a single override root.
+if selected "system feat root beside binary"; then
+    sp="$WORK/sysfeat-prefix"
+    rm -rf "$sp" "$WORK/syshome" "$WORK/sysoverride"
+    mkdir -p "$sp/bin" "$sp/share/pzish/feats/standard/sysprobe/bin" \
+        "$WORK/syshome" "$WORK/sysoverride/standard/sysprobe/bin"
+    cp "$ZISH" "$sp/bin/pzish"
+    printf 'name = "sysprobe"\ntier = "standard"\nversion = "1.0.0"\nhelp = "system root probe"\nbin = "sysprobe"\n' \
+        > "$sp/share/pzish/feats/standard/sysprobe/feat.toml"
+    printf '#!/bin/sh\necho system-root-ok\n' \
+        > "$sp/share/pzish/feats/standard/sysprobe/bin/sysprobe"
+    chmod +x "$sp/share/pzish/feats/standard/sysprobe/bin/sysprobe"
+    printf 'name = "sysprobe"\ntier = "standard"\nversion = "1.0.0"\nhelp = "override probe"\nbin = "sysprobe"\n' \
+        > "$WORK/sysoverride/standard/sysprobe/feat.toml"
+    printf '#!/bin/sh\necho override-root-ok\n' \
+        > "$WORK/sysoverride/standard/sysprobe/bin/sysprobe"
+    chmod +x "$WORK/sysoverride/standard/sysprobe/bin/sysprobe"
+
+    got=$(unset ZISH_FEAT_PATH; cd "$WORK" && HOME="$WORK/syshome" timeout 10 "$sp/bin/pzish" -c 'feat list --json' 2>/dev/null)
+    case "$got" in
+        *'"name":"sysprobe"'*'"summary":"system root probe"'*)
+            report_pass "system feat root beside binary" ;;
+        *) report_fail "system feat root beside binary" \
+            'system root feat listed' "$got" \
+            "copied binary did not discover <prefix>/share/pzish/feats" ;;
+    esac
+
+    got=$(unset ZISH_FEAT_PATH; cd "$WORK" && HOME="$WORK/syshome" timeout 10 "$sp/bin/pzish" -c 'feat run sysprobe' 2>/dev/null)
+    if [ "$got" = "system-root-ok" ]; then
+        report_pass "system feat runs beside binary"
+    else
+        report_fail "system feat runs beside binary" 'system-root-ok' "$got" \
+            "feat run did not resolve the system root beside the binary"
+    fi
+
+    got=$(unset ZISH_FEAT_PATH; cd "$WORK" && HOME="$WORK/syshome" ZISH_FEAT_PATH="$WORK/sysoverride" timeout 10 "$sp/bin/pzish" -c 'feat list --json' 2>/dev/null)
+    case "$got" in
+        *'"name":"sysprobe"'*'"summary":"override probe"'*)
+            report_pass "ZISH_FEAT_PATH beats system root" ;;
+        *) report_fail "ZISH_FEAT_PATH beats system root" \
+            'override root feat listed' "$got" \
+            "ZISH_FEAT_PATH did not replace the system root" ;;
+    esac
+
+    got=$(unset ZISH_FEAT_PATH; cd "$WORK" && HOME="$WORK/syshome" ZISH_FEAT_PATH="$WORK/sysoverride" timeout 10 "$sp/bin/pzish" -c 'feat run sysprobe' 2>/dev/null)
+    if [ "$got" = "override-root-ok" ]; then
+        report_pass "ZISH_FEAT_PATH feat wins at run time"
+    else
+        report_fail "ZISH_FEAT_PATH feat wins at run time" 'override-root-ok' "$got" \
+            "feat run did not use the ZISH_FEAT_PATH override"
+    fi
+fi
+
 # ---------------------------------------------------------------------------
 printf '\n%s\n' "session trace (fd 3)"
 # ---------------------------------------------------------------------------

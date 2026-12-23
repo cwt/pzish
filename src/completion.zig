@@ -1,6 +1,7 @@
 // completion.zig - Tab completion logic for pzish
 const std = @import("std");
 const compat = @import("compat.zig");
+const feat_path = @import("feat_path.zig");
 const Shell = @import("Shell.zig");
 const tty = @import("tty.zig");
 const git = @import("git.zig");
@@ -3269,19 +3270,6 @@ pub fn acceptGhostWord(self: *Shell) bool {
 }
 
 // -------- feat builtin completion (subcommands + feat names) --------
-// The shipped feat set beside the binary (<prefix>/share/pzish/feats), mirroring
-// eval.zig's systemFeatDir so completion offers system-tier feats too.
-fn featSystemDir(buf: []u8) ?[]const u8 {
-    if (@import("builtin").os.tag != .linux) return null;
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const rc: isize = @bitCast(std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len));
-    if (rc <= 0) return null;
-    const exe = exe_buf[0..@intCast(rc)];
-    const bindir = std.fs.path.dirname(exe) orelse return null;
-    const prefix = std.fs.path.dirname(bindir) orelse return null;
-    return std.fmt.bufPrint(buf, "{s}/share/pzish/feats", .{prefix}) catch null;
-}
-
 // Ordered feat roots: ZISH_FEAT_PATH overrides to a single root, else the user
 // root (~/.zish/feats) then the shipped system root. Matches eval.featRoots.
 fn featRegRoots(self: *Shell, bufs: *[2][std.fs.max_path_bytes]u8, out: *[2][]const u8) usize {
@@ -3302,7 +3290,7 @@ fn featRegRoots(self: *Shell, bufs: *[2][std.fs.max_path_bytes]u8, out: *[2][]co
             n += 1;
         } else |_| {}
     } else |_| {}
-    if (featSystemDir(&bufs[n])) |p| {
+    if (feat_path.systemFeatDir(&bufs[n])) |p| {
         out[n] = p;
         n += 1;
     }

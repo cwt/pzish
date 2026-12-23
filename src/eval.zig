@@ -2,6 +2,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const compat = @import("compat.zig");
+const feat_path = @import("feat_path.zig");
 const arith = @import("arith.zig");
 const expand_mod = @import("expand.zig");
 const ast = @import("ast.zig");
@@ -4793,22 +4794,6 @@ const FEAT_TIER_NAMES = [_][]const u8{ "standard", "extra" };
 // session.zig. Default is oneshot — the manifest opts in to session.
 const FeatKind = enum { oneshot, session };
 
-/// The read-only feat set shipped beside the binary: `<prefix>/share/pzish/feats`,
-/// derived from `/proc/self/exe` (so `<prefix>/bin/pzish` → `<prefix>/share/pzish/
-/// feats`). This is how the standard set — `gf` included — ships with pzish and is
-/// found without anything under $HOME, the way `curl` is just on $PATH. Returns
-/// null if the layout doesn't resolve (e.g. running from a build dir).
-fn systemFeatDir(buf: []u8) ?[]const u8 {
-    if (builtin.os.tag != .linux) return null;
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const rc: isize = @bitCast(std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len));
-    if (rc <= 0) return null;
-    const exe = exe_buf[0..@intCast(rc)];
-    const bindir = std.fs.path.dirname(exe) orelse return null; // <prefix>/bin
-    const prefix = std.fs.path.dirname(bindir) orelse return null; // <prefix>
-    return std.fmt.bufPrint(buf, "{s}/share/pzish/feats", .{prefix}) catch null;
-}
-
 /// Ordered feat roots to search. `ZISH_FEAT_PATH`, if set, is the ONLY root (an
 /// explicit override — tests, packaging). Otherwise the writable user root
 /// (`~/.zish/feats`) comes first, so a user install shadows a shipped feat, then
@@ -4832,7 +4817,7 @@ fn featRoots(alloc: std.mem.Allocator, bufs: *[2][std.fs.max_path_bytes]u8, out:
             n += 1;
         } else |_| {}
     } else |_| {}
-    if (systemFeatDir(&bufs[n])) |p| {
+    if (feat_path.systemFeatDir(&bufs[n])) |p| {
         out[n] = p;
         n += 1;
     }

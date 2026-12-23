@@ -241,18 +241,34 @@ cross-build is not portability.
 
 ### Phase 3 — Portable executable path and feat discovery
 
-- [ ] In `src/eval.zig systemFeatDir()`, replace the `builtin.os.tag == .linux`
+- [x] In `src/eval.zig systemFeatDir()`, replace the `builtin.os.tag == .linux`
   guard and `/proc/self/exe` `readlink` with
   `std.process.executablePath`/`executableDirPath` (available in both Zig
   0.16.0 and 0.17.x) and keep the `<prefix>/share/pzish/feats` derivation.
-- [ ] In `src/completion.zig featSystemDir()`, call the same shared helper
+  - Moved the one shared derivation to `src/feat_path.zig`
+    (`systemFeatDir`), using `std.process.executableDirPath(compat.io(), ...)`;
+    `eval.zig` calls `feat_path.systemFeatDir`. Added a pure path-derivation
+    unit test plus an executable-path end-to-end check.
+- [x] In `src/completion.zig featSystemDir()`, call the same shared helper
   (one owner; do not duplicate path logic).
-- [ ] Remove `/proc/self/exe` use from `feats/gf/main.zig` re-exec and replace
+  - Removed the duplicated `/proc/self/exe` helper; completion now calls
+    `feat_path.systemFeatDir` for its system-tier feat names.
+- [x] Remove `/proc/self/exe` use from `feats/gf/main.zig` re-exec and replace
   it with `std.process.executablePath` (or an `openExecutable` wrapper that
   handles the 0.16/0.17 flag-type difference) or a portable re-exec strategy.
-- [ ] Test: system-tier feat resolution and Tab completion discover
+  - `execSelf` resolves the running binary with
+    `std.process.executablePath(init.io, ...)` before fork and passes a
+    NUL-terminated path to `execve`; comments updated. Added `gf setup
+    true/false` re-exec cases to `tests/gf_test.sh`.
+- [x] Test: system-tier feat resolution and Tab completion discover
   `<prefix>/share/pzish/feats` on macOS/BSD and Linux; `ZISH_FEAT_PATH`
   override still wins.
+  - Added regress cases staging a copied binary in `<prefix>/bin` with a feat
+    at `<prefix>/share/pzish/feats` (resolution, execution, and
+    `ZISH_FEAT_PATH` override winning) and a PTY Tab-completion case against
+    the same prefix layout. Linux runtime is green; all five non-Linux
+    cross-builds and the `feat_path` test cross-compile cleanly. Non-Linux
+    runtime execution remains in Phase 7 CI.
 
 ### Phase 4 — Port shared feat library (`feats/lib/feat.zig`)
 
@@ -427,7 +443,7 @@ zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-016   # Zig 0.16.0
 /opt/zig/0.17.1/zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-017
 ./tests/regress.sh                                             # tested binary
 python3 -u tests/pty_test.py
-zig fmt --check build.zig src/compat.zig src/main.zig          # Zig 0.16 only
+zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig  # Zig 0.16 only
 
 # Compile checks for targets (necessary but not sufficient)
 zig build -Dtarget=aarch64-macos -Dfeats=all --prefix /tmp/pzish-macos

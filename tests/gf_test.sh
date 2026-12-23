@@ -560,6 +560,18 @@ SG settings review maybe >/dev/null 2>&1; [ $? -eq 2 ] && ok "bad value -> exit 
 # setup mirrors the same key true/false shape (installed = boolean)
 [ "$(SG setup idxdemo)" = "false" ] && ok "setup get: uninstalled feat is false" || bad "setup get: $(SG setup idxdemo)"
 SG setup idxdemo maybe   >/dev/null 2>&1; [ $? -eq 2 ] && ok "setup bad value -> exit 2 (usage)" || bad "setup bad value exit != 2"
+# setup true/false re-execs this same gf binary through the resolved
+# executable path (portable, not /proc/self/exe); verify both directions.
+if IGF "$T/index.jsonl" setup idxdemo true >/dev/null 2>&1 && [ -x "$T/feats/extra/idxdemo/bin/idxdemo" ]; then
+    ok "setup true re-execs the install path"
+else
+    bad "setup true did not install via re-exec"
+fi
+if IGF "$T/index.jsonl" setup idxdemo false >/dev/null 2>&1 && [ ! -e "$T/feats/extra/idxdemo" ]; then
+    ok "setup false re-execs the remove path"
+else
+    bad "setup false did not remove via re-exec"
+fi
 
 # ---- SIGPIPE: a closed stdout kills gf (141), not a quiet 0 -----------------
 # gf is a filter, so when the reader of its stdout is gone its next write must
