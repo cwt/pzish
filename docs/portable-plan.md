@@ -138,11 +138,11 @@ tests on the target platform pass.
 - [x] Keep Linux reference jobs running the full current suite on both Zig
   0.16.0 and 0.17.1 (`zig build test`, `make test`, `tests/regress.sh`,
   `tests/pty_test.py`).
-- [ ] Add a source gate (script or `zig build` check) that fails if
-  `std.os.linux` or Linux numeric syscall/ioctl constants appear outside the
-  allow-listed Linux backend files. Start in warn-only mode, then flip to
-  fail once Phase 1 is complete.
-- [ ] Record the support matrix in `README.md`: Linux supported; macOS,
+- [x] Add a source gate (`scripts/check-linux-apis.sh`) that reports
+  `std.os.linux` or hardcoded Linux numeric syscall/ioctl constants outside
+  the allow-listed platform/backend files; warn-only by default, with
+  `--fail` (or `PORTABILITY_GATE_FAIL=1`) for the post-Phase-1 flip.
+- [x] Record the support matrix in `README.md`: Linux supported; macOS,
   FreeBSD, OpenBSD, NetBSD target milestones. Do not mark a target supported
   until runtime CI is green.
 
@@ -399,6 +399,9 @@ For each target marked supported in README:
 ## Quick verification commands while executing
 
 ```sh
+# Portability source gate (warn-only until Phase 1; add --fail after Phase 1)
+./scripts/check-linux-apis.sh
+
 # Dual-Zig Linux baseline after every change (isolated caches)
 zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-016   # Zig 0.16.0
 /opt/zig/0.17.1/zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-017

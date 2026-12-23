@@ -11,11 +11,17 @@ Portable Zig Shell — a fast, UTF-8 native, bash-compatible shell for POSIX sys
 
 ## Portability & UTF-8
 
-| Platform | Status | Notes |
+A target is listed as **Supported** only after its runtime CI suite is green;
+compile-only targets remain in development or planned (see
+[docs/portable-plan.md](docs/portable-plan.md)).
+
+| Platform | Status | Milestone / notes |
 | --- | --- | --- |
-| Linux (`x86_64`, `aarch64`) | Supported | Shell, bundled feats, Landlock + seccomp sandbox |
-| macOS (`aarch64`, `x86_64`) | In development | Core shell compiles; runtime verification, `kqueue`, Seatbelt, and `feats/` portability in progress |
-| FreeBSD / OpenBSD / NetBSD | Planned | Zig `std.Io` + libc, `kqueue`, Capsicum / `pledge`+`unveil` |
+| Linux (`x86_64`, `aarch64`) | Supported | Full suite on Zig 0.16.0 and 0.17.x; Landlock + seccomp sandbox |
+| macOS (`aarch64`, `x86_64`) | In development | Compile-only today; Phase 1 fail-closed guards, Phase 3–5 core/feat porting, and runtime CI pending; Seatbelt backend planned |
+| FreeBSD | Planned | Phase 2/6 runtime porting; Capsicum sandbox backend (Phase 8) |
+| OpenBSD | Planned | Phase 2/6 runtime porting; `pledge` + `unveil` sandbox backend (Phase 8) |
+| NetBSD | Planned | Phase 2/6 runtime porting; native or fail-closed sandbox backend (Phase 8) |
 
 Native UTF-8 highlights (built on the UTF-8 PR stack submitted to `rotkonetworks/zish`):
 
