@@ -1,0 +1,387 @@
+# pzish POSIX portability plan
+
+Status: draft
+Scope: make the pzish shell core and its feat ecosystem run natively on Linux,
+macOS, FreeBSD, OpenBSD, and NetBSD without Linux-specific runtime assumptions.
+Baseline inspected: pzish 0.26.4 (rev 684).
+
+## Goal and non-negotiables
+
+pzish already has a portable parser, evaluator, line editor, history, and job
+control core. The remaining Linux dependency is concentrated in a small number
+of places, plus a much larger layer in `feats/`. The portability pass must:
+
+- Run the same shell language and bash-compatible semantics on every target;
+  bash remains the differential reference where it is available.
+- Keep the execution core single-threaded: concurrency is processes (fork/exec),
+  never threads in the interpreter.
+- Keep `src/foreground.zig` as the single owner of foreground terminal and
+  process-group handover; do not open new fork sites outside it.
+- Keep containment fail-closed. A sandbox profile that cannot be enforced must
+  refuse to run, never silently degrade to unrestricted.
+- Keep feats as standalone binaries (`fork + exec + argv + stdio`); no plugin
+  ABI. The shell must not grow a dependency on agent/model code.
+- Keep the existing compatibility names: `ZISH_*`, `~/.zish/`, `~/.zishrc`
+  fallback, `# zish-deps:`, and the `zish-` feat-directive namespace.
+- Treat cross-compilation as a compile check only, **not proof of portability**.
+
+## Zig 0.17.1 as the portability foundation
+
+Use Zig **0.17.1** across `build.zig.zon`, CI, Nix, and developer docs, and
+prefer standard-library abstractions over raw OS syscalls. The 0.17.x standard
+library already exposes the portable primitives pzish needs:
+
+| Need | Use in Zig 0.17.1 | Replaces |
+| --- | --- | --- |
+| Process startup data | `std.process.Init`: `init.io`, `init.gpa`, `init.arena`, `init.environ_map`, `init.minimal.args`, `init.minimal.environ` | `/proc/self/environ` in `feats/lib/feat.zig`; direct `std.c.environ` where practical |
+| Current executable path | `std.process.executablePath`, `executablePathAlloc`, `executableDirPath`, `executableDirPathAlloc`, `openExecutable` | `/proc/self/exe` `readlink` in `eval.zig`, `completion.zig`, `gf` |
+| File open/read/write/stat | `std.Io.Dir` + `std.Io.File`: `openFile`, `openFileAbsolute`, `readFileAllocOptions`, `readStreaming`, `writeStreamingAll`, `close`, `stat`, `statFile`, `sync`, `isTty`, `setPermissions`, `setLength` | raw `linux.open/read/write/close/statx/getdents64/openat` in feats; most hand-rolled wrappers in `compat.posix` |
+| Directory and path operations | `std.Io.Dir.createDirPath`, `deleteFileAbsolute`, `renameAbsolute`, `readLinkAbsolute`, `walk`, `setPermissions` | `linux.mkdir/unlink/rename/access`, `std.c.mkdir` |
+| File locks | `std.Io.File.lock` / `File.unlock` | `linux.flock` in `budget` and manual locking |
+| Clock, timestamps, sleep | `std.Io.Clock`, `Clock.Timestamp.now`, `Timestamp`, `Duration`, `std.Io.sleep` | `linux.clock_gettime`, `linux.nanosleep`, ad-hoc `timespec` |
+| Random bytes | `std.Io.random`, `std.Io.randomSecure` | `linux.getrandom` in `compat.randomBytes`, `rand`, `para`, `team` |
+| Spawning child processes | `std.process.spawn` (`SpawnOptions`: `.argv`, `.stdin`/`.stdout`/`.stderr`, `.cwd`, `.environ_map`, `.pgid`, `request_resource_usage_statistics`) + `Child.wait` / `Child.kill`, or `std.process.run` | raw `fork`/`pipe2`/`dup2`/`execve`/`waitpid`/`kill` in feats and helper subprocesses |
+| Signals, polling, terminal, process groups | `std.posix` (`sigaction`, `kill`, `poll`, `openat`, `read`, `tcgetattr`, `tcsetattr`, `F`, `O`, `FD_CLOEXEC`, `T`, `W`, `POLL`, `SIG`) with `builtin.os.tag` only where a real kernel difference exists | raw `linux.tcgetattr`, hardcoded `F_GETFL`/`F_SETFL`/`O_NONBLOCK`/`F_DUPFD_CLOEXEC`/`TIOCGWINSZ` constants |
+| Linux-only containment | `std.os.linux` **only** inside explicitly named Linux backend files, guarded by `builtin.os.tag == .linux` | unguarded `std.os.linux` in shared code |
+
+Important constraints on using these APIs:
+
+- **The shell evaluator keeps fork-snapshot isolation.** `std.process.spawn`
+  is for child *programs* (feats, curl, compilers, reporters), not for
+  `evaluate()`-state shell subshells or job-control pipelines. Shell job
+  control continues through `foreground.zig`/`jobs.zig` with libc/POSIX
+  primitives.
+- `std.Io.File.Stat` (`kind`, `mtime: std.Io.Timestamp`, etc.) replaces the
+  `compat.posix.FileStat` adapter where possible; keep a single platform
+  adapter if some legacy fields remain.
+- `std.posix` is still the right layer for low-level POSIX operations used by
+  the shell (fork/exec for evaluator children, terminal attrs, process groups,
+  signals, poll). Use `std.c` only for missing libc symbols such as `mkfifo`,
+  `wait4`, `getpwnam`; never hardcode another OS's numeric value.
+
+## Current Linux-specific inventory (starting point)
+
+The inventory below is derived from a full scan of rev 684 and maps directly
+to the checks in Phases 1–5. Tick the actionable checks in the phases only after
+tests on the target platform pass.
+
+### Core shell
+
+- `src/sandbox.zig` — Landlock raw syscalls (`probe`, `addPathRule`,
+  `apply`); no OS guard.
+- `src/seccomp.zig` — seccomp-BPF raw syscalls (`deniedSyscalls`,
+  `apply`); arch guard only, no OS guard.
+- `src/session.zig` — `mknodat` FIFO (`openCtlFifo`), `pidfd_open`
+  (`pidfdOpen`), pidfd polling in `Shell.readNextAction`; hardcoded `fcntl`
+  numbers in `setCloexec`/`setNonblock`.
+- `src/compat.zig` — `F_DUPFD_CLOEXEC = 1030`; Linux `statx`
+  branches; FreeBSD/NetBSD compile failure at `statPath` `.dev` cast; raw
+  `extern stat/lstat` ABI.
+- `src/trace.zig` — duplicate hardcoded `F_DUPFD_CLOEXEC = 1030`.
+- `src/dispatch.zig` — hardcoded `F_GETFL`, `F_SETFL`, and
+  `O_NONBLOCK = 0x800`.
+- `src/Shell.zig` — `TIOCGWINSZ` Linux fallback `0x5413`; poll of
+  session pidfds.
+- `src/eval.zig` `systemFeatDir()` and `src/completion.zig`
+  `featSystemDir()` — `/proc/self/exe` guarded to return null off Linux.
+- already-good pattern: `src/jobs.zig` computes `TIOCSPGRP` per
+  target and uses libc `waitpid`; `src/editor.zig` uses
+  `compat.posix.T.IOCGWINSZ`; `src/foreground.zig` uses POSIX `/dev/tty` and
+  `compat.posix`.
+
+### Feats
+
+- `feats/lib/feat.zig` — `env()` reads `/proc/self/environ`;
+  `isTty()` uses `std.os.linux.tcgetattr`; `spillTemp`/`unlink`/`ensureDir` use
+  `std.os.linux` (`getpid`, `unlink`, `mkdir`).
+- raw `std.os.linux` users: `agent`, `ask`, `budget`, `gf`, `jevx`,
+  `mcpc`, `para`, `rand`, `team`, `verify`, `web`.
+- `feats/bus` has no direct syscalls but depends on `feat.env`
+  (`/proc/self/environ`).
+- `build.zig` skips `gf` only on non-Linux; Nix, flake, CI, release
+  and `.deb`/PKGBUILD are Linux-only.
+
+## Step-by-step work plan
+
+### Phase 0 — Baseline, toolchain, and guardrails
+
+- [ ] Bump the toolchain to Zig **0.17.1** consistently:
+  - [ ] `build.zig.zon` `.minimum_zig_version = "0.17.1"`.
+  - [ ] `.github/workflows/ci.yaml` and `release.yaml` `setup-zig` version
+        `0.17.1`.
+  - [ ] Nix/flake package inputs or pinned Zig where applicable.
+  - [ ] Update README/man page “Requires Zig 0.17.1+”.
+- [ ] Keep a Linux reference job that runs the full current suite on Zig 0.17.1
+  (`zig build test`, `make test`, `tests/regress.sh`, `tests/pty_test.py`).
+- [ ] Add a source gate (script or `zig build` check) that fails if
+  `std.os.linux` or Linux numeric syscall/ioctl constants appear outside the
+  allow-listed Linux backend files. Start in warn-only mode, then flip to
+  fail once Phase 1 is complete.
+- [ ] Record the support matrix in `README.md`: Linux supported; macOS,
+  FreeBSD, OpenBSD, NetBSD target milestones. Do not mark a target supported
+  until runtime CI is green.
+
+### Phase 1 — Stop silent wrong-syscall execution (safety critical)
+
+Do this before advertising any non-Linux support. Raw `std.os.linux` wrappers
+compile on every target and execute Linux syscalls on the host kernel; a green
+cross-build is not portability.
+
+- [ ] **Landlock `src/sandbox.zig`**
+  - [ ] Add `builtin.os.tag == .linux` containment: `probe()`/`available()`
+        return unsupported/false off Linux; `apply()` returns
+        `error.Unsupported` (fail-closed) before touching any raw syscall.
+  - [ ] Keep raw Landlock/syscall code isolated behind the Linux guard (or a
+        Linux-only file) and add a test that a restrictive `--profile` on a
+        non-Linux target exits non-zero with a clear message rather than
+        running Linux syscalls.
+  - [ ] Design native backends separately (Phase 8).
+- [ ] **Seccomp `src/seccomp.zig`**
+  - [ ] Guard on both OS and supported architecture before building/installing
+        BPF; off Linux return `error.Unsupported` (or the platform backend's
+        error), never raw `prctl`/`seccomp`.
+  - [ ] Keep the Linux x86_64/aarch64 implementation intact and covered by
+        existing Linux tests.
+- [ ] **Session host `src/session.zig` + `src/Shell.zig`**
+  - [ ] Replace `std.os.linux.mknodat(..., S.IFIFO)` with a portable
+        `mkfifo(3)` helper in `compat` (libc declaration where `std.c` does not
+        expose it), with mode `0o600` and stale-FIFO cleanup preserved.
+  - [ ] Replace `pidfdOpen()` raw syscall with a guarded helper: on Linux use
+        `pidfd_open`; off Linux return `-1` (polling/completion falls back to
+        `waitpid` as already designed). Verify sync/async session behavior
+        without pidfds.
+  - [ ] Avoid relying on the Linux `O_RDWR` FIFO-open idiom; use a portable
+        control-FIFO read/write strategy (or explicitly guard and test per OS).
+  - [ ] Replace `setCloexec`/`setNonblock` magic `fcntl` numbers with
+        `std.posix`/`std.c` constants or `compat` helpers.
+  - [ ] Add pty/session tests proving a session feat and a tool child work on
+        a non-Linux target, or fail gracefully if the feature is unavailable.
+- [ ] **Replace hardcoded Linux numeric constants**
+  - [ ] `src/compat.zig dupHighCloexec` and `src/trace.zig init`: replace
+        `F_DUPFD_CLOEXEC = 1030` with the target's constant
+        (`std.posix.F`/`std.c`; fallback to `fcntl(F_DUPFD)` + `FD_CLOEXEC` if
+        an OS lacks the command). Keep the trace fail-closed behavior when
+        relocation fails.
+  - [ ] `src/dispatch.zig escapeSequenceAction`: replace `F_GETFL`,
+        `F_SETFL`, `O_NONBLOCK = 0x800` with `std.posix.F`/`O` values; ensure
+        temporary nonblocking read is restored on all paths.
+  - [ ] `src/Shell.zig getTerminalSize` and `src/editor.zig updateSize`:
+        replace `TIOCGWINSZ = 0x5413` fallback and the `@hasDecl(..., "T")`
+        check with one platform-correct helper using
+        `std.posix.T.IOCGWINSZ` (or the target's ioctl table). Test resize and
+        narrow-terminal redraw on macOS/BSD.
+  - [ ] Route `src/session.zig` and `src/Shell.zig` poll/select paths through
+        one portable helper; no Linux-only fd types leak into shared logic.
+
+### Phase 2 — Repair the POSIX compatibility layer (`src/compat.zig`)
+
+- [ ] Replace `compat.posix.FileStat`/`statPath` Linux `statx` vs libc split
+  with `std.Io.File.Stat`/`std.Io.Dir.statFile` where field coverage allows,
+  or fix the libc stat path for every target.
+- [ ] Fix `src/compat.zig:515` FreeBSD/NetBSD compile failure:
+  `.dev = @intCast(@as(i64, st.dev))` fails because `st.dev` is unsigned on
+  those targets; use a target-width/unsigned-preserving conversion and verify
+  `-ef/-O/-G/-nt/-ot/-L` tests on each OS.
+- [ ] Replace raw `extern "c" fn lstat/stat` with Zig's libc bindings or
+  `std.Io.Dir.statFile`, verifying Darwin's 64-bit inode stat ABI and BSD
+  struct layouts at runtime.
+- [ ] Audit every direct `std.c.*` in `src/` (`environ`, `mkdir`, `getpid`,
+  `kill`, `fsync`, `getpwnam`, `wait4`, `_errno`) and route it through
+  `compat`/`std.posix`/`std.Io`; document any deliberate libc exception.
+- [ ] Add unit tests for `fstat`, `statPath`, `dupHighCloexec`, `randomBytes`,
+  `lseek`, `tcgetattr`/`tcsetattr` and terminal-size helpers across target
+  configs.
+- [ ] Keep `src/compat.zig` the single owner of platform shims; remove
+  duplicate `F_DUPFD_CLOEXEC` logic from `trace.zig`.
+
+### Phase 3 — Portable executable path and feat discovery
+
+- [ ] In `src/eval.zig systemFeatDir()`, replace the `builtin.os.tag == .linux`
+  guard and `/proc/self/exe` `readlink` with
+  `std.process.executablePath`/`executableDirPath` (Zig 0.17.1) and keep the
+  `<prefix>/share/pzish/feats` derivation.
+- [ ] In `src/completion.zig featSystemDir()`, call the same shared helper
+  (one owner; do not duplicate path logic).
+- [ ] Remove `/proc/self/exe` use from `feats/gf/main.zig` re-exec and replace
+  it with `std.process.executablePath`/`openExecutable` or a portable
+  re-exec strategy.
+- [ ] Test: system-tier feat resolution and Tab completion discover
+  `<prefix>/share/pzish/feats` on macOS/BSD and Linux; `ZISH_FEAT_PATH`
+  override still wins.
+
+### Phase 4 — Port shared feat library (`feats/lib/feat.zig`)
+
+- [ ] Replace `env()`'s `/proc/self/environ` read with the startup environment:
+  pass `std.process.Init.environ_map` (or `init.minimal.environ` for minimal
+  mains) into the helper, or use `std.process.getEnvVarOwned` where the API
+  accepts it. No `/proc` requirement.
+- [ ] Replace `isTty()`'s `std.os.linux.termios`/`std.os.linux.tcgetattr` with
+  `std.Io.File.isTty(io)` or a portable `std.posix` fallback.
+- [ ] Replace `spillTemp`'s `std.os.linux.getpid` and raw `unlink`/`mkdir`
+  with `std.Io.File`/`std.Io.Dir` operations (`createDirPath`,
+  `deleteFileAbsolute`, exclusive create, `std.Io.randomSecure` for unique
+  names where appropriate).
+- [ ] Keep `stdinIsTty`, `slurpStdin`, `publish`, `restoreSigpipe`, JSON/output
+  helpers on `std.Io`/`std.posix` portable paths.
+- [ ] Update all feats to pass `io`/environment as required; verify every feat
+  that uses `env`, `rubric`, `spillTemp`, `unlink` still behaves identically
+  on Linux.
+- [ ] Add a unit test in `feats/lib` or a shell script that exercises `env`,
+  `isTty`, `spillTemp`, `unlink` on every target.
+
+### Phase 5 — Port feats from raw Linux syscalls to Zig 0.17.1 APIs
+
+Convert `std.os.linux` calls feature-by-feature. Prefer `std.Io` for files,
+time, random, and `std.process.spawn`/`run` for child programs; use
+`std.posix` for signals/poll/termios. For shell job-control semantics in the
+core, keep fork/exec in the evaluator and route through the existing
+`foreground.zig` owner.
+
+- [ ] **Simple core feats**
+  - [ ] `rand`: replace `linux.getrandom`/`linux.getpid` seed with
+        `std.Io.random` (or `randomSecure`) and process/time entropy.
+  - [ ] `bus`: verify it is portable once `feat.env` no longer uses `/proc`.
+  - [ ] `para`: replace raw `write/open/unlink/getrandom/getpid/read/
+        waitpid/fork/dup2/lseek/exit` with `std.Io` file operations and
+        `std.process.spawn`/`Child` where process orchestration is needed;
+        preserve parallel batching and SIGPIPE behavior.
+  - [ ] `web`: replace raw `write/pipe2/fork/dup2/execve/waitpid` curl
+        invocation with `std.process.spawn`/`run` or `Child` plus
+        `std.Io.File` streams; preserve bounded output and error reporting.
+- [ ] **Tooling feats**
+  - [ ] `jevx`: replace `memfd_create` temp buffers with portable temp files
+        or pipes; replace `statx`/`open`/`read`/`write` with
+        `std.Io.File`/`Dir`; replace raw `fork/pipe2/dup2/execve/kill/waitpid`
+        and `nanosleep` with `std.process.spawn`/`std.Io`; keep key ownership
+        and permission checks (0600, regular file, no symlink) portable.
+  - [ ] `mcpc`: replace `clock_gettime`, raw pipes/fork/exec/poll/kill/waitpid
+        with `std.Io`/`std.process.spawn` and `std.posix.poll`/Child wait.
+  - [ ] `verify`: replace `statx/getdents64/openat/open/read/write/access/
+        unlink/chdir/fork/exec/waitpid` with `std.Io.Dir.walk`/`statFile`,
+        `std.Io.File`, and `std.process.spawn`; preserve symlink/FIFO safety
+        and bounded scans.
+  - [ ] `gf`: drop the non-Linux skip in `build.zig`; replace raw
+        fork/execve (`/usr/bin/env`, `/proc/self/exe`), file/chmod/access/
+        rename/mkdir, `memfd_create`, `statx`, `clock_gettime`, `getpid` with
+        `std.Io`/`std.process`; preserve sha256 pinning, quarantine, stripped
+        extra env, and screen behavior.
+- [ ] **Agent-stack feats**
+  - [ ] `budget`: replace file open/write/read/mkdir and `linux.flock` with
+        `std.Io.File` + `File.lock`/`unlock`; keep conservation invariants and
+        concurrent-split safety.
+  - [ ] `ask`: replace raw file/signal/fork/exec/kill/wait/sleep with
+        `std.Io`/`std.posix.sigaction`/`std.process.spawn`; preserve
+        `/dev/null` reporter stdio, cleanup on SIGINT, and Herdr reporting.
+  - [ ] `team`: replace raw file/stat/clock/fork/pipe/exec/wait operations with
+        `std.Io`/`std.process`; preserve worker budgets, traces, and lens
+        prompts.
+  - [ ] `agent`: replace raw write/read/open/pipe/fork/dup2/exec/wait/nanosleep/
+        clock/unlink/getpid with `std.Io`/`std.process`; preserve curl
+        transport, key secrecy (0600, no argv), tool loop, and judge modes.
+  - [ ] Audit every feat after conversion: no `std.os.linux`, no raw
+        `fork/execve/waitpid/pipe2`, no `/proc` requirement outside optional
+        Linux-only diagnostics.
+- [ ] Add a CI source check that fails if `std.os.linux` returns anywhere under
+  `feats/` without an explicit `builtin.os.tag == .linux` guard in a named
+  Linux-only feature.
+
+### Phase 6 — Portable process execution and shell integration
+
+- [ ] Keep the shell evaluator's `fork` (state snapshot) and
+  `foreground.zig` job-control sequence; do not replace them with
+  `std.process.spawn`.
+- [ ] Replace helper children spawned by feats (`curl`, `env`, compilers,
+  reporters) with `std.process.spawn`/`run` and `Child.wait`/`kill`.
+- [ ] Probe `std.process.spawn` `SpawnOptions` on macOS/BSD for:
+  `.stdin/.stdout/.stderr` `.pipe`/`.ignore`/`.inherit`, `.environ_map`,
+  `.cwd`, `.pgid`, `request_resource_usage_statistics`; verify `time` builtin
+  rusage path with a libc-backed `wait4` fallback where needed.
+- [ ] Verify `src/session.zig` async host falls back cleanly when pidfd is
+  unavailable (no pidfd on macOS/BSD) and that sync host mode remains
+  identical to Linux behavior.
+
+### Phase 7 — Build, packaging, CI, and platform targets
+
+- [ ] Remove the `gf`-only non-Linux skip in `build.zig:132` after `gf` and
+  the shared feat library are portable; build all feats on every target.
+- [ ] Update `nix/pzish.nix` `meta.platforms` and remove the “Linux-only by
+  construction” comment once targets are verified.
+- [ ] Expand `flake.nix` systems beyond `x86_64-linux`/`aarch64-linux` as
+  targets become green.
+- [ ] Add CI jobs for:
+  - [ ] Linux x86_64/aarch64 full suite (existing).
+  - [ ] macOS (Apple Silicon and x86_64 if hosted) build + `zig build test` +
+        shell smoke + `tests/regress.sh` (accounting for bash 3.2 differences
+        or install bash 5 as the reference).
+  - [ ] FreeBSD, OpenBSD, NetBSD build + `zig build test` + smoke/regress.
+  - [ ] Cross-compile matrix for all supported targets, combined with the
+        no-Linux-syscall source gate (cross-build alone is insufficient).
+- [ ] Update packaging:
+  - [ ] `install.sh` macOS preview flow and checksummed release assets.
+  - [ ] `.deb`/PKGBUILD remain Linux-specific (fine), add per-OS packaging
+        notes only when release artifacts exist.
+  - [ ] Update `README.md` portability table and `pzish.1` only after runtime
+        evidence on each OS.
+- [ ] Verify docs examples (`docs/agents.md`, `docs/security.md`,
+  `docs/feat-spec.md`) state which sandbox/profile features are Linux-only
+  versus portable.
+
+### Phase 8 — Native sandbox backends (after core portability)
+
+Until these land, `--profile` must fail closed on non-Linux with a clear
+message explaining that no kernel sandbox backend is available yet.
+
+- [ ] Define a small `Sandbox` interface in `src/sandbox.zig` (or a platform
+  module) with `apply(profile, roots) !void`, `probe()`, `available()`, and a
+  common error set. Keep Linux Landlock + seccomp implementation in a Linux
+  backend file.
+- [ ] macOS: Seatbelt (`sandbox_init`/profile) backend, testing read-only and
+      workdir-style profiles.
+- [ ] OpenBSD: `pledge` + `unveil` backend, fail-closed on unsupported kernels.
+- [ ] FreeBSD: Capsicum capabilities-mode backend.
+- [ ] NetBSD: evaluate available kernel sandboxing (kauth/secmodel) or keep
+      fail-closed with explicit `Unsupported`.
+- [ ] Keep fd-3 trace unforgeable and self-attesting on every backend.
+- [ ] Extend `tests/regress.sh`/PTY tests with per-OS sandbox expectations.
+
+## Per-target definition of done
+
+For each target marked supported in README:
+
+- [ ] `zig build --release=safe -Dfeats=all` succeeds on Zig 0.17.1.
+- [ ] `zig build test` passes (including fuzz smoke).
+- [ ] `make test` passes, with any platform-specific skips documented and
+      individually justified.
+- [ ] `tests/regress.sh` passes against the platform's bash reference; expected
+      bash-version differences are recorded as `expect` cases, not silenced.
+- [ ] `tests/pty_test.py` passes (line editor, job control, signal handover,
+      terminal resize).
+- [ ] `pzish -c`, script mode, pipeline/job control, redirections, heredocs,
+      arithmetic, globbing, and process substitution behave as on Linux.
+- [ ] `feat list/run/deps/need` work; system feat root resolves via Zig 0.17.1
+      executable-path APIs; all feats build and pass their own suites or have
+      an explicit platform note.
+- [ ] `--profile` either uses a native backend or fails closed with a clear
+      non-zero error; it never silently runs unrestricted.
+- [ ] No unguarded `std.os.linux` or Linux-only numeric constants remain
+      outside allow-listed Linux backend files.
+- [ ] fd-3 trace, session host, and feat dependency declarations behave
+      correctly on the target.
+
+## Quick verification commands while executing
+
+```sh
+# Linux baseline after every change
+zig build test -Dfeats=all
+./tests/regress.sh
+python3 -u tests/pty_test.py
+
+# Compile checks for targets (necessary but not sufficient)
+zig build -Dtarget=aarch64-macos -Dfeats=all --prefix /tmp/pzish-macos
+zig build -Dtarget=x86_64-freebsd -Dfeats=all --prefix /tmp/pzish-freebsd
+zig build -Dtarget=aarch64-openbsd -Dfeats=all --prefix /tmp/pzish-openbsd
+zig build -Dtarget=x86_64-netbsd -Dfeats=all --prefix /tmp/pzish-netbsd
+
+# Guard check (to be added as a build/CI script)
+# fail if std.os.linux appears outside src/sandbox.zig / src/seccomp.zig
+```
