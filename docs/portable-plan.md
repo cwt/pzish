@@ -181,7 +181,7 @@ cross-build is not portability.
         `std.posix`/`std.c` constants or `compat` helpers.
   - [ ] Add pty/session tests proving a session feat and a tool child work on
         a non-Linux target, or fail gracefully if the feature is unavailable
-        (deferred to Phase 7 runtime CI; macOS/OpenBSD currently cross-compile).
+        (deferred to Phase 7 runtime CI; all non-Linux targets cross-compile).
 - [x] **Replace hardcoded Linux numeric constants**
   - [x] `src/compat.zig dupHighCloexec` and `src/trace.zig init`: replace
         `F_DUPFD_CLOEXEC = 1030` with the target's constant
@@ -201,23 +201,42 @@ cross-build is not portability.
 
 ### Phase 2 — Repair the POSIX compatibility layer (`src/compat.zig`)
 
-- [ ] Replace `compat.posix.FileStat`/`statPath` Linux `statx` vs libc split
+- [x] Replace `compat.posix.FileStat`/`statPath` Linux `statx` vs libc split
   with `std.Io.File.Stat`/`std.Io.Dir.statFile` where field coverage allows,
   or fix the libc stat path for every target.
-- [ ] Fix `src/compat.zig:515` FreeBSD/NetBSD compile failure:
+  - Kept the single `compat.posix.FileStat` adapter because `std.Io.File.Stat`
+    lacks device id, uid/gid, and mode bits needed by `-ef/-O/-G/-k/-u/-g`;
+    both `fstat` and `statPath` now normalize statx (Linux) and libc stat
+    (elsewhere) into it.
+- [x] Fix `src/compat.zig:515` FreeBSD/NetBSD compile failure:
   `.dev = @intCast(@as(i64, st.dev))` fails because `st.dev` is unsigned on
   those targets; use a target-width/unsigned-preserving conversion and verify
   `-ef/-O/-G/-nt/-ot/-L` tests on each OS.
-- [ ] Replace raw `extern "c" fn lstat/stat` with Zig's libc bindings or
+  - Added signed/unsigned-preserving `toU64` for dev/ino; added differential
+    regress cases for `-ef/-O/-G/-nt/-ot/-L` (Linux runs green); all five
+    non-Linux cross-targets compile; non-Linux runtime execution remains in
+    Phase 7 CI.
+- [x] Replace raw `extern "c" fn lstat/stat` with Zig's libc bindings or
   `std.Io.Dir.statFile`, verifying Darwin's 64-bit inode stat ABI and BSD
   struct layouts at runtime.
-- [ ] Audit every direct `std.c.*` in `src/` (`environ`, `mkdir`, `getpid`,
+  - Uses `std.c.fstatat` with target `AT.FDCWD`/`AT.SYMLINK_NOFOLLOW` (the
+    `$INODE64` Darwin x86_64 and NetBSD ABI mappings live in Zig's libc
+    bindings); x86_64/aarch64 macOS and BSD cross-builds pass. Runtime layout
+    checks run through the new `compat.zig` unit tests on target CI.
+- [x] Audit every direct `std.c.*` in `src/` (`environ`, `mkdir`, `getpid`,
   `kill`, `fsync`, `getpwnam`, `wait4`, `_errno`) and route it through
   `compat`/`std.posix`/`std.Io`; document any deliberate libc exception.
-- [ ] Add unit tests for `fstat`, `statPath`, `dupHighCloexec`, `randomBytes`,
+  - No direct `std.c.*`/`extern "c"` remains outside `src/compat.zig`. Added
+    `environ`, `pidAlive`, `fsync`, `mkdir`, `homeDirForUser`, and `getsid`
+    shims; `wait4` now uses `std.c.wait4` and `std.c.rusage`. Deliberate libc
+    exceptions are documented in the `compat.posix` header.
+- [x] Add unit tests for `fstat`, `statPath`, `dupHighCloexec`, `randomBytes`,
   `lseek`, `tcgetattr`/`tcsetattr` and terminal-size helpers across target
   configs.
-- [ ] Keep `src/compat.zig` the single owner of platform shims; remove
+  - Added six `src/compat.zig` tests (eight total, including fstat/statPath
+    agreement and symlink follow/nofollow); pass on Zig 0.16.0 and 0.17.1, and
+    compile with `zig test --test-no-exec` for all five non-Linux targets.
+- [x] Keep `src/compat.zig` the single owner of platform shims; remove
   duplicate `F_DUPFD_CLOEXEC` logic from `trace.zig`.
 
 ### Phase 3 — Portable executable path and feat discovery

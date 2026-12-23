@@ -217,9 +217,8 @@ fn tildePrefixHome(sh: *Shell, name: []const u8) ?[]u8 {
     if (name.len >= name_buf.len) return null;
     @memcpy(name_buf[0..name.len], name);
     name_buf[name.len] = 0;
-    const pw = std.c.getpwnam(name_buf[0..name.len :0]) orelse return null;
-    const dir = pw.dir orelse return null;
-    return sh.allocator.dupe(u8, std.mem.sliceTo(dir, 0)) catch null;
+    const home = compat.posix.homeDirForUser(name_buf[0..name.len :0]) orelse return null;
+    return sh.allocator.dupe(u8, home) catch null;
 }
 
 /// Split `a[expr]` into the array name and the subscript text. The closing

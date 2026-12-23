@@ -201,7 +201,7 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
     const envp: [*:null]const ?[*:0]const u8 = if (untrusted)
         strippedEnv(alloc) orelse return error.ForkFailed
     else
-        @ptrCast(std.c.environ);
+        compat.posix.environ();
 
     shell.stdout().flush() catch {};
 
@@ -430,11 +430,11 @@ pub fn sessionsDir(alloc: std.mem.Allocator, buf: []u8) ![]const u8 {
     defer alloc.free(home);
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const parent = try std.fmt.bufPrintSentinel(&pbuf, "{s}/.zish", .{home}, 0);
-    _ = std.c.mkdir(parent.ptr, 0o700);
+    _ = compat.posix.mkdir(parent.ptr, 0o700);
     const dir = try std.fmt.bufPrint(buf, "{s}/.zish/sessions", .{home});
     var dz: [std.fs.max_path_bytes]u8 = undefined;
     const dirz = try std.fmt.bufPrintSentinel(&dz, "{s}", .{dir}, 0);
-    _ = std.c.mkdir(dirz.ptr, 0o700);
+    _ = compat.posix.mkdir(dirz.ptr, 0o700);
     return dir;
 }
 
@@ -443,7 +443,7 @@ pub fn sessionsDir(alloc: std.mem.Allocator, buf: []u8) ![]const u8 {
 fn metaPath(alloc: std.mem.Allocator, id: u32) ?[]u8 {
     var dbuf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = sessionsDir(alloc, &dbuf) catch return null;
-    return std.fmt.allocPrint(alloc, "{s}/{d}-{d}.meta", .{ dir, std.c.getpid(), id }) catch null;
+    return std.fmt.allocPrint(alloc, "{s}/{d}-{d}.meta", .{ dir, compat.posix.getpid(), id }) catch null;
 }
 
 /// The control FIFO for one session: <dir>/<hostpid>-<id>.ctl, mode 0600.
@@ -456,7 +456,7 @@ fn metaPath(alloc: std.mem.Allocator, id: u32) ?[]u8 {
 fn ctlPathAlloc(alloc: std.mem.Allocator, id: u32) ?[]u8 {
     var dbuf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = sessionsDir(alloc, &dbuf) catch return null;
-    return std.fmt.allocPrint(alloc, "{s}/{d}-{d}.ctl", .{ dir, std.c.getpid(), id }) catch null;
+    return std.fmt.allocPrint(alloc, "{s}/{d}-{d}.ctl", .{ dir, compat.posix.getpid(), id }) catch null;
 }
 
 const Ctl = struct { fd: compat.posix.fd_t, w_fd: compat.posix.fd_t, path: ?[]u8 };
@@ -513,7 +513,7 @@ fn writeMeta(shell: *Shell, s: *const Session) void {
     var nb: [16]u8 = undefined;
     b.appendSlice(alloc, std.fmt.bufPrint(&nb, "{d}", .{s.id}) catch return) catch return;
     b.appendSlice(alloc, ",\"host\":") catch return;
-    b.appendSlice(alloc, std.fmt.bufPrint(&nb, "{d}", .{std.c.getpid()}) catch return) catch return;
+    b.appendSlice(alloc, std.fmt.bufPrint(&nb, "{d}", .{compat.posix.getpid()}) catch return) catch return;
     b.appendSlice(alloc, ",\"name\":\"") catch return;
     appendJsonEscaped(&b, alloc, s.name) catch return;
     b.appendSlice(alloc, "\",\"state\":\"") catch return;
@@ -560,7 +560,7 @@ fn openTranscript(shell: *Shell, id: u32, name: []const u8) !Transcript {
         safe[i] = if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_') c else '_';
     }
 
-    const path = try std.fmt.allocPrint(alloc, "{s}/{d}-{d}-{s}.jsonl", .{ dir, std.c.getpid(), id, safe[0..nlen] });
+    const path = try std.fmt.allocPrint(alloc, "{s}/{d}-{d}-{s}.jsonl", .{ dir, compat.posix.getpid(), id, safe[0..nlen] });
     errdefer alloc.free(path);
     var zbuf: [std.fs.max_path_bytes]u8 = undefined;
     const pathz = try std.fmt.bufPrintSentinel(&zbuf, "{s}", .{path}, 0);
@@ -1140,8 +1140,7 @@ fn objStr(v: std.json.Value, key: []const u8) ?[]const u8 {
 
 fn hostAlive(host: compat.posix.pid_t) bool {
     // signal 0 probes existence: ok/EPERM = alive, ESRCH = gone.
-    if (std.c.kill(host, @enumFromInt(0)) == 0) return true;
-    return std.c._errno().* == @intFromEnum(std.c.E.PERM); // exists, not ours
+    return compat.posix.pidAlive(host);
 }
 
 /// Answer a session's pending question (the `session answer` builtin). If the
@@ -1216,7 +1215,7 @@ fn sendRemoteCtl(shell: *Shell, id: u32, line: []const u8) !u8 {
         const mid = objInt(parsed.value, "id") orelse continue;
         if (mid != id) continue;
         const host = objInt(parsed.value, "host") orelse continue;
-        if (host == std.c.getpid()) continue; // ours would have hit findById
+        if (host == compat.posix.getpid()) continue; // ours would have hit findById
         if (!hostAlive(@intCast(host))) continue;
         const ctl = objStr(parsed.value, "ctl") orelse continue;
         if (ctl.len == 0) continue;

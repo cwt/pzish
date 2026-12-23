@@ -126,6 +126,11 @@ pub fn getEnvVarOwned(allocator: mem.Allocator, key: []const u8) GetEnvVarOwnedE
 // ---------------------------------------------------------------------------
 
 pub const posix = struct {
+    // This namespace is the single owner of platform shims. Direct libc calls
+    // are deliberate where Zig 0.16/0.17 lacks a portable std/posix wrapper:
+    // environ, mkfifo, getsid, getpgid, fsync, mkdir, getpwnam, wait4/rusage,
+    // exit, getcwd/_errno (pointer-return API), lseek (non-Linux), and
+    // fstat/fstatat on non-Linux targets.
     const system = std.c;
 
     // --- re-exports still present in 0.16 std.posix ---
@@ -221,12 +226,47 @@ pub const posix = struct {
     pub const errno = std.posix.errno;
     pub const unexpectedErrno = std.posix.unexpectedErrno;
     pub const E = std.posix.E;
-    /// 0.16 made std.posix.Stat void on linux; Statx keeps the same field
-    /// names for the common members (size, mode, uid, gid, ino, nlink).
-    // statx is Linux-only. Everywhere else this is the libc stat struct;
-    // both expose `.size`, which is all callers use.
-    pub const Stat = if (builtin.os.tag == .linux) std.os.linux.Statx else std.c.Stat;
     pub const ReadError = std.posix.ReadError;
+
+    /// The process environment block. Callers outside this file use this
+    /// accessor instead of naming `std.c.environ` directly.
+    pub fn environ() [*:null]const ?[*:0]const u8 {
+        return @ptrCast(system.environ);
+    }
+
+    /// POSIX getsid(2) — session id of `pid` (0 = calling process). Zig
+    /// 0.16/0.17 do not expose a std.c binding for it on every target, so the
+    /// libc symbol lives here, where platform shims belong.
+    pub extern "c" fn getsid(pid: pid_t) pid_t;
+
+    /// True if `pid` currently exists. signal 0 performs existence/permission
+    /// checking without delivering a signal: success or EPERM (exists, not
+    /// ours) means alive; ESRCH (or any other error) means gone.
+    pub fn pidAlive(pid: pid_t) bool {
+        kill(pid, @enumFromInt(0)) catch |err| return err == error.PermissionDenied;
+        return true;
+    }
+
+    /// Flush `fd` to storage. std.posix has no fsync binding in 0.16/0.17;
+    /// libc fsync(3) is the portable call and lives here as a deliberate shim.
+    pub fn fsync(fd: fd_t) void {
+        _ = system.fsync(fd);
+    }
+
+    /// Create a directory with mode `mode` (mkdir(2)); existing directories and
+    /// other failures return false, matching the ignored-result call sites.
+    pub fn mkdir(pathz: [*:0]const u8, mode: mode_t) bool {
+        return system.mkdir(pathz, mode) == 0;
+    }
+
+    /// Home directory for `name` from getpwnam(3). Wrapped here so callers
+    /// never touch std.c.passwd/getpwnam directly (std.c.getpwnam is the
+    /// portable libc binding shared by Zig 0.16/0.17).
+    pub fn homeDirForUser(name: [*:0]const u8) ?[:0]const u8 {
+        const pw = system.getpwnam(name) orelse return null;
+        const dir = pw.dir orelse return null;
+        return mem.sliceTo(dir, 0);
+    }
 
     // --- lifted from zig 0.15.2 std.posix (libc-backed, linux only) ---
 
@@ -482,40 +522,10 @@ pub const posix = struct {
 
     pub const FStatError = error{ SystemResources, AccessDenied, BadFileDescriptor, Unexpected };
 
-    pub fn fstat(fd: fd_t) FStatError!Stat {
-        var stat = mem.zeroes(Stat);
-        if (builtin.os.tag != .linux) {
-            switch (std.posix.errno(std.c.fstat(fd, &stat))) {
-                .SUCCESS => return stat,
-                .BADF => return error.BadFileDescriptor,
-                .NOMEM => return error.SystemResources,
-                .ACCES => return error.AccessDenied,
-                else => |err| return unexpectedErrno(err),
-            }
-        }
-        const linux = std.os.linux;
-        switch (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, linux.STATX.BASIC_STATS, &stat))) {
-            .SUCCESS => return stat,
-            .INVAL => unreachable,
-            // Not "always a race condition": fstat on a descriptor that was
-            // never opened is how you *probe* for one, which is exactly what
-            // the session trace does for fd 3. Asserting here turned "no
-            // harness attached" into a panic on every plain `pzish -c`.
-            .BADF => return error.BadFileDescriptor,
-            .NOMEM => return error.SystemResources,
-            .ACCES => return error.AccessDenied,
-            else => |err| return unexpectedErrno(err),
-        }
-    }
-
-    pub fn isatty(handle: fd_t) bool {
-        return system.isatty(handle) != 0;
-    }
-
     /// The subset of stat(2) the shell's file-test operators need, in a shape
     /// that does not depend on the platform's struct layout.
     ///
-    /// Necessary because the two sides disagree: 0.16 dropped std.c.Stat on
+    /// Necessary because the two sides disagree: 0.16 dropped std.posix.Stat on
     /// linux in favour of statx, while statx does not exist anywhere else.
     /// Callers ([ -O ], [ -G ], [ -ef ], [ -nt ], [ -ot ], [ -L ]) should not
     /// have to care which one they are compiled against.
@@ -528,13 +538,74 @@ pub const posix = struct {
         mtime_ns: i128,
     };
 
-    // Wrapped in a namespace rather than renamed: an unprefixed `stat` at this
-    // scope collides with the local of that name in fstat below, but renaming
-    // the extern renames the *symbol* and the link then fails on _c_stat.
-    const libc = struct {
-        extern "c" fn lstat(path: [*:0]const u8, buf: *std.c.Stat) c_int;
-        extern "c" fn stat(path: [*:0]const u8, buf: *std.c.Stat) c_int;
-    };
+    /// Convert an integer stat field to u64 without assuming it is signed or
+    /// unsigned on the target: FreeBSD/NetBSD make dev_t/ino_t unsigned while
+    /// Darwin's dev_t is a signed i32. Bit-preserving conversion for signed
+    /// fields keeps -ef comparisons consistent even if the high bit is set.
+    fn toU64(value: anytype) u64 {
+        const ValueT = @TypeOf(value);
+        return switch (@typeInfo(ValueT).int.signedness) {
+            .signed => @as(u64, @bitCast(@as(i64, @intCast(value)))),
+            .unsigned => @as(u64, @intCast(value)),
+        };
+    }
+
+    fn fileStatFromStatx(st: anytype) FileStat {
+        return .{
+            // statx splits the device into major/minor; recombine so the
+            // field means the same thing as st_dev does elsewhere.
+            .dev = (@as(u64, st.dev_major) << 32) | @as(u64, st.dev_minor),
+            .ino = st.ino,
+            .uid = st.uid,
+            .gid = st.gid,
+            .mode = st.mode,
+            .mtime_ns = @as(i128, st.mtime.sec) * std.time.ns_per_s + @as(i128, st.mtime.nsec),
+        };
+    }
+
+    fn fileStatFromLibc(st: anytype) FileStat {
+        const ts = st.mtime();
+        return .{
+            .dev = toU64(st.dev),
+            .ino = toU64(st.ino),
+            .uid = @intCast(st.uid),
+            .gid = @intCast(st.gid),
+            .mode = @intCast(st.mode),
+            .mtime_ns = @as(i128, ts.sec) * std.time.ns_per_s + @as(i128, ts.nsec),
+        };
+    }
+
+    pub fn fstat(fd: fd_t) FStatError!FileStat {
+        if (builtin.os.tag == .linux) {
+            const linux = std.os.linux;
+            var stat = mem.zeroes(linux.Statx);
+            switch (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, linux.STATX.BASIC_STATS, &stat))) {
+                .SUCCESS => return fileStatFromStatx(&stat),
+                .INVAL => unreachable,
+                // Not "always a race condition": fstat on a descriptor that was
+                // never opened is how you *probe* for one, which is exactly what
+                // the session trace does for fd 3. Asserting here turned "no
+                // harness attached" into a panic on every plain `pzish -c`.
+                .BADF => return error.BadFileDescriptor,
+                .NOMEM => return error.SystemResources,
+                .ACCES => return error.AccessDenied,
+                else => |err| return unexpectedErrno(err),
+            }
+        } else {
+            var stat = mem.zeroes(system.Stat);
+            switch (std.posix.errno(system.fstat(fd, &stat))) {
+                .SUCCESS => return fileStatFromLibc(&stat),
+                .BADF => return error.BadFileDescriptor,
+                .NOMEM => return error.SystemResources,
+                .ACCES => return error.AccessDenied,
+                else => |err| return unexpectedErrno(err),
+            }
+        }
+    }
+
+    pub fn isatty(handle: fd_t) bool {
+        return system.isatty(handle) != 0;
+    }
 
     /// stat a path. `follow` = false is lstat (do not follow symlinks).
     /// Returns null when the path cannot be stat'd, for any reason.
@@ -545,30 +616,17 @@ pub const posix = struct {
             const mask: linux.STATX = .{ .TYPE = true, .MODE = true, .UID = true, .GID = true, .INO = true, .MTIME = true };
             const flags: u32 = if (follow) 0 else linux.AT.SYMLINK_NOFOLLOW;
             if (linux.statx(linux.AT.FDCWD, pathz, flags, mask, &st) != 0) return null;
-            return .{
-                // statx splits the device into major/minor; recombine so the
-                // field means the same thing as st_dev does elsewhere.
-                .dev = (@as(u64, st.dev_major) << 32) | @as(u64, st.dev_minor),
-                .ino = st.ino,
-                .uid = st.uid,
-                .gid = st.gid,
-                .mode = st.mode,
-                .mtime_ns = @as(i128, st.mtime.sec) * std.time.ns_per_s + @as(i128, st.mtime.nsec),
-            };
+            return fileStatFromStatx(&st);
+        } else {
+            // Use Zig's target-aware libc binding: on Darwin x86_64 this is
+            // fstatat$INODE64 and on NetBSD __fstatat50, so the kernel fills
+            // the struct layout Zig declares. AT_FDCWD/AT_SYMLINK_NOFOLLOW
+            // come from the target's table, not a Linux number.
+            var cst: system.Stat = undefined;
+            const flags: u32 = if (follow) 0 else @intCast(system.AT.SYMLINK_NOFOLLOW);
+            if (system.fstatat(system.AT.FDCWD, pathz, &cst, flags) != 0) return null;
+            return fileStatFromLibc(&cst);
         }
-        var cst: std.c.Stat = undefined;
-        const rc = if (follow) libc.stat(pathz, &cst) else libc.lstat(pathz, &cst);
-        if (rc != 0) return null;
-        const st = cst;
-        const ts = st.mtime();
-        return .{
-            .dev = @intCast(@as(i64, st.dev)),
-            .ino = @intCast(st.ino),
-            .uid = st.uid,
-            .gid = st.gid,
-            .mode = st.mode,
-            .mtime_ns = @as(i128, ts.sec) * std.time.ns_per_s + @as(i128, ts.nsec),
-        };
     }
 
     pub fn getpid() pid_t {
@@ -609,12 +667,16 @@ pub const posix = struct {
     // for any target but emits a Linux syscall, so it is wrong at runtime
     // everywhere else rather than failing to build.
 
-    // Zig 0.16 has no std.c binding for these two, so declare them. Going
-    // through libc rather than a raw syscall is what makes them portable: a
-    // std.os.linux.syscall1 compiles for any target but emits a Linux syscall,
-    // so it is silently wrong elsewhere instead of failing to build.
+    // Zig 0.16/0.17 std.c has no getpgid binding on every target, so declare
+    // the libc symbol here. Going through libc rather than a raw syscall is
+    // what makes it portable: a std.os.linux.syscall1 compiles for any target
+    // but emits a Linux syscall, so it is silently wrong elsewhere instead of
+    // failing to build.
     extern "c" fn getpgid(pid: pid_t) pid_t;
-    extern "c" fn wait4(pid: pid_t, status: ?*c_int, options: c_int, usage: ?*anyopaque) pid_t;
+
+    /// rusage layout for wait4 on this target; std.c handles NetBSD's
+    /// __wait450 symbol and Darwin's struct layout.
+    pub const rusage = system.rusage;
 
     pub fn getProcessGroup(pid: pid_t) pid_t {
         return getpgid(pid);
@@ -629,8 +691,8 @@ pub const posix = struct {
     }
 
     /// waitpid plus resource usage. Used by the `time` builtin.
-    pub fn waitRusage(pid: pid_t, status: *u32, options: u32, usage: ?*anyopaque) pid_t {
-        return wait4(pid, @ptrCast(status), @intCast(options), usage);
+    pub fn waitRusage(pid: pid_t, status: *u32, options: u32, usage: ?*rusage) pid_t {
+        return system.wait4(pid, @ptrCast(status), @intCast(options), usage);
     }
 
     pub fn exit(status: u8) noreturn {
@@ -674,6 +736,8 @@ pub const posix = struct {
     pub const GetCwdError = error{ CurrentWorkingDirectoryUnlinked, NameTooLong, Unexpected };
 
     pub fn getcwd(out_buffer: []u8) GetCwdError![]u8 {
+        // libc getcwd returns a pointer (NULL on failure), not the -1 sentinel
+        // std.posix.errno expects, so read errno via the libc accessor here.
         const c_err = if (std.c.getcwd(out_buffer.ptr, out_buffer.len)) |_| 0 else std.c._errno().*;
         const err: E = @enumFromInt(c_err);
         switch (err) {
@@ -840,6 +904,134 @@ test "compat getcwd works" {
     var buf: [4096]u8 = undefined;
     const cwd = try posix.getcwd(&buf);
     try std.testing.expect(cwd.len > 0);
+}
+
+/// Path to a file inside std.testing.tmpDir's directory. tmpDir always lives
+/// under `.zig-cache/tmp/<sub_path>` relative to the process cwd in both Zig
+/// 0.16 and 0.17, which lets tests exercise the path-based compat helpers.
+fn tmpPath(buf: []u8, tmp: *std.testing.TmpDir, name: []const u8) ![:0]u8 {
+    return std.fmt.bufPrintSentinel(buf, ".zig-cache/tmp/{s}/{s}", .{ tmp.sub_path[0..], name }, 0);
+}
+
+test "compat fstat and statPath agree on a regular file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const file = try tmp.dir.createFile(io(), "statfile", .{ .read = true, .truncate = true });
+    defer file.close(io());
+    try writeAll(file, "payload");
+
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const pathz = try tmpPath(&pbuf, &tmp, "statfile");
+
+    const by_fd = try posix.fstat(file.handle);
+    const by_path = posix.statPath(pathz, true) orelse return error.TestUnexpectedResult;
+
+    try std.testing.expectEqual(by_fd.dev, by_path.dev);
+    try std.testing.expectEqual(by_fd.ino, by_path.ino);
+    try std.testing.expectEqual(by_fd.uid, by_path.uid);
+    try std.testing.expectEqual(by_fd.gid, by_path.gid);
+    try std.testing.expectEqual(by_fd.mode, by_path.mode);
+    try std.testing.expectEqual(by_fd.mtime_ns, by_path.mtime_ns);
+    try std.testing.expect((by_fd.mode & 0o170000) == 0o100000);
+    try std.testing.expectEqual(@as(u32, @intCast(posix.geteuid())), by_fd.uid);
+    try std.testing.expectEqual(@as(u32, @intCast(posix.getegid())), by_fd.gid);
+    try std.testing.expect(by_path.mtime_ns > 0);
+
+    const fds = try posix.pipe();
+    posix.close(fds[0]);
+    try std.testing.expectError(error.BadFileDescriptor, posix.fstat(fds[0]));
+    posix.close(fds[1]);
+}
+
+test "compat statPath follows symlinks only when asked" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const file = try tmp.dir.createFile(io(), "target", .{ .truncate = true });
+    try writeAll(file, "x");
+    file.close(io());
+    try tmp.dir.symLink(io(), "target", "link", .{});
+
+    var tbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const target_z = try tmpPath(&tbuf, &tmp, "target");
+    var lbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const link_z = try tmpPath(&lbuf, &tmp, "link");
+
+    const direct = posix.statPath(target_z, true) orelse return error.TestUnexpectedResult;
+    const followed = posix.statPath(link_z, true) orelse return error.TestUnexpectedResult;
+    const nofollow = posix.statPath(link_z, false) orelse return error.TestUnexpectedResult;
+
+    try std.testing.expect((direct.mode & 0o170000) == 0o100000);
+    try std.testing.expect((followed.mode & 0o170000) == 0o100000);
+    try std.testing.expect((nofollow.mode & 0o170000) == 0o120000);
+    try std.testing.expectEqual(direct.dev, followed.dev);
+    try std.testing.expectEqual(direct.ino, followed.ino);
+
+    var mbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const missing_z = try tmpPath(&mbuf, &tmp, "missing");
+    try std.testing.expect(posix.statPath(missing_z, true) == null);
+}
+
+test "compat dupHighCloexec duplicates to a high close-on-exec fd" {
+    const fds = try posix.pipe();
+    defer posix.close(fds[0]);
+    defer posix.close(fds[1]);
+    const high = try posix.dupHighCloexec(fds[0]);
+    defer posix.close(high);
+
+    try std.testing.expect(high >= 10);
+    const flags = try posix.fcntl(high, @intCast(posix.F.GETFD), 0);
+    try std.testing.expect((flags & @as(usize, @intCast(posix.FD_CLOEXEC))) != 0);
+    _ = try posix.write(fds[1], "x");
+    var buf: [1]u8 = undefined;
+    const n = try posix.read(high, &buf);
+    try std.testing.expectEqual(@as(usize, 1), n);
+    try std.testing.expectEqual(@as(u8, 'x'), buf[0]);
+}
+
+test "compat randomBytes fills entropy" {
+    var a: [32]u8 = @splat(0);
+    var b: [32]u8 = @splat(0);
+    const zeros: [32]u8 = @splat(0);
+    posix.randomBytes(&a);
+    posix.randomBytes(&b);
+    try std.testing.expect(!std.mem.eql(u8, &a, &zeros));
+    try std.testing.expect(!std.mem.eql(u8, &a, &b));
+}
+
+test "compat lseek repositions and reads back" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(io(), "seek", .{ .read = true, .truncate = true });
+    defer file.close(io());
+
+    _ = try posix.write(file.handle, "abcdef");
+    try std.testing.expectEqual(@as(i64, 0), try posix.lseek(file.handle, 0, 0));
+    var buf: [6]u8 = undefined;
+    var n: usize = 0;
+    while (n < buf.len) n += try posix.read(file.handle, buf[n..]);
+    try std.testing.expectEqualStrings("abcdef", buf[0..n]);
+    try std.testing.expectEqual(@as(i64, 3), try posix.lseek(file.handle, 3, 0));
+    try std.testing.expectEqual(@as(i64, 6), try posix.lseek(file.handle, 0, 2));
+}
+
+test "compat terminal helpers reject non-ttys and work on /dev/tty when present" {
+    const null_fd = try posix.openZ("/dev/null", .{ .ACCMODE = .RDONLY }, 0);
+    defer posix.close(null_fd);
+    try std.testing.expect(!posix.isatty(null_fd));
+    try std.testing.expect(posix.ioctlWinsize(null_fd) == null);
+    try std.testing.expectError(error.NotATerminal, posix.tcgetattr(null_fd));
+    const zero_tio = std.mem.zeroes(posix.termios);
+    try std.testing.expectError(error.NotATerminal, posix.tcsetattr(null_fd, .NOW, zero_tio));
+
+    // A controlling tty may not exist under CI; when it does, exercise the
+    // real ioctl paths (attrs round-trip and winsize query).
+    const tty_fd = posix.openZ("/dev/tty", .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0) catch return;
+    defer posix.close(tty_fd);
+    const original = try posix.tcgetattr(tty_fd);
+    try posix.tcsetattr(tty_fd, .NOW, original);
+    try std.testing.expect(posix.ioctlWinsize(tty_fd) != null);
 }
 
 /// One enum member. Zig 0.16 stores enums as `@typeInfo(T).@"enum".fields`

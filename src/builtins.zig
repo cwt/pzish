@@ -1779,8 +1779,7 @@ fn exec(shell: *Shell, args: []const []const u8) !u8 {
     // Pass the shell's full environment (exported vars set this session), not the
     // raw process environ — otherwise `FOO=1; exec env` loses FOO.
     const eval_mod = @import("eval.zig");
-    const envp = eval_mod.buildEnvironment(shell) catch
-        @as([*:null]const ?[*:0]const u8, @ptrCast(std.c.environ));
+    const envp = eval_mod.buildEnvironment(shell) catch compat.posix.environ();
 
     const path_z = try shell.allocator.dupeSentinel(u8, full_path, 0);
     // execvpeZ returns an error value; it never returns on success.
@@ -2154,11 +2153,10 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
             try shell.stderr().print("kill: invalid pid: {s}\n", .{pid_str});
             return 1;
         };
-        const result = std.c.kill(pid, @enumFromInt(sig));
-        if (result != 0) {
+        compat.posix.kill(pid, @enumFromInt(sig)) catch {
             try shell.stderr().print("kill: {d}: operation not permitted\n", .{pid});
             return 1;
-        }
+        };
     }
     return 0;
 }
@@ -2481,28 +2479,8 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
 
 // ============ time builtin - statistical benchmarking ============
 
-// rusage struct for Linux (matches kernel definition)
-const Rusage = extern struct {
-    ru_utime: compat.posix.timeval, // user time
-    ru_stime: compat.posix.timeval, // system time
-    ru_maxrss: isize, // max resident set size (KB on Linux)
-    ru_ixrss: isize,
-    ru_idrss: isize,
-    ru_isrss: isize,
-    ru_minflt: isize, // page faults not requiring I/O
-    ru_majflt: isize, // page faults requiring I/O
-    ru_nswap: isize,
-    ru_inblock: isize,
-    ru_oublock: isize,
-    ru_msgsnd: isize,
-    ru_msgrcv: isize,
-    ru_nsignals: isize,
-    ru_nvcsw: isize, // voluntary context switches
-    ru_nivcsw: isize, // involuntary context switches
-};
-
 // (the wait4-with-rusage wait now happens inside foreground.Session.reap,
-// via its optional rusage argument)
+// via its optional compat.posix.rusage argument)
 
 const BenchSample = struct {
     wall_ns: i128,
@@ -2655,7 +2633,7 @@ fn runTimedCommand(shell: *Shell, cmd_args: []const []const u8) !BenchSample {
         // Sized to the command; the child execs or exits, so it is not freed.
         const argv_store = argv_mod.fromSlices(shell.allocator, cmd_args) catch compat.posix.exit(127);
         const argv = argv_store.view();
-        compat.posix.execvpeZ(argv[0].?, argv, @ptrCast(std.c.environ)) catch {};
+        compat.posix.execvpeZ(argv[0].?, argv, compat.posix.environ()) catch {};
         compat.posix.exit(127);
     }
 
@@ -2676,19 +2654,19 @@ fn runTimedCommand(shell: *Shell, cmd_args: []const []const u8) !BenchSample {
         if (cmd_len >= cmd_buf.len) break;
     }
 
-    var rusage: Rusage = std.mem.zeroes(Rusage);
-    const out = fg_session.reap(pid, cmd_buf[0..cmd_len], @ptrCast(&rusage));
+    var rusage: compat.posix.rusage = std.mem.zeroes(compat.posix.rusage);
+    const out = fg_session.reap(pid, cmd_buf[0..cmd_len], &rusage);
     const end = compat.nanoTimestamp();
 
     const wall_ns = end - start;
-    const user_ns = timevalToNs(rusage.ru_utime);
-    const sys_ns = timevalToNs(rusage.ru_stime);
+    const user_ns = timevalToNs(rusage.utime);
+    const sys_ns = timevalToNs(rusage.stime);
 
     return BenchSample{
         .wall_ns = wall_ns,
         .user_ns = user_ns,
         .sys_ns = sys_ns,
-        .maxrss_kb = rusage.ru_maxrss,
+        .maxrss_kb = @intCast(rusage.maxrss),
         .exit_code = out.code,
     };
 }

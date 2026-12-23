@@ -964,6 +964,14 @@ same_as_bash "[ -x on non-exec file"       '[ -x /etc/hostname ] && echo yes || 
 # timeout makes a regression fail red. bash and fixed pzish both return 1 fast.
 same_as_bash "[ -x fifo no hang"           'mkfifo hangfifo; [ -x hangfifo ]; echo $?; rm -f hangfifo'
 
+# Portable stat path (compat.posix.statPath): -ef/-O/-G/-nt/-ot/-L must follow
+# the same device/inode/owner/mtime/mode fields on Linux and BSD/macOS.
+same_as_bash "[ -ef same file"             'f=ef.$$; : > $f; [ $f -ef $f ] && echo same || echo diff; rm -f $f'
+same_as_bash "[ -ef symlink target"        'f=efl.$$; : > $f; ln -s $f l$f; [ $f -ef l$f ] && echo same || echo diff; rm -f $f l$f'
+same_as_bash "[ -L symlink and plain file" 'f=lnk.$$; : > $f; ln -s $f l$f; [ -L l$f ] && echo link || echo no; [ -L $f ] && echo link || echo no; rm -f $f l$f'
+same_as_bash "[ -O and -G own file"        'f=own.$$; : > $f; [ -O $f ] && echo owner || echo not; [ -G $f ] && echo group || echo not; rm -f $f'
+same_as_bash "[ -nt and -ot mtimes"        'f=nt.$$; : > $f; touch -t 202001010000 $f; g=nt2.$$; : > $g; touch -t 202101010000 $g; [ $g -nt $f ] && echo nt || echo no; [ $f -ot $g ] && echo ot || echo no; rm -f $f $g'
+
 # Argument and construct counts are bounded by the input, not by a constant.
 # These three were real: a 256-slot argv silently dropped the tail of a large
 # expansion, and the same 256 was a parse-time cap — so a 300-argument command

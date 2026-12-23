@@ -213,7 +213,7 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
         // run command using /bin/sh for simplicity and safety
         const cmd_z = shell.allocator.dupeSentinel(u8, cmd, 0) catch compat.posix.exit(1);
         const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", cmd_z.ptr, null };
-        compat.posix.execvpeZ("/bin/sh", &argv, @ptrCast(std.c.environ)) catch {};
+        compat.posix.execvpeZ("/bin/sh", &argv, compat.posix.environ()) catch {};
         compat.posix.exit(127);
     }
 
@@ -247,7 +247,7 @@ pub fn buildEnvironment(shell: *Shell) ![*:null]const ?[*:0]const u8 {
 
     // Count system env vars (excluding ones we'll override)
     {
-        const env_ptr = std.c.environ;
+        const env_ptr = compat.posix.environ();
         var ei: usize = 0;
         while (env_ptr[ei]) |entry| : (ei += 1) {
             const entry_slice = std.mem.sliceTo(entry, 0);
@@ -275,7 +275,7 @@ pub fn buildEnvironment(shell: *Shell) ![*:null]const ?[*:0]const u8 {
 
     // Add system env vars (not overridden)
     {
-        const env_ptr = std.c.environ;
+        const env_ptr = compat.posix.environ();
         var ei: usize = 0;
         while (env_ptr[ei]) |entry| : (ei += 1) {
             const entry_slice = std.mem.sliceTo(entry, 0);
@@ -1437,7 +1437,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // left to run after it and must take the fork path below.
     if (shell.exec_in_place_node == node) {
         // Build environment in child process (after fork, safe from parent interference)
-        const envp = buildEnvironment(shell) catch @as([*:null]const ?[*:0]const u8, @ptrCast(std.c.environ));
+        const envp = buildEnvironment(shell) catch compat.posix.environ();
         // execvpeZ returns an error *value* (it never returns on success):
         // an ENOEXEC file is a shell script this shell must interpret itself.
         execOrReport(shell, cmd_name, argv, envp);
@@ -1459,7 +1459,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         fg_session.setupChild();
 
         // Build environment in child process (after fork, safe from parent interference)
-        const envp = buildEnvironment(shell) catch @as([*:null]const ?[*:0]const u8, @ptrCast(std.c.environ));
+        const envp = buildEnvironment(shell) catch compat.posix.environ();
         // execvpeZ returns an error *value* (it never returns on success):
         // POSIX ENOEXEC means the file is a shell script, not a missing
         // command, so interpret it instead of reporting command-not-found.
@@ -1675,7 +1675,7 @@ fn execSimpleCommand(shell: *Shell, node: *const ast.AstNode) void {
 
     const argv_store = argv_mod.fromSlices(shell.allocator, raw) catch compat.posix.exit(127);
     const argv = argv_store.view();
-    const envp = buildEnvironment(shell) catch @as([*:null]const ?[*:0]const u8, @ptrCast(std.c.environ));
+    const envp = buildEnvironment(shell) catch compat.posix.environ();
     execOrReport(shell, cmd_name, argv, envp);
 }
 
@@ -4009,10 +4009,9 @@ fn statModeBit(path: []const u8, bit: u32) bool {
     return (st.mode & bit) != 0;
 }
 
-/// stat(2) via libc. Portable, unlike the statx it replaced — std.c.Stat
-/// exposes dev/ino/uid/gid and a uniform mtime() accessor on every target,
-/// where statx is Linux-only and made -O/-G/-ef/-nt/-ot silently false
-/// everywhere else.
+/// stat(2) through compat.posix.statPath: Linux uses statx and every other
+/// target uses the libc fstatat binding, both normalized to FileStat so
+/// -O/-G/-ef/-nt/-ot/-L work the same way on every target.
 fn statPosix(path: []const u8) ?compat.posix.FileStat {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     if (path.len >= buf.len) return null;
@@ -5242,9 +5241,9 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
     argv[n] = null;
 
     const envp = if (tier == .extra)
-        featStrippedEnv(shell.allocator, "") orelse @as([*:null]const ?[*:0]const u8, @ptrCast(std.c.environ))
+        featStrippedEnv(shell.allocator, "") orelse compat.posix.environ()
     else
-        buildEnvironment(shell) catch @as([*:null]const ?[*:0]const u8, @ptrCast(std.c.environ));
+        buildEnvironment(shell) catch compat.posix.environ();
 
     const argv_ptr: [*:null]const ?[*:0]const u8 = argv[0..n :null];
 

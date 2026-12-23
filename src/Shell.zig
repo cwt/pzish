@@ -53,10 +53,6 @@ pub const PathCacheEntry = struct {
 // Control key constants
 const CTRL_C = input_mod.CTRL_C;
 
-/// POSIX getsid — session id of a process (0 = calling process). Used to tell
-/// a top-level/login pzish (session leader; Ctrl+Z self-suspend is meaningless)
-/// from a pzish running as a job under a parent job-control shell.
-extern "c" fn getsid(pid: std.c.pid_t) std.c.pid_t;
 const CTRL_R = input_mod.CTRL_R;
 
 // global shell instance for signal handler - must use atomic access
@@ -387,7 +383,7 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
     // record their names so that reassigning one (e.g. PATH=...) keeps it in the
     // child environment, while a brand-new `x=1` does not.
     {
-        const env_ptr = std.c.environ;
+        const env_ptr = compat.posix.environ();
         var ei: usize = 0;
         while (env_ptr[ei]) |entry| : (ei += 1) {
             const slice = std.mem.sliceTo(entry, 0);

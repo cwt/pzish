@@ -31,10 +31,6 @@ const Action = input_mod.Action;
 const MoveCursorAction = input_mod.MoveCursorAction;
 const WordBoundary = input_mod.WordBoundary;
 
-// POSIX getsid — session id of a process (0 = calling process); same extern the
-// shell uses to tell a login/session-leader pzish from one running as a job.
-extern "c" fn getsid(pid: std.c.pid_t) std.c.pid_t;
-
 pub fn handleAction(self: *Shell, action: Action) !void {
     // reset ctrl+d pending on any other action
     if (action != .exit_shell and action != .none) {
@@ -88,7 +84,7 @@ pub fn handleAction(self: *Shell, action: Action) !void {
             // bash ignores SIGTSTP for itself and does nothing here; so do
             // we: a clean no-op, no echo, no redraw.
             const pid = compat.posix.getpid();
-            if (getsid(0) == pid) return;
+            if (compat.posix.getsid(0) == pid) return;
 
             // suspend the shell with Ctrl+Z
             try self.stdout().writeAll("^Z\n");

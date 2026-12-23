@@ -251,7 +251,7 @@ pub const Session = struct {
     ///
     /// `cmd` is the display string used if the child stops and becomes a job.
     /// `rusage` (optional) routes the wait through wait4 for `time`.
-    pub fn reap(self: *const Session, pid: compat.posix.pid_t, cmd: []const u8, rusage: ?*anyopaque) Outcome {
+    pub fn reap(self: *const Session, pid: compat.posix.pid_t, cmd: []const u8, rusage: ?*compat.posix.rusage) Outcome {
         var guard = SigintGuard.begin();
         defer guard.end();
 

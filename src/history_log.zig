@@ -228,7 +228,7 @@ pub const LogWriter = struct {
         while (written < record.len) {
             written += try compat.posix.write(fd, record[written..]);
         }
-        _ = std.c.fsync(fd); // durability
+        compat.posix.fsync(fd); // durability
 
         // increment sequence
         self.sequence += 1;

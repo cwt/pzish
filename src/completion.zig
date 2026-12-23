@@ -559,7 +559,7 @@ fn tryVariableCompletion(self: *Shell, word_result: WordResult) !bool {
     }
 
     // get environment variables
-    var environ = std.c.environ;
+    var environ = compat.posix.environ();
     while (environ[0]) |env_ptr| : (environ += 1) {
         const env: [*:0]const u8 = env_ptr;
         var len: usize = 0;
