@@ -3287,6 +3287,7 @@ pub fn acceptGhostWord(self: *Shell) bool {
 // The shipped feat set beside the binary (<prefix>/share/zish/feats), mirroring
 // eval.zig's systemFeatDir so completion offers system-tier feats too.
 fn featSystemDir(buf: []u8) ?[]const u8 {
+    if (@import("builtin").os.tag != .linux) return null;
     var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
     const rc: isize = @bitCast(std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len));
     if (rc <= 0) return null;

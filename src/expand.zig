@@ -389,7 +389,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     // Execute command and capture output
                     const cmd_output = executeCommandAndCapture(sh, command) catch "";
                     defer if (cmd_output.len > 0) sh.allocator.free(cmd_output);
-                    try result.appendSlice(sh.allocator, std.mem.trimEnd(u8, cmd_output, "\n\r"));
+                    try result.appendSlice(sh.allocator, std.mem.trimEnd(u8, cmd_output, "\n"));
                     continue;
                 } else {
                     // Unmatched parens, treat as regular text
@@ -875,7 +875,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                 // Execute command and capture output
                 const cmd_output = executeCommandAndCapture(sh, command) catch "";
                 defer if (cmd_output.len > 0) sh.allocator.free(cmd_output);
-                try result.appendSlice(sh.allocator, std.mem.trimEnd(u8, cmd_output, "\n\r"));
+                try result.appendSlice(sh.allocator, std.mem.trimEnd(u8, cmd_output, "\n"));
             } else {
                 // Unmatched backtick, treat as regular text
                 try result.append(sh.allocator, '`');

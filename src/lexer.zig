@@ -665,8 +665,14 @@ pub const Lexer = struct {
                             return self.makeTokenValue(.RightBrace, "}");
                         },
                         '[' => {
-                            // '[[' is the test-open keyword.
+                            // Standalone '[[' (not glued to word characters) is the test-open keyword.
                             if (self.peekN(1) == @as(u8, '[')) {
+                                if (self.peekN(2)) |nxt| {
+                                    if (continuesWordAfterQuote(nxt)) {
+                                        self.state = .word;
+                                        continue;
+                                    }
+                                }
                                 _ = self.advance();
                                 _ = self.advance();
                                 return self.makeTokenValue(.TestOpen, "[[");
@@ -688,11 +694,24 @@ pub const Lexer = struct {
                             }
                         },
                         ']' => {
-                            _ = self.advance();
-                            if (self.peek() == @as(u8, ']')) {
+                            if (self.peekN(1) == @as(u8, ']')) {
+                                if (self.peekN(2)) |nxt| {
+                                    if (continuesWordAfterQuote(nxt)) {
+                                        self.state = .word;
+                                        continue;
+                                    }
+                                }
+                                _ = self.advance();
                                 _ = self.advance();
                                 return self.makeTokenValue(.TestClose, "]]");
                             }
+                            if (self.peekN(1)) |nxt| {
+                                if (continuesWordAfterQuote(nxt)) {
+                                    self.state = .word;
+                                    continue;
+                                }
+                            }
+                            _ = self.advance();
                             return self.makeTokenValue(.Word, "]");
                         },
                         '>' => {

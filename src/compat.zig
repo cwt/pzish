@@ -136,10 +136,15 @@ pub const posix = struct {
     // with SIGILL at startup). The ioctls take exactly the kernel layout that
     // std.os.linux.termios declares, on 0.16 and 0.17 alike.
     comptime {
-        std.debug.assert(std.posix.termios == std.os.linux.termios);
+        if (builtin.os.tag == .linux) {
+            std.debug.assert(std.posix.termios == std.os.linux.termios);
+        }
     }
 
     pub fn tcgetattr(handle: fd_t) std.posix.TermiosGetError!std.posix.termios {
+        if (builtin.os.tag != .linux) {
+            return std.posix.tcgetattr(handle);
+        }
         const linux = std.os.linux;
         while (true) {
             var term: linux.termios = undefined;
@@ -154,10 +159,14 @@ pub const posix = struct {
         }
     }
 
-    pub fn tcsetattr(handle: fd_t, optional_action: std.os.linux.TCSA, termios_p: std.posix.termios) std.posix.TermiosSetError!void {
+    pub fn tcsetattr(handle: fd_t, optional_action: std.posix.TCSA, termios_p: std.posix.termios) std.posix.TermiosSetError!void {
+        if (builtin.os.tag != .linux) {
+            return std.posix.tcsetattr(handle, optional_action, termios_p);
+        }
         const linux = std.os.linux;
+        const action: linux.TCSA = @enumFromInt(@intFromEnum(optional_action));
         while (true) {
-            switch (linux.errno(linux.tcsetattr(handle, optional_action, &termios_p))) {
+            switch (linux.errno(linux.tcsetattr(handle, action, &termios_p))) {
                 .SUCCESS => return,
                 .INTR => continue,
                 .NOTTY, .BADF => return error.NotATerminal,
@@ -230,7 +239,7 @@ pub const posix = struct {
             if (@as(isize, @bitCast(rc)) < 0) return error.SeekFailed;
             return @intCast(rc);
         } else {
-            const rc = std.c.lseek(fd, @intCast(offset), @enumFromInt(whence));
+            const rc = std.c.lseek(fd, @intCast(offset), @intCast(whence));
             if (rc < 0) return error.SeekFailed;
             return @intCast(rc);
         }
@@ -531,7 +540,7 @@ pub const posix = struct {
                 off += @intCast(n);
             }
         } else {
-            std.crypto.random.bytes(buf);
+            io().random(buf);
         }
     }
 

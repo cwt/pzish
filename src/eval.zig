@@ -1,5 +1,6 @@
 // eval.zig - AST evaluation for zish
 const std = @import("std");
+const builtin = @import("builtin");
 const compat = @import("compat.zig");
 const arith = @import("arith.zig");
 const expand_mod = @import("expand.zig");
@@ -4128,14 +4129,8 @@ fn reAtomLen(pattern: []const u8) usize {
     if (pattern.len == 0) return 0;
     if (pattern[0] == '\\' and pattern.len >= 2) return 1 + glob.decodeUtf8At(pattern, 1).len;
     if (pattern[0] == '[') {
-        var j: usize = 1;
-        if (j < pattern.len and pattern[j] == '^') j += 1;
-        if (j < pattern.len and pattern[j] == ']') j += 1; // ] as first member
-        while (j < pattern.len and pattern[j] != ']') {
-            j += glob.decodeUtf8At(pattern, j).len;
-        }
-        if (j < pattern.len) j += 1; // include closing ]
-        return j;
+        if (glob.findBracketEnd(pattern, 0)) |close_idx| return close_idx + 1;
+        return 1;
     }
     return glob.decodeUtf8At(pattern, 0).len;
 }
@@ -4805,6 +4800,7 @@ const FeatKind = enum { oneshot, session };
 /// found without anything under $HOME, the way `curl` is just on $PATH. Returns
 /// null if the layout doesn't resolve (e.g. running from a build dir).
 fn systemFeatDir(buf: []u8) ?[]const u8 {
+    if (builtin.os.tag != .linux) return null;
     var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
     const rc: isize = @bitCast(std.os.linux.readlink("/proc/self/exe", &exe_buf, exe_buf.len));
     if (rc <= 0) return null;
@@ -5556,4 +5552,7 @@ test "matchRegex handles UTF-8 dots, classes, quantifiers, and literals" {
     try std.testing.expect(matchRegex("^กข?ค$", "กขค"));
     try std.testing.expect(!matchRegex("à", "\xe0"));
     try std.testing.expect(!matchRegex("[à]", "\xe0"));
+    try std.testing.expect(matchRegex("^[[:alpha:]]+[[:digit:]]+$", "abc123"));
+    try std.testing.expect(matchRegex("^[[:alpha:]]+[[:digit:]]+$", "กข12"));
+    try std.testing.expect(!matchRegex("^[[:alpha:]]$", ":"));
 }

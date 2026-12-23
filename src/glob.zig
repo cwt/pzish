@@ -251,12 +251,192 @@ pub fn prevUtf8Boundary(s: []const u8, pos: usize) usize {
     return pos - 1;
 }
 
+/// Find the index of the closing `]` for a bracket expression starting at
+/// `pattern[open_pos] == '['`, skipping leading `!`/`^`, leading literal `]`,
+/// and nested POSIX `[:...:]`, `[....]`, and `[=...=]` sub-expressions.
+pub fn findBracketEnd(pattern: []const u8, open_pos: usize) ?usize {
+    var i = open_pos + 1;
+    if (i < pattern.len and (pattern[i] == '!' or pattern[i] == '^')) i += 1;
+    if (i < pattern.len and pattern[i] == ']') i += 1;
+    while (i < pattern.len) {
+        if (pattern[i] == ']') return i;
+        if (pattern[i] == '[' and i + 1 < pattern.len) {
+            const tag = pattern[i + 1];
+            if (tag == ':' or tag == '.' or tag == '=') {
+                var j = i + 2;
+                var found: ?usize = null;
+                while (j + 1 < pattern.len) {
+                    if (pattern[j] == tag and pattern[j + 1] == ']') {
+                        found = j + 2;
+                        break;
+                    }
+                    j += decodeUtf8At(pattern, j).len;
+                }
+                if (found) |next_i| {
+                    i = next_i;
+                    continue;
+                }
+            }
+        }
+        i += decodeUtf8At(pattern, i).len;
+    }
+    return null;
+}
+
+fn isPosixUpper(cp: u21) bool {
+    return (cp >= 'A' and cp <= 'Z') or
+        (cp >= 0x00C0 and cp <= 0x00D6) or
+        (cp >= 0x00D8 and cp <= 0x00DE) or
+        (cp >= 0x0100 and cp <= 0x012E and (cp & 1) == 0) or
+        (cp >= 0x0132 and cp <= 0x0136 and (cp & 1) == 0) or
+        (cp >= 0x0139 and cp <= 0x0147 and (cp & 1) == 1) or
+        (cp >= 0x014A and cp <= 0x0176 and (cp & 1) == 0) or
+        cp == 0x0178 or
+        (cp >= 0x0179 and cp <= 0x017D and (cp & 1) == 1) or
+        (cp >= 0x0391 and cp <= 0x03A1) or
+        (cp >= 0x03A3 and cp <= 0x03AB) or
+        (cp >= 0x0400 and cp <= 0x042F) or
+        (cp >= 0x0531 and cp <= 0x0556) or
+        (cp >= 0xFF21 and cp <= 0xFF3A);
+}
+
+fn isPosixLower(cp: u21) bool {
+    return (cp >= 'a' and cp <= 'z') or
+        (cp >= 0x00DF and cp <= 0x00F6) or
+        (cp >= 0x00F8 and cp <= 0x00FF) or
+        (cp >= 0x0101 and cp <= 0x012F and (cp & 1) == 1) or
+        (cp >= 0x0133 and cp <= 0x0137 and (cp & 1) == 1) or
+        (cp >= 0x013A and cp <= 0x0148 and (cp & 1) == 0) or
+        (cp >= 0x014B and cp <= 0x0177 and (cp & 1) == 1) or
+        (cp >= 0x017A and cp <= 0x017E and (cp & 1) == 0) or
+        (cp >= 0x03B1 and cp <= 0x03C1) or
+        (cp >= 0x03C3 and cp <= 0x03CB) or
+        (cp >= 0x0430 and cp <= 0x045F) or
+        (cp >= 0x0561 and cp <= 0x0587) or
+        (cp >= 0xFF41 and cp <= 0xFF5A);
+}
+
+fn isPosixAlpha(cp: u21) bool {
+    return isPosixUpper(cp) or isPosixLower(cp) or
+        (cp >= 0x0100 and cp <= 0x02AF) or
+        (cp >= 0x0370 and cp <= 0x03FF) or
+        (cp >= 0x0400 and cp <= 0x052F) or
+        (cp >= 0x0531 and cp <= 0x0587) or
+        (cp >= 0x05D0 and cp <= 0x05EA) or
+        (cp >= 0x0620 and cp <= 0x064A) or
+        (cp >= 0x066E and cp <= 0x06D5) or
+        (cp >= 0x0904 and cp <= 0x0939) or
+        (cp >= 0x0958 and cp <= 0x0961) or
+        (cp >= 0x0972 and cp <= 0x097F) or
+        (cp >= 0x0985 and cp <= 0x09B9) or
+        (cp >= 0x0A05 and cp <= 0x0A39) or
+        (cp >= 0x0A85 and cp <= 0x0AB9) or
+        (cp >= 0x0B05 and cp <= 0x0B39) or
+        (cp >= 0x0B85 and cp <= 0x0BB9) or
+        (cp >= 0x0C05 and cp <= 0x0C39) or
+        (cp >= 0x0C85 and cp <= 0x0CB9) or
+        (cp >= 0x0D05 and cp <= 0x0D3A) or
+        (cp >= 0x0E01 and cp <= 0x0E30) or
+        (cp >= 0x0E32 and cp <= 0x0E33) or
+        (cp >= 0x0E40 and cp <= 0x0E46) or
+        (cp >= 0x0E81 and cp <= 0x0EB0) or
+        (cp >= 0x0EB2 and cp <= 0x0EB3) or
+        (cp >= 0x0EC0 and cp <= 0x0EC6) or
+        (cp >= 0x0EDC and cp <= 0x0EDF) or
+        (cp >= 0x1000 and cp <= 0x102A) or
+        (cp >= 0x10A0 and cp <= 0x10FA) or
+        (cp >= 0x1100 and cp <= 0x11FF) or
+        (cp >= 0x1200 and cp <= 0x137C) or
+        (cp >= 0x1780 and cp <= 0x17B3) or
+        (cp >= 0x1E00 and cp <= 0x1EFF) or
+        (cp >= 0x1F00 and cp <= 0x1FFF) or
+        (cp >= 0x3041 and cp <= 0x3096) or
+        (cp >= 0x30A1 and cp <= 0x30FA) or
+        (cp >= 0x3105 and cp <= 0x312F) or
+        (cp >= 0x3131 and cp <= 0x318E) or
+        (cp >= 0x3400 and cp <= 0x4DBF) or
+        (cp >= 0x4E00 and cp <= 0x9FFF) or
+        (cp >= 0xAC00 and cp <= 0xD7A3) or
+        (cp >= 0xF900 and cp <= 0xFAFF) or
+        (cp >= 0xFF66 and cp <= 0xFFDC) or
+        (cp >= 0x20000 and cp <= 0x323AF);
+}
+
+fn isPosixSpace(cp: u21) bool {
+    return cp == ' ' or
+        (cp >= 0x09 and cp <= 0x0D) or
+        cp == 0x1680 or
+        (cp >= 0x2000 and cp <= 0x200A) or
+        cp == 0x2028 or
+        cp == 0x2029 or
+        cp == 0x202F or
+        cp == 0x205F or
+        cp == 0x3000;
+}
+
+fn isPosixCntrl(cp: u21) bool {
+    return cp <= 0x1F or (cp >= 0x7F and cp <= 0x9F);
+}
+
+fn isPosixDigit(cp: u21) bool {
+    return cp >= '0' and cp <= '9';
+}
+
+fn matchPosixClass(name: []const u8, cp: u21) bool {
+    if (std.mem.eql(u8, name, "alnum")) return isPosixAlpha(cp) or isPosixDigit(cp);
+    if (std.mem.eql(u8, name, "alpha")) return isPosixAlpha(cp);
+    if (std.mem.eql(u8, name, "ascii")) return cp <= 0x7F;
+    if (std.mem.eql(u8, name, "blank")) return cp == ' ' or cp == '\t' or cp == 0x1680 or (cp >= 0x2000 and cp <= 0x200A) or cp == 0x202F or cp == 0x205F or cp == 0x3000;
+    if (std.mem.eql(u8, name, "cntrl")) return isPosixCntrl(cp);
+    if (std.mem.eql(u8, name, "digit")) return isPosixDigit(cp);
+    if (std.mem.eql(u8, name, "graph")) return cp > 0x20 and !isPosixCntrl(cp) and !isPosixSpace(cp);
+    if (std.mem.eql(u8, name, "lower")) return isPosixLower(cp);
+    if (std.mem.eql(u8, name, "print")) return cp >= 0x20 and !isPosixCntrl(cp) and cp != 0x2028 and cp != 0x2029;
+    if (std.mem.eql(u8, name, "punct")) return cp > 0x20 and !isPosixCntrl(cp) and !isPosixSpace(cp) and !isPosixAlpha(cp) and !isPosixDigit(cp);
+    if (std.mem.eql(u8, name, "space")) return isPosixSpace(cp);
+    if (std.mem.eql(u8, name, "upper")) return isPosixUpper(cp);
+    if (std.mem.eql(u8, name, "word")) return isPosixAlpha(cp) or isPosixDigit(cp) or cp == '_';
+    if (std.mem.eql(u8, name, "xdigit")) return isPosixDigit(cp) or (cp >= 'a' and cp <= 'f') or (cp >= 'A' and cp <= 'F');
+    return false;
+}
+
 /// Match a decoded UTF-8 character against the body of `[...]` (after any
 /// leading `!`/`^` and before the closing `]`). Shared by glob and `=~` regex.
 pub fn matchBracketBody(body: []const u8, negated: bool, ch: Utf8Char) bool {
     var i: usize = 0;
     var matched = false;
     while (i < body.len) {
+        if (body[i] == '[' and i + 1 < body.len) {
+            const tag = body[i + 1];
+            if (tag == ':' or tag == '=' or tag == '.') {
+                var j = i + 2;
+                var close_pos: ?usize = null;
+                while (j + 1 < body.len) {
+                    if (body[j] == tag and body[j + 1] == ']') {
+                        close_pos = j;
+                        break;
+                    }
+                    j += decodeUtf8At(body, j).len;
+                }
+                if (close_pos) |k| {
+                    const inner = body[i + 2 .. k];
+                    if (tag == ':') {
+                        if (ch.valid and matchPosixClass(inner, ch.cp)) {
+                            matched = true;
+                            break;
+                        }
+                    } else if (inner.len > 0) {
+                        const c = decodeUtf8At(inner, 0);
+                        if (c.len == inner.len and ch.valid == c.valid and ch.cp == c.cp) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    i = k + 2;
+                    continue;
+                }
+            }
+        }
         const c1 = decodeUtf8At(body, i);
         const next_i = i + c1.len;
         if (next_i < body.len and body[next_i] == '-' and next_i + 1 < body.len) {
@@ -392,11 +572,8 @@ fn matchGlobImpl(pattern: []const u8, text: []const u8, p_idx: usize, t_idx: usi
         const t = decodeUtf8At(text, t_idx);
         return matchGlobImpl(pattern, text, p_idx + 1, t_idx + t.len);
     } else if (p_char == '[') {
-        // Character class (supports leading `!`/`^` and leading literal `]`).
-        var scan = p_idx + 1;
-        if (scan < pattern.len and (pattern[scan] == '!' or pattern[scan] == '^')) scan += 1;
-        if (scan < pattern.len and pattern[scan] == ']') scan += 1;
-        if (std.mem.indexOfScalarPos(u8, pattern, scan, ']')) |close_idx| {
+        // Character class (supports leading `!`/`^`, leading literal `]`, and POSIX classes).
+        if (findBracketEnd(pattern, p_idx)) |close_idx| {
             const char_class = pattern[p_idx + 1 .. close_idx];
             const t = decodeUtf8At(text, t_idx);
             if (!matchCharClass(char_class, t)) return false;
@@ -469,6 +646,18 @@ test "matchGlob handles UTF-8 wildcards, classes, escapes, and invalid bytes" {
     try std.testing.expect(!matchGlob("à", "\xe0"));
     try std.testing.expect(!matchGlob("[à]", "\xe0"));
     try std.testing.expect(!matchGlob("[ -ÿ]", "\xe0"));
+
+    // POSIX character classes, equivalence, and collating elements (#51).
+    try std.testing.expectEqual(@as(?usize, 10), findBracketEnd("[[:alpha:]]", 0));
+    try std.testing.expect(matchGlob("[[:alpha:]]", "a"));
+    try std.testing.expect(matchGlob("[[:alpha:]]", "ก"));
+    try std.testing.expect(!matchGlob("[[:alpha:]]", ":"));
+    try std.testing.expect(!matchGlob("[[:alpha:]]", "]"));
+    try std.testing.expect(matchGlob("[[:digit:]]", "5"));
+    try std.testing.expect(matchGlob("[![:digit:]]", "a"));
+    try std.testing.expect(matchGlob("[[:alpha:]0-9]", "7"));
+    try std.testing.expect(matchGlob("[[=a=]]", "a"));
+    try std.testing.expect(matchGlob("[[.a.]]", "a"));
 }
 
 test "IfsSplitter handles POSIX and multibyte IFS" {

@@ -150,6 +150,7 @@ pub fn build(b: *std.Build) void {
     const test_feats = b.step("test-feats", "Run each feat's own unit tests");
 
     for (feat_names) |name| {
+        if (target.result.os.tag != .linux and std.mem.eql(u8, name, "gf")) continue;
         var needs_libc = false;
         for (feat_libc) |l| {
             if (std.mem.eql(u8, l, name)) needs_libc = true;
