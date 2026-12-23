@@ -21,7 +21,7 @@
 
 set -u
 
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 
 T=$(mktemp -d /tmp/zish-leaks-XXXXXX)
 trap 'rm -rf "$T"' EXIT

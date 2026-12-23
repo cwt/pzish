@@ -1,7 +1,7 @@
 PREFIX ?= /usr/local
 BINDIR = $(PREFIX)/bin
 MANDIR = $(PREFIX)/share/man/man1
-SHELL_PATH = $(BINDIR)/zish
+SHELL_PATH = $(BINDIR)/pzish
 
 .PHONY: all build install uninstall add-shell remove-shell clean test test-verbose
 
@@ -20,10 +20,10 @@ build-all:
 install: build feats
 	install -d $(DESTDIR)$(BINDIR)
 	install -d $(DESTDIR)$(MANDIR)
-	install -m 755 zig-out/bin/zish $(DESTDIR)$(SHELL_PATH)
-	install -m 644 zish.1 $(DESTDIR)$(MANDIR)/zish.1
-	@echo "installed zish to $(SHELL_PATH)"
-	@echo "installed man page to $(MANDIR)/zish.1"
+	install -m 755 zig-out/bin/pzish $(DESTDIR)$(SHELL_PATH)
+	install -m 644 pzish.1 $(DESTDIR)$(MANDIR)/pzish.1
+	@echo "installed pzish to $(SHELL_PATH)"
+	@echo "installed man page to $(MANDIR)/pzish.1"
 	@echo "run 'sudo make add-shell' to add to /etc/shells"
 
 add-shell:
@@ -44,8 +44,8 @@ remove-shell:
 
 uninstall: remove-shell
 	rm -f $(DESTDIR)$(SHELL_PATH)
-	rm -f $(DESTDIR)$(MANDIR)/zish.1
-	@echo "uninstalled zish"
+	rm -f $(DESTDIR)$(MANDIR)/pzish.1
+	@echo "uninstalled pzish"
 
 clean:
 	rm -rf zig-out .zig-cache
@@ -125,7 +125,7 @@ dist-agent:
 # another arch — the `arch` field + gf's host-arch filter hand out the right one.
 # Entries are tier "standard": gf trusts its OWN default index (rotko's release
 # channel) enough to install callable, and quarantines everything else.
-REL_REPO ?= rotkonetworks/zish
+REL_REPO ?= cwt/pzish
 REL_TAG  ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0)
 REL_BASE  = https://github.com/$(REL_REPO)/releases/download/$(REL_TAG)
 DIST_ARCHES ?= x86_64 aarch64

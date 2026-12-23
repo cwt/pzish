@@ -89,7 +89,7 @@ jobs:
       - name: install-test .deb
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lintian
-          packaging/deb/check.sh dist/zish_*.deb
+          packaging/deb/check.sh dist/pzish_*.deb
 
   # ── Portability ────────────────────────────────────────────────────────────
   #

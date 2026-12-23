@@ -1,6 +1,6 @@
 const std = @import("std");
 
-// High-performance build configuration for zish shell
+// High-performance build configuration for pzish shell
 // Optimized for maximum throughput and minimal latency
 pub fn build(b: *std.Build) void {
     // Target options with performance-focused defaults
@@ -30,13 +30,13 @@ pub fn build(b: *std.Build) void {
     // debug info end users don't need (~8.3M -> ~1.5M).
     const strip_symbols = b.option(bool, "strip", "Strip debug symbols (for release artifacts)") orelse false;
 
-    const mod = b.addModule("zish", .{
+    const mod = b.addModule("pzish", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
     });
 
     const exe = b.addExecutable(.{
-        .name = "zish",
+        .name = "pzish",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -158,7 +158,7 @@ pub fn build(b: *std.Build) void {
         const special = if (registry_layout)
             b.fmt("standard/{s}", .{name})
         else
-            b.fmt("share/zish/feats/standard/{s}", .{name});
+            b.fmt("share/pzish/feats/standard/{s}", .{name});
         const feat_exe = b.addExecutable(.{
             .name = name,
             .root_module = b.createModule(.{

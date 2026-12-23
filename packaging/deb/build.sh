@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Build zish_<version>-<rev>_<arch>.deb for Debian/Ubuntu/Proxmox.
+# Build pzish_<version>-<rev>_<arch>.deb for Debian/Ubuntu/Proxmox.
 #
 #   packaging/deb/build.sh <x86_64|aarch64> [version] [outdir]
 #
@@ -10,7 +10,7 @@
 # Depends stays empty. The musl binary passes the same regress + pty suites.
 #
 # The core feat tier (build.zig's "ships with the shell" set; tooling and the
-# agent stack install through gf) ships at <prefix>/share/zish/feats/standard, the
+# agent stack install through gf) ships at <prefix>/share/pzish/feats/standard, the
 # path the shell derives from /proc/self/exe. Without them the catalog is empty
 # and cannot bootstrap (`gf`, which installs feats, is itself one), so an
 # empty feat stage is a build failure, never a hollow package.
@@ -46,44 +46,44 @@ zig build --release=safe -Dstrip=true -Dlto=false -Dtarget="$target" \
 zig build install-feats --release=safe -Dstrip=true -Dfeats=core \
     -Dfeat-layout=registry -Dtarget="$target" --prefix "$work/feats"
 
-[ -x "$work/shell/bin/zish" ] || { echo "build.sh: no zish binary built" >&2; exit 1; }
+[ -x "$work/shell/bin/pzish" ] || { echo "build.sh: no pzish binary built" >&2; exit 1; }
 nfeats=$(find "$work/feats/standard" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
 [ "$nfeats" -gt 0 ] || { echo "build.sh: feat stage is empty for $target" >&2; exit 1; }
 [ -x "$work/feats/standard/gf/bin/gf" ] || { echo "build.sh: gf missing from feat stage" >&2; exit 1; }
 
 # ── filesystem tree ─────────────────────────────────────────────────────────
-install -Dm755 "$work/shell/bin/zish"   "$root/usr/bin/zish"
+install -Dm755 "$work/shell/bin/pzish"   "$root/usr/bin/pzish"
 install -d "$root/usr/share/man/man1"
-gzip -9n < zish.1 > "$root/usr/share/man/man1/zish.1.gz"
-chmod 644 "$root/usr/share/man/man1/zish.1.gz"
-install -Dm644 README.md "$root/usr/share/doc/zish/README.md"
-install -d "$root/usr/share/zish/feats/standard"
-cp -R "$work/feats/standard/." "$root/usr/share/zish/feats/standard/"
+gzip -9n < pzish.1 > "$root/usr/share/man/man1/pzish.1.gz"
+chmod 644 "$root/usr/share/man/man1/pzish.1.gz"
+install -Dm644 README.md "$root/usr/share/doc/pzish/README.md"
+install -d "$root/usr/share/pzish/feats/standard"
+cp -R "$work/feats/standard/." "$root/usr/share/pzish/feats/standard/"
 
 # Debian machine-readable copyright, carrying the MIT text verbatim.
 {
     printf 'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
-    printf 'Upstream-Name: zish\nSource: https://github.com/rotkonetworks/zish\n\n'
-    printf 'Files: *\nCopyright: Rotko Networks\nLicense: MIT\n'
+    printf 'Upstream-Name: pzish\nSource: https://github.com/cwt/pzish\n\n'
+    printf 'Files: *\nCopyright: Rotko Networks and zish contributors\n           Chaiwat Suttipongsakul\nLicense: MIT\n'
     sed 's/^$/./; s/^/ /' LICENSE
-} > "$root/usr/share/doc/zish/copyright"
-chmod 644 "$root/usr/share/doc/zish/copyright"
+} > "$root/usr/share/doc/pzish/copyright"
+chmod 644 "$root/usr/share/doc/pzish/copyright"
 
-printf 'zish (%s-%s) stable; urgency=medium\n\n  * Upstream release %s, see\n    https://github.com/rotkonetworks/zish/releases/tag/v%s\n\n -- Rotko Networks <hq@rotko.net>  %s\n' \
+printf 'pzish (%s-%s) stable; urgency=medium\n\n  * Release %s, see\n    https://github.com/cwt/pzish/releases/tag/v%s\n\n -- Chaiwat Suttipongsakul  %s\n' \
     "$version" "$rev" "$version" "$version" \
     "$(LC_ALL=C date -R -d "@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}")" \
-    | gzip -9n > "$root/usr/share/doc/zish/changelog.Debian.gz"
-chmod 644 "$root/usr/share/doc/zish/changelog.Debian.gz"
+    | gzip -9n > "$root/usr/share/doc/pzish/changelog.Debian.gz"
+chmod 644 "$root/usr/share/doc/pzish/changelog.Debian.gz"
 
 # Both deliberate: static musl is what makes one .deb portable, and the feats
-# live under share/ because the shell resolves <prefix>/share/zish/feats from
+# live under share/ because the shell resolves <prefix>/share/pzish/feats from
 # /proc/self/exe (same layout as the AUR package).
 install -d "$root/usr/share/lintian/overrides"
-cat > "$root/usr/share/lintian/overrides/zish" <<'EOF'
-zish: statically-linked-binary [*]
-zish: arch-dependent-file-in-usr-share [usr/share/zish/feats/*]
+cat > "$root/usr/share/lintian/overrides/pzish" <<'EOF'
+pzish: statically-linked-binary [*]
+pzish: arch-dependent-file-in-usr-share [usr/share/pzish/feats/*]
 EOF
-chmod 644 "$root/usr/share/lintian/overrides/zish"
+chmod 644 "$root/usr/share/lintian/overrides/pzish"
 
 find "$root" -type d -exec chmod 755 {} +
 
@@ -91,21 +91,22 @@ find "$root" -type d -exec chmod 755 {} +
 install -d "$root/DEBIAN"
 size=$(du -sk "$root/usr" | cut -f1)
 cat > "$root/DEBIAN/control" <<EOF
-Package: zish
+Package: pzish
 Version: $version-$rev
 Architecture: $deb_arch
-Maintainer: Rotko Networks <hq@rotko.net>
+Maintainer: Chaiwat Suttipongsakul
 Installed-Size: $size
 Section: shells
 Recommends: curl, ca-certificates
 Suggests: git
 Priority: optional
-Homepage: https://github.com/rotkonetworks/zish
-Description: fast, familiar POSIX/bash shell with kernel-enforced sandboxing
- zish is an interactive shell written in Zig: bash-familiar syntax, job
- control and a line editor, with Landlock and seccomp containment profiles
- enforced by the kernel. The core feats (gf, para, calc, ...) ship
- alongside; more install with gf.
+Homepage: https://github.com/cwt/pzish
+Description: Portable Zig Shell — UTF-8 native, bash-compatible shell
+ pzish is a portable POSIX fork of rotkonetworks/zish written in Zig:
+ bash-familiar syntax, native UTF-8 support, job control, and a line
+ editor. On Linux, Landlock and seccomp containment profiles are enforced
+ by the kernel. The core feats (gf, para, calc, ...) ship alongside; more
+ install with gf.
 EOF
 
 # /etc/shells: add on configure, remove only on real removal (not upgrade).
@@ -113,7 +114,7 @@ cat > "$root/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
-    add-shell /usr/bin/zish
+    add-shell /usr/bin/pzish
 fi
 EOF
 cat > "$root/DEBIAN/postrm" <<'EOF'
@@ -121,13 +122,13 @@ cat > "$root/DEBIAN/postrm" <<'EOF'
 set -e
 if [ "$1" = remove ] || [ "$1" = purge ]; then
     if command -v remove-shell >/dev/null 2>&1; then
-        remove-shell /usr/bin/zish
+        remove-shell /usr/bin/pzish
     fi
 fi
 EOF
 chmod 755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
 
 mkdir -p "$out"
-deb="$out/zish_${version}-${rev}_${deb_arch}.deb"
+deb="$out/pzish_${version}-${rev}_${deb_arch}.deb"
 dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" >/dev/null
 echo "$deb"

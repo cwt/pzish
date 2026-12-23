@@ -7,12 +7,12 @@
 set -u
 cd "$(dirname "$0")/.."
 
-ZISH=${ZISH:-./zig-out/bin/zish}
+ZISH=${PZISH:-${ZISH:-./zig-out/bin/pzish}}
 T=$(mktemp -d /tmp/gf-test-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/feats"
 
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 cp "$FEAT_BIN/gf/bin/gf" "$T/gf" || { echo "FAIL: $FEAT_BIN/gf not built — run: zig build -Dfeats=all"; exit 1; }
 
 GF() { HOME="$T/home" ZISH_FEAT_PATH="$T/feats" "$T/gf" "$@"; }

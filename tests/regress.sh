@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Red/green regression harness for zish.
+# Red/green regression harness for pzish.
 #
 # Every case here is a bug that was once real. A case that goes red is a
 # regression, not a curiosity — the fix it guards has been undone.
@@ -22,7 +22,7 @@
 
 set -uo pipefail
 
-ZISH=${ZISH:-./zig-out/bin/zish}
+ZISH=${PZISH:-${ZISH:-./zig-out/bin/pzish}}
 # Cases cd into a scratch dir, so pin the binary to an absolute path up front
 # (ZISH=/usr/bin/zish to test an installed package, or a relative build path).
 case $ZISH in /*) ;; *) ZISH=$PWD/$ZISH ;; esac
@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ ! -x "$ZISH" ]; then
-    echo "no zish binary at $ZISH — run 'zig build' first" >&2
+    echo "no pzish binary at $ZISH — run 'zig build' first" >&2
     exit 2
 fi
 
@@ -134,7 +134,7 @@ no_exec() {
     fi
 }
 
-printf '\n%s\n' "$(dim "zish regression suite — $ZISH")"
+printf '\n%s\n' "$(dim "pzish regression suite — $ZISH")"
 
 # ---------------------------------------------------------------------------
 printf '\n%s\n' "code execution via completion (TAB, no Enter)"

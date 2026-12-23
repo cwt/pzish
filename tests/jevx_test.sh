@@ -16,7 +16,7 @@ unset JEVX_BACKEND JEVX_ENDPOINT JEVX_MODEL OPENROUTER_API_KEY TYPESAFE_API_KEY 
 
 # The binary under test: $JEVX if given (the standalone build: `zig build
 # suite` passes its own), else what zish's `zig build` installed.
-FEAT_BIN=${FEAT_BIN:-$(pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(pwd)/zig-out/share/pzish/feats/standard}
 J=${JEVX:-$FEAT_BIN/jevx/bin/jevx}
 case "$J" in /*) ;; *) J="$(pwd)/$J" ;; esac
 [ -x "$J" ] || { echo "FAIL: $J not built — run: zig build -Dfeats=all"; exit 1; }

@@ -24,7 +24,7 @@ echo "building agent..."
 # The feat under test is the one `zig build` installed — a suite that picks its
 # own compile flags can validate a differently linked binary than ships, which
 # is what every suite here used to do.
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 A="$T/agent"
 cp "$FEAT_BIN/agent/bin/agent" "$A" || { echo "FAIL: $FEAT_BIN/agent not built — run: zig build -Dfeats=all"; exit 1; }
 # It must stay libc-free. That used to be asserted by passing no -lc here; the

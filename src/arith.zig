@@ -69,7 +69,7 @@ fn report(sh: *Shell, expr: []const u8, e: SourceError) void {
         error.OutOfMemory => return,
     };
     const w = sh.stderr();
-    w.print("zish: {s}: {s}\n", .{ std.mem.trim(u8, expr, " \t\n"), what }) catch return;
+    w.print("pzish: {s}: {s}\n", .{ std.mem.trim(u8, expr, " \t\n"), what }) catch return;
     w.flush() catch {};
 }
 

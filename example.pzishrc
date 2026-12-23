@@ -1,6 +1,6 @@
-# example ~/.zishrc
+# example ~/.pzishrc
 
-# zish options
+# pzish options
 set vim on
 set git_prompt on
 

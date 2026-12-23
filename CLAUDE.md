@@ -1,7 +1,9 @@
-# Working on zish
+# Working on pzish
 
-zish is a fast, POSIX/bash-familiar interactive shell in Zig (Linux, single
-process). This file is guidance for anyone — human or agent — changing the code.
+pzish (Portable Zig Shell, forked from [rotkonetworks/zish](https://github.com/rotkonetworks/zish))
+is a fast, POSIX/bash-familiar interactive shell in Zig (portable POSIX —
+Linux, macOS, FreeBSD, OpenBSD, NetBSD — single process). This file is
+guidance for anyone — human or agent — changing the code.
 
 ## Review lenses
 
@@ -45,7 +47,8 @@ code the deidrec/redshiftzero lenses.
   deadlock hazard. Parallelism belongs in a feat (a process orchestrator), not
   the interpreter.
 - **Fail-closed containment.** `--profile` applies Landlock (`sandbox.zig`) and
-  a seccomp denylist (`seccomp.zig`) once at startup, inherited across exec,
+  a seccomp denylist (`seccomp.zig`) once at startup on Linux (aiming for
+  fail-closed native backends on other POSIX OSes), inherited across exec,
   refusing to run rather than degrading. The fd-3 trace (`trace.zig`) is
   unforgeable (relocated + CLOEXEC) and attests the enforced profile.
 - **Feats are the extension model** — standalone binaries the shell execs
@@ -64,7 +67,7 @@ for duplicates, measure before claiming a performance gap).
 - `./tests/regress.sh` — end-to-end, **differential against bash**; every case
   is a bug that was once real. Use `same_as_bash` when bash pins the semantics.
 - `python3 tests/pty_test.py` — the interactive layer (line editor, job control,
-  signals, terminal handover) that `zish -c` never exercises.
+  signals, terminal handover) that `pzish -c` never exercises.
 - `make test` runs regress + `zig build test`; `make test-pty` runs the pty suite.
 - Ship builds with `--release=safe` (bounds/overflow/alignment checks on).
 - A change to the interactive/job-control layer needs a pty regression that

@@ -1,14 +1,17 @@
-# Agents working with zish
+# Agents working with pzish
 
 Read `CLAUDE.md` first. It holds the invariants, review lenses and testing bar
 for changing the code, and it applies to every agent, not only Claude.
 
-This file adds one duty for any agent that *uses* zish or works on it:
-**when zish behaves differently from bash, file a GitHub issue.**
+This file adds one duty for any agent that *uses* pzish or works on it:
+**when pzish behaves differently from bash, file a GitHub issue.**
+
+> Do not file `pzish` issues on upstream `rotkonetworks/zish` unless
+> independently reproduced against upstream `rotkonetworks/zish` on Linux.
 
 ## Report every disparity with bash
 
-zish aims to be bash-familiar, and bash is the reference implementation. Any
+pzish aims to be bash-familiar, and bash is the reference implementation. Any
 difference you hit is either a bug or a deliberate choice, and either way the
 maintainers need to hear about it. Workarounds are fine for finishing your task,
 but a disparity you work around silently is lost. File it.
@@ -27,9 +30,9 @@ This covers:
 - **Interactive differences**: line editing, job control, signals, terminal
   state.
 
-Not a disparity: features zish documents as intentionally different (the
-sandbox, feats, `--profile`). If it's unclear whether a difference is
-deliberate, report it and say so.
+Not a disparity: features pzish documents as intentionally different (the
+sandbox, feats, `--profile`, always-UTF-8 semantics). If it's unclear whether a
+difference is deliberate, report it and say so.
 
 ## Before filing
 
@@ -38,13 +41,13 @@ deliberate, report it and say so.
    ("the `=` is irrelevant; any word after a redirect fails").
 2. **Confirm against bash** with the identical string:
    ```sh
-   zish -c '<script>'; echo "rc=$?"
+   pzish -c '<script>'; echo "rc=$?"
    bash -c '<script>'; echo "rc=$?"
    ```
-3. **Check the latest build.** Say which one you used: `zish --version`. If you
+3. **Check the latest build.** Say which one you used: `pzish --version`. If you
    can, build `main` (`zig build --release=safe -Dlto=false`) and retest.
 4. **Search for duplicates:**
-   `gh issue list -R rotkonetworks/zish --state all --search '<keywords>'`.
+   `gh issue list -R cwt/pzish --state all --search '<keywords>'`.
    If one exists, add your repro as a comment instead of opening a new issue.
 
 ## Performance disparities
@@ -52,17 +55,17 @@ deliberate, report it and say so.
 A performance claim needs numbers, and a fast answer that's wrong doesn't
 count. Before filing:
 
-- Check that zish and bash produce **identical output** for the benchmark
+- Check that pzish and bash produce **identical output** for the benchmark
   script. A benchmark that isn't validated against bash proves nothing.
 - Time both on the same machine, several runs each, and report the median:
   ```sh
-  for sh in zish bash; do
+  for sh in pzish bash; do
     for i in 1 2 3 4 5; do /usr/bin/time -f "$sh %e s" $sh bench.sh >/dev/null; done
   done
   ```
 - Say what kind of workload it is: interpreter-bound (loops, arithmetic,
   string ops), fork-bound (an external command per iteration) or I/O-bound
-  (`read`, `mapfile`). zish should beat bash on the first and tie on the
+  (`read`, `mapfile`). pzish should beat bash on the first and tie on the
   second, so a loss on either is a real finding.
 
 ## Filing
@@ -70,7 +73,7 @@ count. Before filing:
 One issue per disparity. If you found three, file three and cross-link them.
 
 ```sh
-gh issue create -R rotkonetworks/zish --label bug \
+gh issue create -R cwt/pzish --label bug \
   --title '<construct>: <what goes wrong>' \
   --body-file issue.md
 ```
@@ -85,10 +88,10 @@ The body:
 ````markdown
 ## Repro
 ```sh
-zish -c '<minimal script>'
+pzish -c '<minimal script>'
 ```
 
-## zish (<version from zish --version>)
+## pzish (<version from pzish --version>)
 <exact output and exit status>
 
 ## bash (<bash --version, first line>)

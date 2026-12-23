@@ -19,7 +19,7 @@ pub fn main(init: std.process.Init) void {
     const allocator = init.gpa;
 
     const argv = init.minimal.args.toSlice(allocator) catch {
-        std.debug.print("zish: cannot read arguments\n", .{});
+        std.debug.print("pzish: cannot read arguments\n", .{});
         std.process.exit(1);
     };
     // Paths that return from main (--help, --version) reach the allocator's
@@ -29,8 +29,8 @@ pub fn main(init: std.process.Init) void {
     const res = cli.parse(&params, argv) catch |err| {
         var eb: [256]u8 = undefined;
         const msg = switch (err) {
-            error.MissingValue => std.fmt.bufPrint(&eb, "zish: option requires an argument: {s}\n", .{res_bad(argv)}) catch "zish: bad arguments\n",
-            else => std.fmt.bufPrint(&eb, "zish: unrecognized option: {s}\n", .{res_bad(argv)}) catch "zish: bad arguments\n",
+            error.MissingValue => std.fmt.bufPrint(&eb, "pzish: option requires an argument: {s}\n", .{res_bad(argv)}) catch "pzish: bad arguments\n",
+            else => std.fmt.bufPrint(&eb, "pzish: unrecognized option: {s}\n", .{res_bad(argv)}) catch "pzish: bad arguments\n",
         };
         compat.writeAll(.stderr(), msg) catch {};
         std.process.exit(2);
@@ -38,7 +38,7 @@ pub fn main(init: std.process.Init) void {
 
     if (res.isSet("help")) {
         var hbuf: [1024]u8 = undefined;
-        const text = cli.renderHelp(&params, "usage: zish [options] [script [args...]]", &hbuf);
+        const text = cli.renderHelp(&params, "usage: pzish [options] [script [args...]]", &hbuf);
         compat.writeAll(.stdout(), text) catch {};
         return;
     }
@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) void {
     if (res.value("profile")) |pname| {
         const profile = sandbox.Profile.fromString(pname) orelse {
             var eb: [128]u8 = undefined;
-            const m = std.fmt.bufPrint(&eb, "zish: unknown profile '{s}' (none|readonly|workdir)\n", .{pname}) catch "zish: unknown profile\n";
+            const m = std.fmt.bufPrint(&eb, "pzish: unknown profile '{s}' (none|readonly|workdir)\n", .{pname}) catch "pzish: unknown profile\n";
             compat.writeAll(.stderr(), m) catch {};
             std.process.exit(2);
         };
@@ -76,7 +76,7 @@ pub fn main(init: std.process.Init) void {
         if (profile == .workdir) {
             const cwd = compat.posix.getcwd(&root_bufs[0]) catch |err| {
                 var eb: [96]u8 = undefined;
-                const m = std.fmt.bufPrint(&eb, "zish: cannot read working directory: {s}\n", .{@errorName(err)}) catch "zish: cannot read working directory\n";
+                const m = std.fmt.bufPrint(&eb, "pzish: cannot read working directory: {s}\n", .{@errorName(err)}) catch "pzish: cannot read working directory\n";
                 compat.writeAll(.stderr(), m) catch {};
                 std.process.exit(1);
             };
@@ -90,18 +90,18 @@ pub fn main(init: std.process.Init) void {
             // accepting it under `none` would tell a caller their write roots
             // were honoured when nothing was ever enforced.
             if (profile == .unrestricted) {
-                compat.writeAll(.stderr(), "zish: --allow-write needs a restrictive --profile (readonly|workdir)\n") catch {};
+                compat.writeAll(.stderr(), "pzish: --allow-write needs a restrictive --profile (readonly|workdir)\n") catch {};
                 std.process.exit(2);
             }
             var it = std.mem.splitScalar(u8, list, ':');
             while (it.next()) |seg| {
                 if (seg.len == 0) continue; // trailing or doubled ':'
                 if (n == max_write_roots) {
-                    compat.writeAll(.stderr(), "zish: too many --allow-write paths (max 8)\n") catch {};
+                    compat.writeAll(.stderr(), "pzish: too many --allow-write paths (max 8)\n") catch {};
                     std.process.exit(2);
                 }
                 if (seg.len >= std.fs.max_path_bytes) {
-                    compat.writeAll(.stderr(), "zish: --allow-write path too long\n") catch {};
+                    compat.writeAll(.stderr(), "pzish: --allow-write path too long\n") catch {};
                     std.process.exit(2);
                 }
                 @memcpy(root_bufs[n][0..seg.len], seg);
@@ -112,7 +112,7 @@ pub fn main(init: std.process.Init) void {
                 // hands them a session that fails later, somewhere else.
                 if (compat.posix.statPath(pathz, true) == null) {
                     var eb: [256]u8 = undefined;
-                    const m = std.fmt.bufPrint(&eb, "zish: --allow-write path does not exist: {s}\n", .{seg}) catch "zish: --allow-write path does not exist\n";
+                    const m = std.fmt.bufPrint(&eb, "pzish: --allow-write path does not exist: {s}\n", .{seg}) catch "pzish: --allow-write path does not exist\n";
                     compat.writeAll(.stderr(), m) catch {};
                     std.process.exit(2);
                 }
@@ -123,7 +123,7 @@ pub fn main(init: std.process.Init) void {
 
         sandbox.apply(profile, roots[0..n]) catch |err| {
             var eb: [160]u8 = undefined;
-            const m = std.fmt.bufPrint(&eb, "zish: cannot enforce --profile {s}: {s}\n", .{ pname, @errorName(err) }) catch "zish: cannot enforce profile\n";
+            const m = std.fmt.bufPrint(&eb, "pzish: cannot enforce --profile {s}: {s}\n", .{ pname, @errorName(err) }) catch "pzish: cannot enforce profile\n";
             compat.writeAll(.stderr(), m) catch {};
             std.process.exit(1);
         };
@@ -137,7 +137,7 @@ pub fn main(init: std.process.Init) void {
         if (profile != .unrestricted) {
             seccomp.apply() catch |err| {
                 var eb: [160]u8 = undefined;
-                const m = std.fmt.bufPrint(&eb, "zish: cannot enforce syscall restriction for --profile {s}: {s}\n", .{ pname, @errorName(err) }) catch "zish: cannot enforce syscall restriction\n";
+                const m = std.fmt.bufPrint(&eb, "pzish: cannot enforce syscall restriction for --profile {s}: {s}\n", .{ pname, @errorName(err) }) catch "zish: cannot enforce syscall restriction\n";
                 compat.writeAll(.stderr(), m) catch {};
                 std.process.exit(1);
             };
@@ -148,7 +148,7 @@ pub fn main(init: std.process.Init) void {
         // was merely requested. `pname` is a fixed profile name, not input.
         trace.setSandbox(pname);
     } else if (res.isSet("allow-write")) {
-        compat.writeAll(.stderr(), "zish: --allow-write needs a restrictive --profile (readonly|workdir)\n") catch {};
+        compat.writeAll(.stderr(), "pzish: --allow-write needs a restrictive --profile (readonly|workdir)\n") catch {};
         std.process.exit(2);
     }
 
@@ -174,7 +174,7 @@ pub fn main(init: std.process.Init) void {
         // clean abort. Anyone filing a bug — or deciding whether to let an
         // agent drive this — needs to know which one they are running.
         var vbuf: [96]u8 = undefined;
-        const line = std.fmt.bufPrint(&vbuf, "zish {s} ({s})\n", .{ build.version, modeName() }) catch "zish\n";
+        const line = std.fmt.bufPrint(&vbuf, "pzish {s} ({s})\n", .{ build.version, modeName() }) catch "pzish\n";
         compat.writeAll(.stdout(), line) catch {};
         return;
     }
@@ -182,7 +182,7 @@ pub fn main(init: std.process.Init) void {
     // determine if interactive mode
     const command_mode = res.isSet("c");
     if (command_mode and res.positionals.len == 0) {
-        compat.writeAll(.stderr(), "zish: -c: option requires an argument\n") catch {};
+        compat.writeAll(.stderr(), "pzish: -c: option requires an argument\n") catch {};
         std.process.exit(2);
     }
     // Fail closed on a misplaced sandbox flag. With a boolean -c, options
@@ -196,7 +196,7 @@ pub fn main(init: std.process.Init) void {
         const p = res.positionals[1];
         if (std.mem.startsWith(u8, p, "--profile") or std.mem.startsWith(u8, p, "--allow-write")) {
             var eb: [160]u8 = undefined;
-            const m = std.fmt.bufPrint(&eb, "zish: {s} after the -c command would be an operand, not an option; put it before -c\n", .{p}) catch "zish: sandbox flag after the -c command\n";
+            const m = std.fmt.bufPrint(&eb, "pzish: {s} after the -c command would be an operand, not an option; put it before -c\n", .{p}) catch "pzish: sandbox flag after the -c command\n";
             compat.writeAll(.stderr(), m) catch {};
             std.process.exit(2);
         }
@@ -209,7 +209,7 @@ pub fn main(init: std.process.Init) void {
         Shell.init(allocator)
     else
         Shell.initNonInteractive(allocator)) catch |err| {
-        std.debug.print("zish: failed to initialize shell: {}\n", .{err});
+        std.debug.print("pzish: failed to initialize shell: {}\n", .{err});
         std.process.exit(1);
     };
     defer shell_instance.deinit();
@@ -217,12 +217,12 @@ pub fn main(init: std.process.Init) void {
     if (res.value("debug-log-file")) |log_path| {
         shell_instance.log_file = if (std.fs.path.isAbsolute(log_path))
             std.Io.Dir.createFileAbsolute(compat.io(), log_path, .{}) catch |err| {
-                std.debug.print("zish: failed to create log file: {}\n", .{err});
+                std.debug.print("pzish: failed to create log file: {}\n", .{err});
                 std.process.exit(1);
             }
         else
             std.Io.Dir.cwd().createFile(compat.io(), log_path, .{}) catch |err| {
-                std.debug.print("zish: failed to create log file: {}\n", .{err});
+                std.debug.print("pzish: failed to create log file: {}\n", .{err});
                 std.process.exit(1);
             };
     }
@@ -237,7 +237,7 @@ pub fn main(init: std.process.Init) void {
         shell_instance.setPositionals(name, args);
         const exit_code = shell_instance.executeCommand(command) catch |err| {
             // Already reported, with the expression named (arith.report).
-            if (!arith.reported(err)) std.debug.print("zish: error executing command: {}\n", .{err});
+            if (!arith.reported(err)) std.debug.print("pzish: error executing command: {}\n", .{err});
             shell_instance.stdout().flush() catch {};
             std.process.exit(1);
         };
@@ -253,7 +253,7 @@ pub fn main(init: std.process.Init) void {
         // interactive mode
         shell_instance.expand_aliases = true;
         shell_instance.run() catch |err| {
-            std.debug.print("zish: error in interactive mode: {}\n", .{err});
+            std.debug.print("pzish: error in interactive mode: {}\n", .{err});
             std.process.exit(1);
         };
     }

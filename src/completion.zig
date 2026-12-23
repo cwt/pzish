@@ -3294,7 +3294,7 @@ fn featSystemDir(buf: []u8) ?[]const u8 {
     const exe = exe_buf[0..@intCast(rc)];
     const bindir = std.fs.path.dirname(exe) orelse return null;
     const prefix = std.fs.path.dirname(bindir) orelse return null;
-    return std.fmt.bufPrint(buf, "{s}/share/zish/feats", .{prefix}) catch null;
+    return std.fmt.bufPrint(buf, "{s}/share/pzish/feats", .{prefix}) catch null;
 }
 
 // Ordered feat roots: ZISH_FEAT_PATH overrides to a single root, else the user

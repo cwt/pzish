@@ -1,8 +1,8 @@
-.TH ZISH 1 "August 2026" "zish 0.16.1" "User Commands"
+.TH PZISH 1 "August 2026" "pzish 0.26.4" "User Commands"
 .SH NAME
-zish \- a fast shell with vim editing and job control
+pzish \- Portable Zig Shell, a fast UTF-8 native shell with vim editing and job control
 .SH SYNOPSIS
-.B zish
+.B pzish
 [\fB\-l\fR]
 [\fB\-\-profile\fR \fIname\fR]
 [\fB\-\-allow\-write\fR \fIpaths\fR]
@@ -11,13 +11,16 @@ zish \- a fast shell with vim editing and job control
 [\fB\-c\fR \fIcommand\fR [\fIname\fR [\fIarguments\fR...]]]
 [\fIscript\fR [\fIarguments\fR...]]
 .SH DESCRIPTION
-.B zish
-is a Unix shell written in Zig, featuring vim-style modal editing,
+.B pzish
+(Portable Zig Shell) is a portable POSIX fork of
+.B rotkonetworks/zish
+written in Zig, featuring native UTF-8 support, vim-style modal editing,
 job control, arrays, process substitution, statistical benchmarking,
 intelligent tab completion, syntax highlighting, and ghost text
 completion drawn from history and completion candidates.
+All original architecture and credit belong to Rotko Networks and the zish contributors.
 .PP
-When invoked without arguments, zish starts an interactive session.
+When invoked without arguments, pzish starts an interactive session.
 When given \fB\-c\fR, it executes the command string.
 When given a script path, it executes the script.
 .SH OPTIONS
@@ -25,7 +28,7 @@ When given a script path, it executes the script.
 .BR \-c " " \fIcommand\fR " [" \fIname\fR " [" \fIarguments\fR ...]]
 Execute \fIcommand\fR and exit.
 As in bash, \fB\-c\fR is a flag and \fIcommand\fR is the first operand,
-so other options may follow it (\fBzish \-c \-l\fR \fIcommand\fR, \fBzish \-lc\fR \fIcommand\fR).
+so other options may follow it (\fBpzish \-c \-l\fR \fIcommand\fR, \fBpzish \-lc\fR \fIcommand\fR).
 The next operand becomes \fB$0\fR and the rest \fB$1\fR... .
 Put \fB\-\-profile\fR and \fB\-\-allow\-write\fR before \fB\-c\fR;
 directly after the command string they are refused.

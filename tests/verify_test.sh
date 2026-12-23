@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 T=$(mktemp -d /tmp/verify-test-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 V="$T/verify"
 cp "$FEAT_BIN/verify/bin/verify" "$V" || { echo "FAIL: $FEAT_BIN/verify not built — run: zig build -Dfeats=all"; exit 1; }
 

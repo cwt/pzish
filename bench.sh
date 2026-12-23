@@ -5,17 +5,17 @@
 # - Script runs from /bin/sh for neutral execution environment
 # - All shells run with --norc/--noprofile to skip user config
 # - hyperfine with -N (shell=none) to avoid wrapper shell overhead
-# - Correctness validated before benchmarking (zish output must match bash)
+# - Correctness validated before benchmarking (pzish output must match bash)
 # - Each benchmark runs with warmup to stabilize caches
 #
-# Why zish is faster:
+# Why pzish is faster:
 # - Static binary: no dynamic linker, no shared library loading
 # - Stack-allocated buffers: echo/test builtins avoid malloc in loops
 # - Minimal initialization: no readline, job control setup for -c mode
 
 set -e
 
-ZISH="./zig-out/bin/zish"
+ZISH="${PZISH:-./zig-out/bin/pzish}"
 BASH="bash --norc --noprofile"
 ZSH="zsh --no-rcs"
 FAIL=0
@@ -30,7 +30,7 @@ check() {
 
     if [ "$zish_out" != "$bash_out" ]; then
         echo "FAIL: $name"
-        echo "  zish: $zish_out"
+        echo "  pzish: $zish_out"
         echo "  bash: $bash_out"
         FAIL=1
         return 1

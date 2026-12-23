@@ -1,5 +1,5 @@
 {
-  description = "zish — a fast, zsh-compatible shell written in Zig";
+  description = "pzish — Portable Zig Shell (forked from rotkonetworks/zish)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -16,28 +16,28 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        # zish: the lean base — core feats (utils + gf) staged beside the binary.
-        zish = pkgs.callPackage ./nix/zish.nix { };
-        # zish-full: batteries included — the whole feat set staged, no gf needed.
-        #   nix run github:rotkonetworks/zish#zish-full
-        zish-full = pkgs.callPackage ./nix/zish.nix { featSet = "all"; };
-        default = zish;
+        # pzish: the lean base — core feats (utils + gf) staged beside the binary.
+        pzish = pkgs.callPackage ./nix/pzish.nix { };
+        # pzish-full: batteries included — the whole feat set staged, no gf needed.
+        #   nix run github:cwt/pzish#pzish-full
+        pzish-full = pkgs.callPackage ./nix/pzish.nix { featSet = "all"; };
+        default = pzish;
       });
 
-      # nix run github:rotkonetworks/zish  (or #zish-full for everything).
-      # Both run the `zish` binary — getExe resolves it via meta.mainProgram, so
-      # there's no hard-coded /bin/zish; zish-full is the same binary with the
+      # nix run github:cwt/pzish  (or #pzish-full for everything).
+      # Both run the `pzish` binary — getExe resolves it via meta.mainProgram, so
+      # there's no hard-coded /bin/pzish; pzish-full is the same binary with the
       # full feat set staged beside it.
       apps = forAllSystems (pkgs: rec {
-        zish = {
+        pzish = {
           type = "app";
-          program = pkgs.lib.getExe self.packages.${pkgs.system}.zish;
+          program = pkgs.lib.getExe self.packages.${pkgs.system}.pzish;
         };
-        zish-full = {
+        pzish-full = {
           type = "app";
-          program = pkgs.lib.getExe self.packages.${pkgs.system}.zish-full;
+          program = pkgs.lib.getExe self.packages.${pkgs.system}.pzish-full;
         };
-        default = zish;
+        default = pzish;
       });
 
       # nix develop — Zig toolchain plus what tests/regress.sh needs.
@@ -52,7 +52,7 @@
         };
       });
 
-      # Adds zish to environment.systemPackages and registers it in /etc/shells
+      # Adds pzish to environment.systemPackages and registers it in /etc/shells
       # so it can be set as a login shell.
       nixosModules.default =
         {
@@ -62,15 +62,15 @@
           ...
         }:
         let
-          cfg = config.programs.zish;
+          cfg = config.programs.pzish;
         in
         {
-          options.programs.zish = {
-            enable = lib.mkEnableOption "the zish shell";
+          options.programs.pzish = {
+            enable = lib.mkEnableOption "the pzish shell";
             package = lib.mkOption {
               type = lib.types.package;
-              default = self.packages.${pkgs.system}.zish;
-              description = "The zish package to use.";
+              default = self.packages.${pkgs.system}.pzish;
+              description = "The pzish package to use.";
             };
           };
 

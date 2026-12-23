@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive tests for zish, driven through a real pty.
+"""Interactive tests for pzish, driven through a real pty.
 
     ./tests/pty_test.py [-v] [-k PATTERN]
 
@@ -54,7 +54,7 @@ class Timeout(Exception):
 def _alarm(_sig, _frm):
     raise Timeout(f"test exceeded {TEST_TIMEOUT_S}s (shell not responding)")
 
-ZISH = os.environ.get("ZISH", "./zig-out/bin/zish")
+ZISH = os.environ.get("PZISH") or os.environ.get("ZISH", "./zig-out/bin/pzish")
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[=>()][A-Za-z0-9]?|\r")
 
@@ -265,7 +265,7 @@ def vi_edit(sh, typed, vi_keys, insert_text=None, quiet_for=0.15):
 
 
 # ---------------------------------------------------------------------------
-print("\n\033[2mzish pty suite — %s\033[0m\n" % ZISH)
+print("\n\033[2mpzish pty suite — %s\033[0m\n" % ZISH)
 print("basics")
 # ---------------------------------------------------------------------------
 

@@ -4,15 +4,15 @@
 # (.github/workflows/release.yaml) copies this into the AUR repo on each tag,
 # sets pkgver from the tag, and runs `updpkgsums` to fill sha256sums from the
 # actual GitHub tarball. Do not hand-edit pkgver/sha256sums here.
-pkgname=zish
+pkgname=pzish
 pkgver=0.0.0
 pkgrel=1
-pkgdesc="fast, familiar POSIX/bash shell in Zig with kernel-enforced (Landlock+seccomp) sandboxing"
+pkgdesc="Portable Zig Shell — UTF-8 native, bash-compatible shell (forked from rotkonetworks/zish)"
 arch=('x86_64')
-url="https://github.com/rotkonetworks/zish"
+url="https://github.com/cwt/pzish"
 license=('MIT')
 depends=('glibc')
-# zish requires the Zig 0.17 std/build API.
+# pzish requires the Zig 0.17 std/build API.
 makedepends=('zig>=0.17.0')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/rotkonetworks/$pkgname/archive/v$pkgver.tar.gz")
 sha256sums=('SKIP')
@@ -39,14 +39,14 @@ build() {
 package() {
     cd "$pkgname-$pkgver"
     install -Dm755 "zig-out/bin/$pkgname" "$pkgdir/usr/bin/$pkgname"
-    install -Dm644 zish.1 "$pkgdir/usr/share/man/man1/zish.1"
+    install -Dm644 pzish.1 "$pkgdir/usr/share/man/man1/pzish.1"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md" 2>/dev/null || true
 
     # The standard feat set, at the path the shell derives from its own location
-    # (/proc/self/exe -> <prefix>/share/zish/feats). Without this a fresh install
+    # (/proc/self/exe -> <prefix>/share/pzish/feats). Without this a fresh install
     # has an empty catalog, and it cannot bootstrap: `gf`, the feat that installs
     # feats, is itself one of them. A feat the user installs into ~/.zish/feats
     # shadows the shipped one — the search order already prefers the user root.
-    install -d "$pkgdir/usr/share/zish/feats/standard"
-    cp -a "$srcdir/feats/standard/." "$pkgdir/usr/share/zish/feats/standard/"
+    install -d "$pkgdir/usr/share/pzish/feats/standard"
+    cp -a "$srcdir/feats/standard/." "$pkgdir/usr/share/pzish/feats/standard/"
 }

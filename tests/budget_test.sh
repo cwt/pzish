@@ -13,7 +13,7 @@ T=$(mktemp -d /tmp/budget-test-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 export ZISH_BUDGET_DIR="$T/store"
 
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 B="$T/budget"
 cp "$FEAT_BIN/budget/bin/budget" "$B" || { echo "FAIL: $FEAT_BIN/budget not built — run: zig build -Dfeats=all"; exit 1; }
 

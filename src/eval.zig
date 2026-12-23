@@ -1426,7 +1426,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // expanded_args holds [:0]const u8, so only the pointer array is allocated —
     // sized to the command, because a glob expands past any fixed bound.
     var argv_store = argv_mod.fromSentinel(shell.allocator, expanded_args.items) catch {
-        try shell.stderr().writeAll("zish: argument list too long\n");
+        try shell.stderr().writeAll("pzish: argument list too long\n");
         return 1;
     };
     defer argv_store.deinit();
@@ -1448,7 +1448,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     shell.stdout().flush() catch {};
 
     const pid = compat.posix.fork() catch {
-        try shell.stdout().print("zish: fork failed\n", .{});
+        try shell.stdout().print("pzish: fork failed\n", .{});
         return 1;
     };
 
@@ -1637,7 +1637,7 @@ fn execOrReport(
     };
 
     var buf: [512]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zish: {s}: {s}\n", .{ name, reason }) catch "zish: cannot execute\n";
+    const msg = std.fmt.bufPrint(&buf, "pzish: {s}: {s}\n", .{ name, reason }) catch "pzish: cannot execute\n";
     compat.writeAll(.stderr(), msg) catch {};
     // Typo hints are for a person at the prompt, not for scripts or `-c`.
     if (code == 127 and !has_slash and shell.running) suggestCommand(shell, name);
@@ -1648,7 +1648,7 @@ fn execOrReport(
 /// was found and is executable, so "command not found" would be a lie.
 fn fallbackUnexecutable(script: []const u8) noreturn {
     var buf: [std.fs.max_path_bytes + 32]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zish: {s}: cannot execute\n", .{script}) catch "zish: cannot execute\n";
+    const msg = std.fmt.bufPrint(&buf, "pzish: {s}: cannot execute\n", .{script}) catch "pzish: cannot execute\n";
     compat.writeAll(.stderr(), msg) catch {};
     compat.posix.exit(126);
 }
@@ -1977,7 +1977,7 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
         // COMMAND with exit 1 and a diagnostic — it must not abort the whole
         // shell/script. The defer above restores any fds already swapped.
         applyRedirect(shell, chain[idx], &saver) catch |err| {
-            shell.stderr().print("zish: {s}\n", .{redirectErrorText(err)}) catch {};
+            shell.stderr().print("pzish: {s}\n", .{redirectErrorText(err)}) catch {};
             return 1;
         };
     }
@@ -2603,7 +2603,7 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (expand_mod.splitSubscript(name)) |sub| {
         const index = (try expand_mod.subscriptIndex(shell, sub.name, sub.index)) orelse {
             const w = shell.stderr();
-            w.print("zish: {s}: bad array subscript\n", .{name}) catch {};
+            w.print("pzish: {s}: bad array subscript\n", .{name}) catch {};
             w.flush() catch {};
             // Reported, so the boundary fails the command quietly — bash makes
             // a bad subscript fatal to a non-interactive shell too.
@@ -3610,7 +3610,7 @@ pub fn evaluateSubshell(shell: *Shell, node: *const ast.AstNode) !u8 {
     defer fg_session.end();
 
     const pid = compat.posix.fork() catch {
-        try shell.stdout().writeAll("zish: fork failed\n");
+        try shell.stdout().writeAll("pzish: fork failed\n");
         return 1;
     };
 
@@ -3663,7 +3663,7 @@ pub fn evaluateBackground(shell: *Shell, node: *const ast.AstNode) !u8 {
 
     // fork to run command in background
     const pid = compat.posix.fork() catch {
-        try shell.stdout().writeAll("zish: fork failed\n");
+        try shell.stdout().writeAll("pzish: fork failed\n");
         return 1;
     };
 
@@ -3697,7 +3697,7 @@ pub fn evaluateBackground(shell: *Shell, node: *const ast.AstNode) !u8 {
         // EACCES: child already exec'd (fine, it set its own pgrp)
         // ESRCH: child already exited (fine, we'll reap it)
         if (err != error.PermissionDenied and err != error.ProcessNotFound) {
-            std.debug.print("zish: setpgid({d}): {}\n", .{ pid, err });
+            std.debug.print("pzish: setpgid({d}): {}\n", .{ pid, err });
         }
     };
 
@@ -4807,7 +4807,7 @@ fn systemFeatDir(buf: []u8) ?[]const u8 {
     const exe = exe_buf[0..@intCast(rc)];
     const bindir = std.fs.path.dirname(exe) orelse return null; // <prefix>/bin
     const prefix = std.fs.path.dirname(bindir) orelse return null; // <prefix>
-    return std.fmt.bufPrint(buf, "{s}/share/zish/feats", .{prefix}) catch null;
+    return std.fmt.bufPrint(buf, "{s}/share/pzish/feats", .{prefix}) catch null;
 }
 
 /// Ordered feat roots to search. `ZISH_FEAT_PATH`, if set, is the ONLY root (an
@@ -5087,7 +5087,7 @@ fn featRootsDiagnose(shell: *Shell) void {
     const nroots = featRoots(shell.allocator, &root_bufs, &roots);
     var i: usize = 0;
     while (i < nroots) : (i += 1) {
-        shell.stderr().print("zish:   searched: {s}\n", .{roots[i]}) catch {};
+        shell.stderr().print("pzish:   searched: {s}\n", .{roots[i]}) catch {};
     }
 }
 
@@ -5095,21 +5095,21 @@ fn featRootsDiagnose(shell: *Shell) void {
 /// `label` is what the caller was asked to run — a script path, or `feat need`.
 pub fn scriptDepsDiagnose(shell: *Shell, label: []const u8, d: *const ScriptDeps) void {
     if (d.unknown) |line| {
-        shell.stderr().print("zish: {s}: unknown zish directive: {s}\n", .{ label, line }) catch {};
-        shell.stderr().writeAll("zish:   known directives: zish-deps:\n") catch {};
+        shell.stderr().print("pzish: {s}: unknown zish directive: {s}\n", .{ label, line }) catch {};
+        shell.stderr().writeAll("pzish:   known directives: zish-deps:\n") catch {};
     }
     var i: usize = 0;
     while (i < d.nmissing) : (i += 1) {
-        shell.stderr().print("zish: {s}: missing feat dependency: {s}\n", .{ label, d.missing[i] }) catch {};
+        shell.stderr().print("pzish: {s}: missing feat dependency: {s}\n", .{ label, d.missing[i] }) catch {};
     }
     i = 0;
     while (i < d.nextra) : (i += 1) {
-        shell.stderr().print("zish: {s}: extra feat dependency: {s} — extra feats are never auto-used by a script\n", .{ label, d.extra[i] }) catch {};
+        shell.stderr().print("pzish: {s}: extra feat dependency: {s} — extra feats are never auto-used by a script\n", .{ label, d.extra[i] }) catch {};
     }
     // Roots are the answer to "missing"; a misspelled directive has its own.
     if (d.nmissing == 0 and d.nextra == 0) return;
     featRootsDiagnose(shell);
-    shell.stderr().writeAll("zish:   install the feat into one of those, or set ZISH_FEAT_PATH to a registry that has it\n") catch {};
+    shell.stderr().writeAll("pzish:   install the feat into one of those, or set ZISH_FEAT_PATH to a registry that has it\n") catch {};
 }
 
 /// Check what an executable's own header declares, before exec'ing it. A
@@ -5257,7 +5257,7 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
     shell.stdout().flush() catch {};
 
     const pid = compat.posix.fork() catch {
-        try shell.stdout().print("zish: fork failed\n", .{});
+        try shell.stdout().print("pzish: fork failed\n", .{});
         return 1;
     };
     if (pid == 0) {

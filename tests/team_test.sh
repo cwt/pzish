@@ -13,7 +13,7 @@ mkdir -p "$T/home/.zish" \
          "$T/feats/standard/verify/bin" \
          "$T/state"
 
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 cp "$FEAT_BIN/team/bin/team" "$T/team" || { echo "FAIL: $FEAT_BIN/team not built — run: zig build -Dfeats=all"; exit 1; }
 # the REAL verify feat (team execs it as the compiler gate)
 mkdir -p "$T/feats/standard/verify/bin"

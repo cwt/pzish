@@ -15,7 +15,7 @@ T=$(mktemp -d /tmp/web-test-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub"
 
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 cp "$FEAT_BIN/web/bin/web" "$T/web" || { echo "FAIL: $FEAT_BIN/web not built — run: zig build -Dfeats=all"; exit 1; }
 
 pass=0; fail=0

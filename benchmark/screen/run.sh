@@ -38,7 +38,7 @@ selftest=0; live=0
 
 command -v python3 >/dev/null 2>&1 || { echo "benchmark: python3 required"; exit 2; }
 
-SHARE="${FEAT_BIN:-$PWD/zig-out/share/zish/feats/standard}"
+SHARE="${FEAT_BIN:-$PWD/zig-out/share/pzish/feats/standard}"
 [ -x "$SHARE/gf/bin/gf" ]   || { echo "benchmark: gf not built — run: zig build -Dfeats=all"; exit 2; }
 [ -x "$SHARE/jevx/bin/jevx" ] || { echo "benchmark: jevx not built — run: zig build -Dfeats=all"; exit 2; }
 

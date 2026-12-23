@@ -1880,7 +1880,7 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
             if (o.ptr) |p| {
                 p.* = want;
             } else if (want) {
-                try shell.stderr().print("shopt: {s}: not supported by zish\n", .{o.name});
+                try shell.stderr().print("shopt: {s}: not supported by pzish\n", .{o.name});
                 status = 1;
             }
             continue;
@@ -1963,7 +1963,7 @@ fn history(shell: *Shell, args: []const []const u8) !u8 {
 fn help(shell: *Shell, args: []const []const u8) !u8 {
     _ = args;
     try shell.stdout().writeAll(
-        \\zish builtins:
+        \\pzish builtins:
         \\  cd, pwd, pushd, popd, dirs    directory navigation
         \\  echo, printf, read            i/o
         \\  export, unset, set, local     variables

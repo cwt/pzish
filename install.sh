@@ -1,12 +1,12 @@
 #!/bin/sh
 #
-# zish installer.
+# pzish installer.
 #
 #   sh install.sh              install the latest release
 #   sh install.sh v0.16.0      install a specific version
 #   PREFIX=/usr/local sh install.sh
 #
-# Prefers your system package manager when zish is packaged for it, otherwise
+# Prefers your system package manager when pzish is packaged for it, otherwise
 # downloads the release binary and verifies it against the published
 # SHA256SUMS, otherwise builds from source.
 #
@@ -17,7 +17,7 @@
 
 set -eu
 
-REPO="rotkonetworks/zish"
+REPO="cwt/pzish"
 VERSION="${1:-latest}"
 PREFIX="${PREFIX:-$HOME/.local}"
 BINDIR="$PREFIX/bin"
@@ -49,7 +49,7 @@ case "$os" in
         if ! have zig; then
             die "macOS support is a preview and needs to be built from source.
 
-There are no prebuilt macOS binaries yet: zish builds and passes a basic smoke
+There are no prebuilt macOS binaries yet: pzish builds and passes a basic smoke
 test on macOS, but interactive job control is untested there.
 
 Install Zig 0.17 and re-run:
@@ -58,7 +58,7 @@ Install Zig 0.17 and re-run:
         fi
         ;;
     *)
-        die "unsupported OS: $os (zish targets Linux; macOS is a preview)"
+        die "unsupported OS: $os (pzish targets POSIX systems; macOS is a preview)"
         ;;
 esac
 
@@ -84,9 +84,9 @@ if have nix && [ "${ZISH_FORCE_BINARY:-}" != "1" ]; then
 fi
 
 if have pacman && [ "${ZISH_FORCE_BINARY:-}" != "1" ]; then
-    say "Arch detected. zish is on the AUR:"
+    say "Arch detected. Build pzish from source with Zig 0.17+:"
     say ""
-    say "    paru -S zish     # or: yay -S zish"
+    say "    zig build --release=safe"
     say ""
     say "Continuing with the plain binary install in 3s (ctrl-c to stop)..."
     sleep 3
@@ -116,9 +116,9 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 if [ "$macos_preview" = "1" ]; then
     say "macOS preview: no prebuilt binary, building from source..."
 else
-    say "Downloading zish-$target ($VERSION)..."
+    say "Downloading pzish-$target ($VERSION)..."
 fi
-if [ "$macos_preview" = "1" ] || ! fetch "$base/zish-$target" "$tmp/zish"; then
+if [ "$macos_preview" = "1" ] || ! fetch "$base/pzish-$target" "$tmp/pzish"; then
     [ "$macos_preview" = "1" ] || warn "No release binary for $target."
     if have zig; then
         [ "$macos_preview" = "1" ] || say "Zig found — building from source instead."
@@ -129,7 +129,7 @@ if [ "$macos_preview" = "1" ] || ! fetch "$base/zish-$target" "$tmp/zish"; then
             || die "could not download source"
         tar -xzf "$tmp/src.tar.gz" -C "$src" --strip-components=1
         (cd "$src" && zig build --release=safe) || die "build failed"
-        cp "$src/zig-out/bin/zish" "$tmp/zish"
+        cp "$src/zig-out/bin/pzish" "$tmp/pzish"
     else
         die "no release binary for $target and no zig to build from source"
     fi
@@ -138,18 +138,18 @@ else
     # verified is not installed.
     if fetch "$base/SHA256SUMS-$target" "$tmp/SHA256SUMS" 2>/dev/null; then
         if have sha256sum; then
-            want=$(grep " zish-$target\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
-            got=$(sha256sum "$tmp/zish" | cut -d' ' -f1)
+            want=$(grep " pzish-$target\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
+            got=$(sha256sum "$tmp/pzish" | cut -d' ' -f1)
         elif have shasum; then
-            want=$(grep " zish-$target\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
-            got=$(shasum -a 256 "$tmp/zish" | cut -d' ' -f1)
+            want=$(grep " pzish-$target\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
+            got=$(shasum -a 256 "$tmp/pzish" | cut -d' ' -f1)
         else
             want=""; got=""
             warn "no sha256sum/shasum available — cannot verify download"
         fi
 
         if [ -n "$want" ]; then
-            [ "$want" = "$got" ] || die "checksum mismatch for zish-$target
+            [ "$want" = "$got" ] || die "checksum mismatch for pzish-$target
   expected: $want
   got:      $got
 Refusing to install."
@@ -167,10 +167,10 @@ fi
 # ---------------------------------------------------------------------------
 
 mkdir -p "$BINDIR"
-install -m 755 "$tmp/zish" "$BINDIR/zish"
-say "Installed $BINDIR/zish"
+install -m 755 "$tmp/pzish" "$BINDIR/pzish"
+say "Installed $BINDIR/pzish"
 
-"$BINDIR/zish" --version >/dev/null 2>&1 || die "installed binary does not run"
+"$BINDIR/pzish" --version >/dev/null 2>&1 || die "installed binary does not run"
 
 case ":$PATH:" in
     *":$BINDIR:"*) ;;
@@ -182,8 +182,8 @@ case ":$PATH:" in
 esac
 
 say ""
-say "Done. Try it:    zish"
-say "Make it default: chsh -s $BINDIR/zish"
+say "Done. Try it:    pzish"
+say "Make it default: chsh -s $BINDIR/pzish"
 say ""
-say "chsh needs zish listed in /etc/shells first:"
-say "    echo $BINDIR/zish | sudo tee -a /etc/shells"
+say "chsh needs pzish listed in /etc/shells first:"
+say "    echo $BINDIR/pzish | sudo tee -a /etc/shells"

@@ -11,7 +11,7 @@
   coreutils,
   # Which feat set to stage beside the binary: "core" (default — utils + gf, the
   # lean base) or "all" (also agent/team/web/… for a batteries-included build).
-  # flake.nix exposes both as packages.zish and packages.zish-full.
+  # flake.nix exposes both as packages.pzish and packages.pzish-full.
   featSet ? "core",
 }:
 let
@@ -29,7 +29,7 @@ let
     if m == null then "0.0.0" else builtins.head m;
 in
 stdenv.mkDerivation {
-  pname = "zish";
+  pname = "pzish";
   inherit version src;
 
   nativeBuildInputs = [
@@ -70,13 +70,13 @@ stdenv.mkDerivation {
   doCheck = false;
 
   postInstall = ''
-    installManPage zish.1
+    installManPage pzish.1
 
     # Runtime tools the feats shell out to: gf execs curl/git/tar/sha256sum to
     # fetch, verify and unpack feats; web execs curl. Suffix them onto PATH so
     # they are a fallback on a minimal system without shadowing the user's own.
-    # Feats inherit this PATH because zish execs them.
-    wrapProgram $out/bin/zish \
+    # Feats inherit this PATH because pzish execs them.
+    wrapProgram $out/bin/pzish \
       --suffix PATH : ${
         lib.makeBinPath [
           curl
@@ -88,10 +88,10 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "Fast, zsh-compatible shell written in Zig";
-    homepage = "https://github.com/rotkonetworks/zish";
+    description = "Portable Zig Shell — UTF-8 native, bash-compatible shell (forked from rotkonetworks/zish)";
+    homepage = "https://github.com/cwt/pzish";
     license = lib.licenses.mit;
-    mainProgram = "zish";
+    mainProgram = "pzish";
     # Linux-only by construction: the shell talks to the kernel directly for
     # job control and terminal handling (std.os.linux, TIOCSPGRP, and friends).
     platforms = lib.platforms.linux;

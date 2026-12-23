@@ -776,7 +776,7 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
     self.setPositionals(script_path, args);
 
     const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), script_path, self.allocator, .limited(1024 * 1024)) catch |err| {
-        std.debug.print("zish: cannot read script '{s}': {}\n", .{ script_path, err });
+        std.debug.print("pzish: cannot read script '{s}': {}\n", .{ script_path, err });
         std.process.exit(1);
     };
     defer self.allocator.free(content);
@@ -786,7 +786,7 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
     // shell syntax at all. bash refuses these with 126 after sampling the
     // first 80 bytes — the same sample size, so the same files are refused.
     if (std.mem.indexOfScalar(u8, content[0..@min(content.len, 80)], 0) != null) {
-        std.debug.print("zish: {s}: cannot execute binary file\n", .{script_path});
+        std.debug.print("pzish: {s}: cannot execute binary file\n", .{script_path});
         std.process.exit(126);
     }
 
@@ -804,7 +804,7 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
     const exit_code = self.executeCommand(content) catch |err| {
         // An arithmetic failure has already named itself and the expression;
         // bash makes it fatal to a non-interactive shell, and so do we.
-        if (!arith.reported(err)) std.debug.print("zish: error executing script: {}\n", .{err});
+        if (!arith.reported(err)) std.debug.print("pzish: error executing script: {}\n", .{err});
         self.stdout().flush() catch {};
         std.process.exit(1);
     };
@@ -1420,12 +1420,18 @@ fn loadConfig(self: *Shell) !void {
     const home = compat.getEnvVarOwned(self.allocator, "HOME") catch return;
     defer self.allocator.free(home);
 
-    // construct ~/.zishrc path
-    const config_path = try std.fmt.allocPrint(self.allocator, "{s}/.zishrc", .{home});
-    defer self.allocator.free(config_path);
+    // construct ~/.pzishrc path, falling back to ~/.zishrc for compatibility
+    const pzishrc_path = try std.fmt.allocPrint(self.allocator, "{s}/.pzishrc", .{home});
+    defer self.allocator.free(pzishrc_path);
+    const zishrc_path = try std.fmt.allocPrint(self.allocator, "{s}/.zishrc", .{home});
+    defer self.allocator.free(zishrc_path);
 
-    // check if file exists
-    std.Io.Dir.cwd().access(compat.io(), config_path, .{}) catch return;
+    const config_path = if (std.Io.Dir.cwd().access(compat.io(), pzishrc_path, .{}))
+        pzishrc_path
+    else |_| blk: {
+        std.Io.Dir.cwd().access(compat.io(), zishrc_path, .{}) catch return;
+        break :blk zishrc_path;
+    };
 
     // source the config file using the source builtin
     const source_cmd = try std.fmt.allocPrint(self.allocator, "source {s}", .{config_path});
@@ -1774,13 +1780,13 @@ pub fn executeCommandInternal(self: *Shell, command: []const u8) !u8 {
     // Diagnostics go to stderr: `x=$(eval 'bad(')` must not capture them.
     // Bash exits 2 on syntax/parse errors (including inside eval).
     var cmd_parser = parser.Parser.init(command, self.allocator) catch |err| {
-        try self.stderr().print("zish: parse error: {}\n", .{err});
+        try self.stderr().print("pzish: parse error: {}\n", .{err});
         return 2;
     };
     defer cmd_parser.deinit();
 
     const ast_root = cmd_parser.parse() catch |err| {
-        try self.stderr().print("zish: parse error: {}\n", .{err});
+        try self.stderr().print("pzish: parse error: {}\n", .{err});
         return 2;
     };
 

@@ -10,7 +10,7 @@ export HOME="$T"
 mkdir -p "$T/.zish"
 
 echo "building bus..."
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 B="$T/bus"
 cp "$FEAT_BIN/bus/bin/bus" "$B" || { echo "FAIL: $FEAT_BIN/bus not built — run: zig build -Dfeats=all"; exit 1; }
 # The feat must stay libc-free, or the shared lib has regressed. That used to be

@@ -1,24 +1,48 @@
-# zish
+# pzish
 
-A fast shell for Linux. Runs your bash scripts, and can sandbox what it runs.
+Portable Zig Shell — a fast, UTF-8 native, bash-compatible shell for POSIX systems (Linux, macOS, FreeBSD, OpenBSD, NetBSD).
 
-## Install
+> [!NOTE]
+> **Important Note — Credits & Scope**
+>
+> `pzish` is a portable fork of [**rotkonetworks/zish**](https://github.com/rotkonetworks/zish). All original architecture, implementation, and credit belong to **Rotko Networks and the `zish` contributors**.
+>
+> **`pzish` is not intended to compete with upstream `zish`.** Upstream `zish` intentionally focuses on being a lean, Linux-only shell built around zero-libc Linux syscalls and Linux kernel sandboxing (`Landlock` + `seccomp`). `pzish` exists specifically to invest in **cross-POSIX portability** (Linux, macOS, FreeBSD, OpenBSD, NetBSD) and full native UTF-8 support while keeping bash compatibility and the feat ecosystem.
+
+## Portability & UTF-8
+
+| Platform | Status | Notes |
+| --- | --- | --- |
+| Linux (`x86_64`, `aarch64`) | Supported | Shell, bundled feats, Landlock + seccomp sandbox |
+| macOS (`aarch64`, `x86_64`) | In development | Core shell compiles; runtime verification, `kqueue`, Seatbelt, and `feats/` portability in progress |
+| FreeBSD / OpenBSD / NetBSD | Planned | Zig `std.Io` + libc, `kqueue`, Capsicum / `pledge`+`unveil` |
+
+Native UTF-8 highlights (built on the UTF-8 PR stack submitted to `rotkonetworks/zish`):
+
+- Codepoint- and cluster-aware line editing and display width (Thai, CJK, combining marks, emoji sequences, multi-line prompts)
+- `\uXXXX` and `\UXXXXXXXX` escapes
+- Character-aware `${#var}`, `${var:off:len}`, `read -n`, and `printf "'c"`
+- UTF-8 globbing, POSIX character classes (`[[:alpha:]]`, etc.), regex, and IFS handling
+
+## Build from Source
+
+Requires **Zig 0.17+**:
 
 ```sh
-paru -S zish                                    # Arch
-nix profile install github:rotkonetworks/zish   # Nix
-sudo apt install ./zish_*_amd64.deb             # Debian, Ubuntu, Proxmox
+zig build --release=safe                 # shell + core feats
+zig build --release=safe -Dfeats=all     # shell + all feats
+make install                             # install binary and man page (PREFIX=/usr/local)
 ```
-
-The `.deb` and plain binaries are on the [releases page](https://github.com/rotkonetworks/zish/releases).
 
 ## Use
 
 ```sh
-zish                # start it
-zish -c 'echo hi'   # run one command
-man zish            # everything else
+pzish                # start it
+pzish -c 'echo hi'   # run one command
+man pzish            # everything else
 ```
+
+Startup configuration is loaded from `~/.pzishrc`, falling back to `~/.zishrc` if `~/.pzishrc` does not exist.
 
 Bash syntax works: pipes, `$(…)`, `$((…))`, `[[ ]]`, arrays, functions, job control.
 
@@ -30,11 +54,7 @@ Interactive extras:
 
 Missing: associative arrays, zsh-only syntax.
 
-## Speed
-
-About 1.2 to 1.8x faster than bash. Check it yourself with `./bench.sh`.
-
-## Feats
+## Feats & Compatibility
 
 Small built-in tools, so you don't reach for Python:
 
@@ -45,26 +65,31 @@ pk -t 5 build.log            # last 5 lines
 ls *.log | para grep ERROR {}   # run in parallel
 ```
 
-`feat list` shows what you have. `gf install <name>` adds more.
-A feat never replaces a real command with the same name.
+`feat list` shows what you have. `gf install <name>` adds more. A feat never replaces a real command with the same name.
+
+`pzish` installs its binary as `pzish` and system feats under `<prefix>/share/pzish/feats` so it coexists cleanly side-by-side with `zish`, while preserving compatibility with `ZISH_*` environment variables, `~/.zish/`, and `# zish-deps:` script directives.
 
 ## Sandbox
 
 ```sh
-zish --profile readonly -c 'make test'   # can't write anything
-zish --profile workdir  -c 'make build'  # can only write in this directory
+pzish --profile readonly -c 'make test'   # can't write anything
+pzish --profile workdir  -c 'make build'  # can only write in this directory
 ```
 
-The kernel enforces it (Landlock + seccomp), so child programs can't get around it.
-It doesn't stop reads or network access. See [docs/security.md](docs/security.md)
-and, for running AI agents inside it, [docs/agents.md](docs/agents.md).
+On Linux, the kernel enforces `--profile` via Landlock + seccomp so child programs cannot bypass it. Native fail-closed sandbox backends for other POSIX platforms (`pledge`/`unveil` on OpenBSD, Capsicum on FreeBSD, Seatbelt on macOS) are planned. See [docs/security.md](docs/security.md) and [docs/agents.md](docs/agents.md).
 
-## Contributing
+## Testing & Contributing
 
 ```sh
-./tests/regress.sh   # must stay green
+./tests/regress.sh         # bash-differential regression suite
+zig build test -Dfeats=all # unit tests for shell and feats
+python3 tests/pty_test.py  # interactive PTY suite
 ```
 
 Add a test for whatever you fix.
 
-MIT licensed.
+## Credits & License
+
+Originally created by [Rotko Networks](https://github.com/rotkonetworks/zish) and the `zish` contributors. Portable fork maintained by Chaiwat Suttipongsakul.
+
+Licensed under the [MIT License](LICENSE).

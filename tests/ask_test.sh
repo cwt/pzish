@@ -9,7 +9,7 @@ trap 'rm -rf "$T"' EXIT
 export HOME="$T"                 # ask writes under $HOME/.zish/asks
 mkdir -p "$T/.zish"
 
-FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/zish/feats/standard}
+FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 A="$T/ask"
 cp "$FEAT_BIN/ask/bin/ask" "$A" || { echo "FAIL: $FEAT_BIN/ask not built — run: zig build -Dfeats=all"; exit 1; }
 
