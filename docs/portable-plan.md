@@ -140,8 +140,8 @@ tests on the target platform pass.
   `tests/pty_test.py`).
 - [x] Add a source gate (`scripts/check-linux-apis.sh`) that reports
   `std.os.linux` or hardcoded Linux numeric syscall/ioctl constants outside
-  the allow-listed platform/backend files; warn-only by default, with
-  `--fail` (or `PORTABILITY_GATE_FAIL=1`) for the post-Phase-1 flip.
+  the allow-listed platform/backend files; warn-only by default for local use,
+  and CI runs it with `--fail` (or `PORTABILITY_GATE_FAIL=1`) after Phase 1.
 - [x] Record the support matrix in `README.md`: Linux supported; macOS,
   FreeBSD, OpenBSD, NetBSD target milestones. Do not mark a target supported
   until runtime CI is green.
@@ -152,50 +152,51 @@ Do this before advertising any non-Linux support. Raw `std.os.linux` wrappers
 compile on every target and execute Linux syscalls on the host kernel; a green
 cross-build is not portability.
 
-- [ ] **Landlock `src/sandbox.zig`**
-  - [ ] Add `builtin.os.tag == .linux` containment: `probe()`/`available()`
+- [x] **Landlock `src/sandbox.zig`**
+  - [x] Add `builtin.os.tag == .linux` containment: `probe()`/`available()`
         return unsupported/false off Linux; `apply()` returns
         `error.Unsupported` (fail-closed) before touching any raw syscall.
-  - [ ] Keep raw Landlock/syscall code isolated behind the Linux guard (or a
+  - [x] Keep raw Landlock/syscall code isolated behind the Linux guard (or a
         Linux-only file) and add a test that a restrictive `--profile` on a
         non-Linux target exits non-zero with a clear message rather than
         running Linux syscalls.
-  - [ ] Design native backends separately (Phase 8).
-- [ ] **Seccomp `src/seccomp.zig`**
-  - [ ] Guard on both OS and supported architecture before building/installing
+  - [x] Design native backends separately (Phase 8).
+- [x] **Seccomp `src/seccomp.zig`**
+  - [x] Guard on both OS and supported architecture before building/installing
         BPF; off Linux return `error.Unsupported` (or the platform backend's
         error), never raw `prctl`/`seccomp`.
-  - [ ] Keep the Linux x86_64/aarch64 implementation intact and covered by
+  - [x] Keep the Linux x86_64/aarch64 implementation intact and covered by
         existing Linux tests.
-- [ ] **Session host `src/session.zig` + `src/Shell.zig`**
-  - [ ] Replace `std.os.linux.mknodat(..., S.IFIFO)` with a portable
+- [x] **Session host `src/session.zig` + `src/Shell.zig`**
+  - [x] Replace `std.os.linux.mknodat(..., S.IFIFO)` with a portable
         `mkfifo(3)` helper in `compat` (libc declaration where `std.c` does not
         expose it), with mode `0o600` and stale-FIFO cleanup preserved.
-  - [ ] Replace `pidfdOpen()` raw syscall with a guarded helper: on Linux use
-        `pidfd_open`; off Linux return `-1` (polling/completion falls back to
-        `waitpid` as already designed). Verify sync/async session behavior
-        without pidfds.
-  - [ ] Avoid relying on the Linux `O_RDWR` FIFO-open idiom; use a portable
+  - [x] Replace `pidfdOpen()` raw syscall with a guarded helper: on Linux use
+        `pidfd_open`; off Linux return `-1` and complete the tool inline via
+        blocking `waitpid` so an async session cannot park forever. (Linux PTY
+        suite passes; non-Linux runtime test remains in Phase 7 CI.)
+  - [x] Avoid relying on the Linux `O_RDWR` FIFO-open idiom; use a portable
         control-FIFO read/write strategy (or explicitly guard and test per OS).
-  - [ ] Replace `setCloexec`/`setNonblock` magic `fcntl` numbers with
+  - [x] Replace `setCloexec`/`setNonblock` magic `fcntl` numbers with
         `std.posix`/`std.c` constants or `compat` helpers.
   - [ ] Add pty/session tests proving a session feat and a tool child work on
-        a non-Linux target, or fail gracefully if the feature is unavailable.
-- [ ] **Replace hardcoded Linux numeric constants**
-  - [ ] `src/compat.zig dupHighCloexec` and `src/trace.zig init`: replace
+        a non-Linux target, or fail gracefully if the feature is unavailable
+        (deferred to Phase 7 runtime CI; macOS/OpenBSD currently cross-compile).
+- [x] **Replace hardcoded Linux numeric constants**
+  - [x] `src/compat.zig dupHighCloexec` and `src/trace.zig init`: replace
         `F_DUPFD_CLOEXEC = 1030` with the target's constant
         (`std.posix.F`/`std.c`; fallback to `fcntl(F_DUPFD)` + `FD_CLOEXEC` if
         an OS lacks the command). Keep the trace fail-closed behavior when
         relocation fails.
-  - [ ] `src/dispatch.zig escapeSequenceAction`: replace `F_GETFL`,
+  - [x] `src/dispatch.zig escapeSequenceAction`: replace `F_GETFL`,
         `F_SETFL`, `O_NONBLOCK = 0x800` with `std.posix.F`/`O` values; ensure
         temporary nonblocking read is restored on all paths.
-  - [ ] `src/Shell.zig getTerminalSize` and `src/editor.zig updateSize`:
+  - [x] `src/Shell.zig getTerminalSize` and `src/editor.zig updateSize`:
         replace `TIOCGWINSZ = 0x5413` fallback and the `@hasDecl(..., "T")`
-        check with one platform-correct helper using
-        `std.posix.T.IOCGWINSZ` (or the target's ioctl table). Test resize and
-        narrow-terminal redraw on macOS/BSD.
-  - [ ] Route `src/session.zig` and `src/Shell.zig` poll/select paths through
+        check with one platform-correct `compat.posix.ioctlWinsize` helper.
+        (Linux PTY resize tests pass; macOS/OpenBSD cross-compile; runtime
+        target tests remain in Phase 7 CI.)
+  - [x] Route `src/session.zig` and `src/Shell.zig` poll/select paths through
         one portable helper; no Linux-only fd types leak into shared logic.
 
 ### Phase 2 — Repair the POSIX compatibility layer (`src/compat.zig`)
@@ -399,8 +400,8 @@ For each target marked supported in README:
 ## Quick verification commands while executing
 
 ```sh
-# Portability source gate (warn-only until Phase 1; add --fail after Phase 1)
-./scripts/check-linux-apis.sh
+# Portability source gate (CI runs --fail; default is warn-only locally)
+./scripts/check-linux-apis.sh --fail
 
 # Dual-Zig Linux baseline after every change (isolated caches)
 zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-016   # Zig 0.16.0
@@ -415,7 +416,7 @@ zig build -Dtarget=x86_64-freebsd -Dfeats=all --prefix /tmp/pzish-freebsd
 zig build -Dtarget=aarch64-openbsd -Dfeats=all --prefix /tmp/pzish-openbsd
 zig build -Dtarget=x86_64-netbsd -Dfeats=all --prefix /tmp/pzish-netbsd
 
-# Guard check (to be added as a build/CI script)
-# fail if std.os.linux appears outside src/sandbox.zig / src/seccomp.zig
+# Guard check (scripts/check-linux-apis.sh; CI uses --fail)
+# fail if std.os.linux appears outside allow-listed platform/backend files
 # fail if @backingInt or @fromBackingInt appears anywhere in src/feats/build.zig
 ```

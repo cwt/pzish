@@ -3,9 +3,8 @@
 # Phase 0 of docs/portable-plan.md.
 #
 # Scans src/*.zig for raw std.os.linux usage and hardcoded Linux
-# syscall/ioctl numbers. Warn-only by default so it can run now; pass --fail
-# (or set PORTABILITY_GATE_FAIL=1) to make findings fail once Phase 1 is
-# complete.
+# syscall/ioctl numbers. Warn-only by default for local iteration; pass --fail
+# (or set PORTABILITY_GATE_FAIL=1) to fail, as CI does since Phase 1 completed.
 set -eu
 cd "$(dirname "$0")/.."
 

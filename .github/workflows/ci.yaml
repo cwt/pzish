@@ -148,7 +148,7 @@ jobs:
       - name: format gate (Zig 0.16.0)
         run: zig fmt --check build.zig src/compat.zig src/main.zig feats/verify/main.zig feats/jevx/build.zig
 
-      # Warn-only until portable-plan Phase 1 removes the remaining raw calls
-      # and hardcoded Linux constants; then switch to --fail.
-      - name: Linux API source gate (warn-only)
-        run: ./scripts/check-linux-apis.sh
+      # Phase 1 removed the remaining raw calls and hardcoded Linux
+      # constants; the gate now fails on regressions.
+      - name: Linux API source gate
+        run: ./scripts/check-linux-apis.sh --fail

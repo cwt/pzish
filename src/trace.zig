@@ -85,13 +85,12 @@ pub fn init() void {
     // these writes never run in a child), so CLOEXEC does not affect them; a
     // child, which reaches the channel only across exec, now cannot. The old
     // number is freed for the child's own use.
-    const F_DUPFD_CLOEXEC = 1030;
-    if (compat.posix.fcntl(fd, F_DUPFD_CLOEXEC, 10)) |high| {
+    if (compat.posix.dupHighCloexec(@intCast(fd))) |high| {
         _ = compat.posix.close(fd);
-        trace_fd = @intCast(high);
+        trace_fd = high;
     } else |_| {
-        // Could not relocate it (out of descriptors, or a platform without
-        // F_DUPFD_CLOEXEC). Fail closed: no trace is safer than a forgeable
+        // Could not relocate it (out of descriptors, or no available dup-with-
+        // CLOEXEC primitive). Fail closed: no trace is safer than a forgeable
         // one, because the whole value of the channel is that it is trusted.
         return;
     }

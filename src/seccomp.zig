@@ -122,6 +122,9 @@ fn deniedSyscalls() []const u32 {
 /// still single-threaded. Fails closed: returns an error rather than
 /// installing a partial or no filter.
 pub fn apply() Error!void {
+    // Seccomp is a Linux kernel facility; off Linux fail closed before any raw
+    // Linux syscall is issued.
+    if (builtin.os.tag != .linux) return Error.Unsupported;
     // Only little-endian x86_64 / aarch64 are shipped targets and the ones the
     // offset/x32 assumptions below are correct for. Fail closed elsewhere
     // rather than install a filter that might be keyed wrong.
@@ -245,4 +248,10 @@ test "program length matches layout" {
     const denied = comptime deniedSyscalls();
     const guard: usize = if (builtin.cpu.arch == .x86_64) 1 else 0;
     try std.testing.expectEqual(@as(usize, 6 + guard + denied.len), 3 + guard + denied.len + 3);
+}
+
+test "non-linux seccomp fails closed" {
+    if (builtin.os.tag != .linux) {
+        try std.testing.expectError(Error.Unsupported, apply());
+    }
 }

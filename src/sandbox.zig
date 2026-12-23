@@ -21,6 +21,7 @@
 //! caller that needs them — see the ABI note in `probe`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const linux = std.os.linux;
 
 /// Landlock filesystem access rights, ABI 1 unless noted.
@@ -98,11 +99,13 @@ fn maskForAbi(abi: i64) u64 {
 /// outright, so a binary built on a new kernel would otherwise fail on an
 /// older one.
 pub fn probe() i64 {
+    if (builtin.os.tag != .linux) return -1;
     const rc = linux.syscall3(.landlock_create_ruleset, 0, 0, 1); // VERSION
     return @bitCast(rc);
 }
 
 pub fn available() bool {
+    if (builtin.os.tag != .linux) return false;
     return probe() > 0;
 }
 
@@ -162,6 +165,7 @@ fn addPathRule(ruleset_fd: i32, path: [*:0]const u8, allowed: u64) Error!void {
 /// request. Callers must treat that as fatal for the command.
 pub fn apply(profile: Profile, write_roots: []const [*:0]const u8) Error!void {
     if (profile == .unrestricted) return;
+    if (builtin.os.tag != .linux) return Error.Unsupported;
 
     const abi = probe();
     if (abi <= 0) return Error.Unsupported;
@@ -232,6 +236,15 @@ test "profile names round-trip" {
 
 test "unrestricted never fails, even without kernel support" {
     try apply(.unrestricted, &.{});
+}
+
+test "non-linux profiles fail closed" {
+    if (builtin.os.tag != .linux) {
+        try std.testing.expect(!available());
+        try std.testing.expectError(Error.Unsupported, apply(.read_only, &.{}));
+        try std.testing.expectError(Error.Unsupported, apply(.workdir, &.{}));
+        try apply(.unrestricted, &.{});
+    }
 }
 
 test "abi mask grows with version and never exceeds it" {

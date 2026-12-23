@@ -138,15 +138,13 @@ pub fn escapeSequenceAction(self: *Shell) !Action {
     const stdin_fd = posix.STDIN_FILENO;
     var temp_buf: [2]u8 = undefined;
 
-    // Set non-blocking temporarily via system call
-    const F_GETFL = 3;
-    const F_SETFL = 4;
-    const O_NONBLOCK = 0x800;
+    // Set non-blocking temporarily via the target's fcntl constants.
+    const nonblock: usize = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
 
-    const flags_raw = std.posix.system.fcntl(stdin_fd, F_GETFL, @as(usize, 0));
+    const flags_raw = std.posix.system.fcntl(stdin_fd, posix.F.GETFL, @as(usize, 0));
     const flags: usize = if (@TypeOf(flags_raw) == c_int) @intCast(flags_raw) else flags_raw;
-    _ = std.posix.system.fcntl(stdin_fd, F_SETFL, flags | O_NONBLOCK);
-    defer _ = std.posix.system.fcntl(stdin_fd, F_SETFL, flags);
+    _ = std.posix.system.fcntl(stdin_fd, posix.F.SETFL, flags | nonblock);
+    defer _ = std.posix.system.fcntl(stdin_fd, posix.F.SETFL, flags);
 
     // Try to read - if nothing there (EAGAIN), it's just ESC
     const result = std.posix.system.read(stdin_fd, &temp_buf, temp_buf.len);

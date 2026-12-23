@@ -695,8 +695,7 @@ pub const TermView = struct {
 
     /// query terminal size via ioctl
     pub fn updateSize(self: *Self) void {
-        var ws: compat.posix.winsize = undefined;
-        if (std.posix.system.ioctl(self.fd, compat.posix.T.IOCGWINSZ, @intFromPtr(&ws)) == 0) {
+        if (compat.posix.ioctlWinsize(self.fd)) |ws| {
             if (ws.col > 0) self.term.width = ws.col;
             if (ws.row > 0) self.term.height = ws.row;
         }

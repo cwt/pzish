@@ -145,7 +145,8 @@ pub const Session = struct {
     transcript_fd: compat.posix.fd_t,
     transcript_path: []u8, // owned
     caps: Caps,
-    ctl_fd: compat.posix.fd_t = -1, // control FIFO, host's O_RDWR end (see below)
+    ctl_fd: compat.posix.fd_t = -1, // control FIFO read end, host owns it (see below)
+    ctl_w_fd: compat.posix.fd_t = -1, // control FIFO write end kept open by host
     ctl_path: ?[]u8 = null, // owned; unlinked on finish
     buf: std.ArrayListUnmanaged(u8) = .empty, // unparsed frame bytes
     echo: std.ArrayListUnmanaged(u8) = .empty, // sanitized text awaiting a full line
@@ -275,15 +276,13 @@ fn closePair(p: [2]compat.posix.fd_t) void {
 }
 
 fn setCloexec(fd: compat.posix.fd_t) void {
-    _ = compat.posix.fcntl(fd, 2, 1) catch {}; // F_SETFD, FD_CLOEXEC
+    compat.posix.setCloexec(fd) catch {};
 }
 
 fn setNonblock(fd: compat.posix.fd_t) void {
-    const F_GETFL = 3;
-    const F_SETFL = 4;
-    const flags = compat.posix.fcntl(fd, F_GETFL, 0) catch return;
+    const flags = compat.posix.fcntl(fd, @intCast(compat.posix.F.GETFL), 0) catch return;
     const nb: usize = @as(u32, @bitCast(compat.posix.O{ .NONBLOCK = true }));
-    _ = compat.posix.fcntl(fd, F_SETFL, flags | nb) catch {};
+    _ = compat.posix.fcntl(fd, @intCast(compat.posix.F.SETFL), flags | nb) catch {};
 }
 
 // ---------------------------------------------------------------------------
@@ -410,6 +409,7 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
         .transcript_path = tr.path,
         .caps = caps,
         .ctl_fd = ctl.fd,
+        .ctl_w_fd = ctl.w_fd,
         .ctl_path = ctl.path,
     });
 
@@ -449,42 +449,46 @@ fn metaPath(alloc: std.mem.Allocator, id: u32) ?[]u8 {
 /// The control FIFO for one session: <dir>/<hostpid>-<id>.ctl, mode 0600.
 /// Any same-user process resolves it via the `.meta` record and writes one
 /// JSON line per command ({"t":"answer","text":...} | {"t":"kill"}); the host
-/// polls its end from the input loop. The host opens O_RDWR (Linux idiom) so
-/// the FIFO always has a writer — otherwise every client close would make
-/// poll report EOF/HUP forever and spin the input loop.
+/// polls its end from the input loop. The host keeps both a non-blocking read
+/// end and its own write end open, so every client close does not make poll
+/// report EOF/HUP forever and spin the input loop (portable POSIX substitute
+/// for the Linux-only O_RDWR FIFO-open idiom).
 fn ctlPathAlloc(alloc: std.mem.Allocator, id: u32) ?[]u8 {
     var dbuf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = sessionsDir(alloc, &dbuf) catch return null;
     return std.fmt.allocPrint(alloc, "{s}/{d}-{d}.ctl", .{ dir, std.c.getpid(), id }) catch null;
 }
 
-const Ctl = struct { fd: compat.posix.fd_t, path: ?[]u8 };
+const Ctl = struct { fd: compat.posix.fd_t, w_fd: compat.posix.fd_t, path: ?[]u8 };
 
 /// Best-effort: a session without a control FIFO still works in-process
 /// (ctl_fd = -1 just means no cross-process control for it).
 fn openCtlFifo(alloc: std.mem.Allocator, id: u32) Ctl {
-    const path = ctlPathAlloc(alloc, id) orelse return .{ .fd = -1, .path = null };
+    const path = ctlPathAlloc(alloc, id) orelse return .{ .fd = -1, .w_fd = -1, .path = null };
     var pz: [std.fs.max_path_bytes]u8 = undefined;
     const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{path}, 0) catch {
         alloc.free(path);
-        return .{ .fd = -1, .path = null };
+        return .{ .fd = -1, .w_fd = -1, .path = null };
     };
     // A stale FIFO from a crashed shell that recycled our pid: remove and
     // recreate so the mode and ownership are ours by construction.
     std.Io.Dir.deleteFileAbsolute(compat.io(), pathz) catch {};
-    // mkfifo(3) is mknod with S_IFIFO; go straight to the syscall.
-    const mkrc = std.os.linux.mknodat(std.os.linux.AT.FDCWD, pathz.ptr, std.os.linux.S.IFIFO | 0o600, 0);
-    const mkerr: isize = @bitCast(mkrc);
-    if (mkerr < 0) {
+    if (!compat.posix.mkfifo(pathz.ptr, 0o600)) {
         alloc.free(path);
-        return .{ .fd = -1, .path = null };
+        return .{ .fd = -1, .w_fd = -1, .path = null };
     }
-    const fd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .RDWR, .NONBLOCK = true, .CLOEXEC = true }, 0) catch {
+    const rfd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true }, 0) catch {
         std.Io.Dir.deleteFileAbsolute(compat.io(), pathz) catch {};
         alloc.free(path);
-        return .{ .fd = -1, .path = null };
+        return .{ .fd = -1, .w_fd = -1, .path = null };
     };
-    return .{ .fd = fd, .path = path };
+    const wfd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true }, 0) catch {
+        compat.posix.close(rfd);
+        std.Io.Dir.deleteFileAbsolute(compat.io(), pathz) catch {};
+        alloc.free(path);
+        return .{ .fd = -1, .w_fd = -1, .path = null };
+    };
+    return .{ .fd = rfd, .w_fd = wfd, .path = path };
 }
 
 /// The org registry record for one session: a single-line JSON file any
@@ -757,6 +761,15 @@ fn handleAsyncFrame(shell: *Shell, s: *Session, line: []const u8) !bool {
         s.tool = spawnToolChild(shell, cmd) catch
             return !writeFrame(s.w, ERR_RUN_FAILED);
         writeMeta(shell, s); // state → tool
+        // No pidfd (non-Linux or an old kernel): wait here and reply inline so
+        // the tool child cannot be parked forever. The prompt is degraded to
+        // synchronous for this run, matching the sync host's behavior.
+        if (s.tool) |tool| {
+            if (tool.pidfd < 0) {
+                s.tool = null;
+                if (!completeToolAndReply(shell, s, tool)) return true;
+            }
+        }
         return false;
     }
 
@@ -800,6 +813,7 @@ fn spawnToolChild(shell: *Shell, cmd: []const u8) !ToolChild {
             compat.posix.close(os.w);
             if (os.transcript_fd >= 0) compat.posix.close(os.transcript_fd);
             if (os.ctl_fd >= 0) compat.posix.close(os.ctl_fd);
+            if (os.ctl_w_fd >= 0) compat.posix.close(os.ctl_w_fd);
             if (os.tool) |ot| {
                 if (ot.pidfd >= 0) compat.posix.close(ot.pidfd);
                 compat.posix.close(ot.cap_fd);
@@ -823,16 +837,7 @@ fn spawnToolChild(shell: *Shell, cmd: []const u8) !ToolChild {
     }
 
     // === PARENT ===
-    return .{ .pid = pid, .pidfd = pidfdOpen(pid), .cap_fd = cap_fd };
-}
-
-fn pidfdOpen(pid: compat.posix.pid_t) compat.posix.fd_t {
-    // pidfd_open fds are CLOEXEC by default. Verified: the seccomp denylist
-    // blocks only pidfd_getfd, not pidfd_open.
-    const rc = std.os.linux.pidfd_open(pid, 0);
-    const signed: isize = @bitCast(rc);
-    if (signed < 0) return -1; // completion degrades to blocking waitpid
-    return @intCast(rc);
+    return .{ .pid = pid, .pidfd = compat.posix.pidfdOpen(pid), .cap_fd = cap_fd };
 }
 
 const ToolResult = struct { code: u8, out: []u8 };
@@ -885,14 +890,11 @@ fn replyResult(shell: *Shell, w: compat.posix.fd_t, code: u8, out: []const u8) b
     return writeFrame(w, frame.items);
 }
 
-/// A session's tool-child pidfd fired: reap it, audit the output, send the
-/// result frame the feat has been waiting on.
-fn finishTool(shell: *Shell, idx: usize) void {
+/// Reap a completed tool child, audit its output, reply to the feat and refresh
+/// the meta record. Returns false when the reply write failed (caller should
+/// end the session).
+fn completeToolAndReply(shell: *Shell, s: *Session, t: ToolChild) bool {
     const alloc = shell.allocator;
-    const s = &shell.sessions.items[idx];
-    const t = s.tool orelse return;
-    s.tool = null;
-
     const r = completeTool(shell, t);
     defer alloc.free(r.out);
 
@@ -900,11 +902,18 @@ fn finishTool(shell: *Shell, idx: usize) void {
     // capped inside the event) — no separate sanitize pass needed for the file
     logResult(shell, s.transcript_fd, r.code, r.out);
 
-    if (!replyResult(shell, s.w, r.code, r.out)) {
-        finishSession(shell, idx);
-    } else {
-        writeMeta(shell, s); // state → running (tool cleared)
-    }
+    if (!replyResult(shell, s.w, r.code, r.out)) return false;
+    writeMeta(shell, s); // state → running (tool cleared)
+    return true;
+}
+
+/// A session's tool-child pidfd fired: reap it, audit the output, send the
+/// result frame the feat has been waiting on.
+fn finishTool(shell: *Shell, idx: usize) void {
+    const s = &shell.sessions.items[idx];
+    const t = s.tool orelse return;
+    s.tool = null;
+    if (!completeToolAndReply(shell, s, t)) finishSession(shell, idx);
 }
 
 /// Dispatch a ready fd from the input poll: a session's pipe, its control
@@ -1252,6 +1261,7 @@ pub fn finishSession(shell: *Shell, idx: usize) void {
     s.ended = true;
     writeMeta(shell, &s);
     if (s.ctl_fd >= 0) compat.posix.close(s.ctl_fd);
+    if (s.ctl_w_fd >= 0) compat.posix.close(s.ctl_w_fd);
     if (s.ctl_path) |cp| {
         var pz: [std.fs.max_path_bytes]u8 = undefined;
         if (std.fmt.bufPrintSentinel(&pz, "{s}", .{cp}, 0)) |pathz| {
@@ -1427,10 +1437,10 @@ fn frameInt(v: std.json.Value, key: []const u8) ?i64 {
 fn writeFrame(fd: compat.posix.fd_t, bytes: []const u8) bool {
     var off: usize = 0;
     while (off < bytes.len) {
-        var pfd = [_]std.c.pollfd{.{ .fd = fd, .events = std.c.POLL.OUT, .revents = 0 }};
-        const prc = std.c.poll(&pfd, 1, WRITE_TIMEOUT_MS);
+        var pfd = [_]compat.posix.pollfd{.{ .fd = fd, .events = compat.posix.POLL.OUT, .revents = 0 }};
+        const prc = compat.posix.pollRaw(&pfd, WRITE_TIMEOUT_MS);
         if (prc <= 0) return false; // timeout or error: feat is wedged
-        if ((pfd[0].revents & std.c.POLL.OUT) == 0) return false;
+        if ((pfd[0].revents & compat.posix.POLL.OUT) == 0) return false;
         const k = compat.posix.write(fd, bytes[off..]) catch return false;
         if (k == 0) return false;
         off += k;

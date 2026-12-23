@@ -845,22 +845,11 @@ const TerminalSize = struct {
 };
 
 fn getTerminalSize(_: *Shell) TerminalSize {
-    const TIOCGWINSZ = if (@hasDecl(std.posix.system, "T")) std.posix.system.T.IOCGWINSZ else 0x5413;
-
-    const winsize = extern struct {
-        ws_row: u16,
-        ws_col: u16,
-        ws_xpixel: u16,
-        ws_ypixel: u16,
-    };
-
-    var ws: winsize = undefined;
-    const result = std.posix.system.ioctl(posix.STDOUT_FILENO, TIOCGWINSZ, @intFromPtr(&ws));
-
-    if (result == 0 and ws.ws_col > 0 and ws.ws_row > 0) {
-        return .{ .width = ws.ws_col, .height = ws.ws_row };
+    const ws = posix.ioctlWinsize(posix.STDOUT_FILENO) orelse
+        return .{ .width = 80, .height = 24 };
+    if (ws.col > 0 and ws.row > 0) {
+        return .{ .width = ws.col, .height = ws.row };
     }
-
     return .{ .width = 80, .height = 24 }; // fallback if ioctl fails
 }
 
@@ -1099,25 +1088,25 @@ fn readNextAction(self: *Shell) !Action {
     // one slot for stdin, then per session: its pipe fd, its control FIFO
     // (cross-process `session answer`/`kill`), and (if a tool run is in
     // flight) the tool child's pidfd
-    var pfds: [1 + 3 * session_mod.MAX_SESSIONS]std.c.pollfd = undefined;
-    pfds[0] = .{ .fd = std.posix.STDIN_FILENO, .events = std.c.POLL.IN, .revents = 0 };
+    var pfds: [1 + 3 * session_mod.MAX_SESSIONS]posix.pollfd = undefined;
+    pfds[0] = .{ .fd = posix.STDIN_FILENO, .events = posix.POLL.IN, .revents = 0 };
     var nfds: usize = 1;
     for (self.sessions.items) |*s| {
         if (nfds >= pfds.len) break;
-        pfds[nfds] = .{ .fd = s.r, .events = std.c.POLL.IN, .revents = 0 };
+        pfds[nfds] = .{ .fd = s.r, .events = posix.POLL.IN, .revents = 0 };
         nfds += 1;
         if (s.ctl_fd >= 0 and nfds < pfds.len) {
-            pfds[nfds] = .{ .fd = s.ctl_fd, .events = std.c.POLL.IN, .revents = 0 };
+            pfds[nfds] = .{ .fd = s.ctl_fd, .events = posix.POLL.IN, .revents = 0 };
             nfds += 1;
         }
         if (s.tool) |t| {
             if (t.pidfd >= 0 and nfds < pfds.len) {
-                pfds[nfds] = .{ .fd = t.pidfd, .events = std.c.POLL.IN, .revents = 0 };
+                pfds[nfds] = .{ .fd = t.pidfd, .events = posix.POLL.IN, .revents = 0 };
                 nfds += 1;
             }
         }
     }
-    const prc = std.c.poll(&pfds, @intCast(nfds), -1);
+    const prc = posix.pollRaw(pfds[0..nfds], -1);
     if (prc <= 0) return .none; // EINTR (SIGWINCH) or spurious wake — loop again
 
     if (nfds > 1) {
@@ -1133,7 +1122,7 @@ fn readNextAction(self: *Shell) !Action {
         }
         for (ready[0..nready]) |fd| session_mod.serviceFd(self, fd);
     }
-    if ((pfds[0].revents & std.c.POLL.IN) == 0) return .none;
+    if ((pfds[0].revents & posix.POLL.IN) == 0) return .none;
 
     var temp_buf: [1]u8 = undefined;
     const count = try compat.readAll(std.Io.File.stdin(), temp_buf[0..]);

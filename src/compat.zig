@@ -133,11 +133,18 @@ pub const posix = struct {
     pub const pid_t = std.posix.pid_t;
     pub const mode_t = std.posix.mode_t;
     pub const O = std.posix.O;
+    pub const F = system.F;
+    pub const FD_CLOEXEC = system.FD_CLOEXEC;
     pub const SIG = std.posix.SIG;
     pub const W = std.posix.W;
     pub const POLL = std.posix.POLL;
     pub const pollfd = std.posix.pollfd;
     pub const poll = std.posix.poll;
+    /// One raw libc poll() call: returns the ready count, 0 on timeout, or -1
+    /// (including EINTR) so callers can decide whether to retry.
+    pub fn pollRaw(fds: []pollfd, timeout_ms: i32) i32 {
+        return system.poll(fds.ptr, @intCast(fds.len), timeout_ms);
+    }
     pub const sigset_t = std.posix.sigset_t;
     pub const Sigaction = std.posix.Sigaction;
     pub const sigaction = std.posix.sigaction;
@@ -196,6 +203,12 @@ pub const posix = struct {
     pub const T = std.posix.T;
     pub const V = std.posix.V;
     pub const winsize = std.posix.winsize;
+    /// Query terminal dimensions through the target's TIOCGWINSZ ioctl table.
+    pub fn ioctlWinsize(fd: fd_t) ?winsize {
+        var ws: winsize = undefined;
+        if (std.posix.system.ioctl(fd, T.IOCGWINSZ, @intFromPtr(&ws)) != 0) return null;
+        return ws;
+    }
     pub const timeval = std.posix.timeval;
     pub const STDIN_FILENO = std.posix.STDIN_FILENO;
     pub const STDOUT_FILENO = std.posix.STDOUT_FILENO;
@@ -403,6 +416,15 @@ pub const posix = struct {
         }
     }
 
+    const mkfifo_libc = struct {
+        extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+    };
+
+    /// Create a FIFO (mkfifo(3)); portable POSIX wrapper around libc.
+    pub fn mkfifo(path: [*:0]const u8, mode: mode_t) bool {
+        return mkfifo_libc.mkfifo(path, mode) == 0;
+    }
+
     pub const FcntlError = error{
         Locked,
         FileBusy,
@@ -433,6 +455,11 @@ pub const posix = struct {
         }
     }
 
+    /// Mark `fd` close-on-exec (FD_CLOEXEC).
+    pub fn setCloexec(fd: fd_t) FcntlError!void {
+        _ = try fcntl(fd, @intCast(system.F.SETFD), @intCast(system.FD_CLOEXEC));
+    }
+
     /// Duplicate `fd` to a descriptor >= 10 with close-on-exec set.
     ///
     /// Used for the shell's internal fd bookkeeping (redirect backups, capture
@@ -440,8 +467,17 @@ pub const posix = struct {
     /// a backup parked at >=10 can never be clobbered by `3>file`, and CLOEXEC
     /// keeps it from leaking into any child the shell execs.
     pub fn dupHighCloexec(fd: fd_t) FcntlError!fd_t {
-        const F_DUPFD_CLOEXEC = 1030;
-        return @intCast(try fcntl(fd, F_DUPFD_CLOEXEC, 10));
+        if (@hasDecl(system.F, "DUPFD_CLOEXEC")) {
+            return @intCast(try fcntl(fd, @intCast(system.F.DUPFD_CLOEXEC), 10));
+        }
+        // POSIX fallback when a target's libc lacks F_DUPFD_CLOEXEC.
+        const copy = try fcntl(fd, @intCast(system.F.DUPFD), 10);
+        const copy_fd: fd_t = @intCast(copy);
+        setCloexec(copy_fd) catch |err| {
+            close(copy_fd);
+            return err;
+        };
+        return copy_fd;
     }
 
     pub const FStatError = error{ SystemResources, AccessDenied, BadFileDescriptor, Unexpected };
@@ -537,6 +573,16 @@ pub const posix = struct {
 
     pub fn getpid() pid_t {
         return system.getpid();
+    }
+
+    /// PID file descriptor for child-exit polling on Linux; -1 elsewhere so
+    /// callers fall back to waitpid without issuing a Linux-only syscall.
+    pub fn pidfdOpen(pid: pid_t) fd_t {
+        if (builtin.os.tag != .linux) return -1;
+        const rc = std.os.linux.pidfd_open(pid, 0);
+        const signed: isize = @bitCast(rc);
+        if (signed < 0) return -1;
+        return @intCast(rc);
     }
 
     /// Fill `buf` with cryptographically-strong random bytes. Used to make
