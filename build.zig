@@ -122,12 +122,12 @@ pub fn build(b: *std.Build) void {
         if (explicit.items.len == 0) std.debug.panic("-Dfeats={s} names no feat", .{feat_set});
         break :blk explicit.items;
     };
-    // Only `para` links libc, and only for execvp (PATH search + environ). Every
-    // other feat reaches the environment through feats/lib/feat.zig, which reads
-    // the startup std.process.Init.environ_map passed by the caller (no /proc).
+    // No feat links libc on Linux: each uses std.Io/std.process (spawn/search)
+    // and reaches the environment through feats/lib/feat.zig, which reads the
+    // startup std.process.Init.environ_map passed by the caller (no /proc).
     // bus_test and agent_test assert that property, so a regression fails loudly
     // instead of quietly re-growing a libc dependency.
-    const feat_libc = [_][]const u8{"para"};
+    const feat_libc = [_][]const u8{};
 
     const install_feats = b.step("install-feats", "Install the feat set (-Dfeats, -Dfeat-layout)");
     b.getInstallStep().dependOn(install_feats);
@@ -135,7 +135,6 @@ pub fn build(b: *std.Build) void {
     const test_feats = b.step("test-feats", "Run each feat's own unit tests");
 
     for (feat_names) |name| {
-        if (target.result.os.tag != .linux and std.mem.eql(u8, name, "gf")) continue;
         var needs_libc = false;
         for (feat_libc) |l| {
             if (std.mem.eql(u8, l, name)) needs_libc = true;

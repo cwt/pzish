@@ -28,7 +28,7 @@ FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats
 A="$T/agent"
 cp "$FEAT_BIN/agent/bin/agent" "$A" || { echo "FAIL: $FEAT_BIN/agent not built — run: zig build -Dfeats=all"; exit 1; }
 # It must stay libc-free. That used to be asserted by passing no -lc here; the
-# decision now lives in build.zig (only `para` links libc), so assert the
+# decision now lives in build.zig (no feat links libc on Linux), so assert the
 # property on the artefact instead.
 if command -v file >/dev/null 2>&1 && file "$A" | grep -q 'dynamically linked'; then
     echo "FAIL: agent links libc (it must not)"; exit 1

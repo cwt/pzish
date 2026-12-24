@@ -12,7 +12,6 @@
 //! 2 usage error.
 
 const std = @import("std");
-const linux = std.os.linux;
 const feat = @import("lib/feat.zig");
 const alloc = std.heap.page_allocator;
 
@@ -57,54 +56,33 @@ fn detect(tag: []const u8) ?Lang {
     return null;
 }
 
-// --- syscall-shaped helpers (match feats/team style) ------------------------
-fn toZ(buf: []u8, s: []const u8) ?[*:0]const u8 {
-    if (s.len >= buf.len) return null;
-    @memcpy(buf[0..s.len], s);
-    buf[s.len] = 0;
-    return @ptrCast(buf.ptr);
-}
-
-fn writeFd(fd: i32, bytes: []const u8) void {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const n: isize = @bitCast(linux.write(fd, bytes.ptr + off, bytes.len - off));
-        if (n <= 0) return;
-        off += @intCast(n);
-    }
-}
+// --- portable helpers --------------------------------------------------------
+var g_io: std.Io = undefined;
 
 fn out(bytes: []const u8) void {
-    writeFd(1, bytes);
+    _ = feat.writeFd(g_io, 1, bytes);
 }
 fn warn(bytes: []const u8) void {
-    writeFd(2, bytes);
+    _ = feat.writeFd(g_io, 2, bytes);
 }
 
-fn slurp(fd: i32, cap: usize) []u8 {
+fn readStreamCap(file: std.Io.File, cap: usize) []u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     var tmp: [65536]u8 = undefined;
     while (buf.items.len < cap) {
-        const n: isize = @bitCast(linux.read(fd, &tmp, tmp.len));
-        if (n <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch break;
+        const n = file.readStreaming(g_io, &.{tmp[0..]}) catch break;
+        if (n == 0) break;
+        buf.appendSlice(alloc, tmp[0..n]) catch break;
     }
     return buf.toOwnedSlice(alloc) catch &.{};
 }
 
 fn writeFileTrunc(path: []const u8, bytes: []const u8) bool {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return false;
-    const fd: isize = @bitCast(linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600));
-    if (fd < 0) return false;
-    defer _ = linux.close(@intCast(fd));
-    writeFd(@intCast(fd), bytes);
-    return true;
+    return feat.writeFileMode(g_io, path, bytes, 0o600);
 }
 
 fn unlinkPath(path: []const u8) void {
-    var z: [4096]u8 = undefined;
-    if (toZ(&z, path)) |p| _ = linux.unlink(p);
+    feat.unlink(g_io, path);
 }
 
 /// Is `name` an executable on PATH?
@@ -116,82 +94,56 @@ fn onPath(init: std.process.Init, name: []const u8) bool {
         if (dir.len == 0) continue;
         var buf: [4096]u8 = undefined;
         const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch continue;
-        var zb: [4096]u8 = undefined;
-        const z = toZ(&zb, full) orelse continue;
-        if (@as(isize, @bitCast(linux.access(z, 1))) == 0) return true; // X_OK
+        if (feat.pathExecutable(init.io, full)) return true;
     }
     return false;
 }
 
 const Run = struct { out: []u8, code: u8 };
 
-/// fork+exec `env timeout <n> <argv…>` capturing stdout+stderr merged. The child
-/// is a compiler, never the checked code.
+/// Spawn a checker with stdout+stderr captured, optionally under a timeout
+/// (handled by std.Io) and/or chdir'd into `cwd`. The child is a compiler, never
+/// the checked code; the parent's cwd is never touched.
 fn runChecker(init: std.process.Init, args: []const []const u8, timeout_s: u32) ?Run {
     return runCheckerIn(init, args, timeout_s, null);
 }
 
-/// Same, with the child chdir'd into `cwd` before exec (still under `timeout`).
-/// The parent's cwd is never touched.
+/// Same, with the child chdir'd into `cwd` before exec.
 fn runCheckerIn(init: std.process.Init, args: []const []const u8, timeout_s: u32, cwd: ?[]const u8) ?Run {
-    var cwdz_buf: [4096]u8 = undefined;
-    const cwdz: ?[*:0]const u8 = if (cwd) |d| (toZ(&cwdz_buf, d) orelse return null) else null;
-
-    var argv: [40]?[*:0]const u8 = undefined;
-    var held: [40][]u8 = undefined;
-    var nh: usize = 0;
+    var av: [40][]const u8 = undefined;
     var n: usize = 0;
-    const push = struct {
-        fn z(s: []const u8, h: [][]u8, nhp: *usize, av: []?[*:0]const u8, np: *usize) bool {
-            const dz = alloc.dupeSentinel(u8, s, 0) catch return false;
-            h[nhp.*] = dz;
-            nhp.* += 1;
-            av[np.*] = dz.ptr;
-            np.* += 1;
-            return true;
-        }
-    }.z;
-    defer for (held[0..nh]) |h| alloc.free(h);
-
-    if (!push("env", &held, &nh, &argv, &n)) return null;
-    if (timeout_s > 0) {
-        if (!push("timeout", &held, &nh, &argv, &n)) return null;
-        var tb: [16]u8 = undefined;
-        const ts = std.fmt.bufPrint(&tb, "{d}", .{timeout_s}) catch return null;
-        if (!push(ts, &held, &nh, &argv, &n)) return null;
+    for (args) |a| {
+        if (n >= av.len) return null;
+        av[n] = a;
+        n += 1;
     }
-    for (args) |a| if (n >= argv.len - 1 or !push(a, &held, &nh, &argv, &n)) return null;
-    argv[n] = null;
-    const argvz: [*:null]const ?[*:0]const u8 = argv[0..n :null];
-
-    var fds: [2]i32 = undefined;
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{}))) < 0) return null;
-    const pid: isize = @bitCast(linux.fork());
-    if (pid < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
-        return null;
-    }
-    if (pid == 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.dup2(fds[1], 1);
-        _ = linux.dup2(fds[1], 2);
-        _ = linux.close(fds[1]);
-        // the parent verified the dir is enterable; a failure here is still
-        // surfaced as a distinct exit (126) rather than a blank build failure.
-        if (cwdz) |d| if (@as(isize, @bitCast(linux.chdir(d))) < 0) linux.exit(126);
-        // The checker inherits this process's environment block, taken from the
-        // startup data Zig already holds — no libc environ needed.
-        _ = linux.execve("/usr/bin/env", argvz, init.minimal.environ.block.slice.ptr);
-        linux.exit(127);
-    }
-    _ = linux.close(fds[1]);
-    const data = slurp(fds[0], MAX_IN);
-    _ = linux.close(fds[0]);
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
-    const code: u8 = if ((status & 0x7f) != 0) 128 else @intCast((status >> 8) & 0xff);
-    return .{ .out = data, .code = code };
+    const timeout: std.Io.Timeout = if (timeout_s > 0)
+        .{ .duration = .{ .raw = .fromSeconds(@intCast(timeout_s)), .clock = .awake } }
+    else
+        .none;
+    const result = std.process.run(alloc, init.io, .{
+        .argv = av[0..n],
+        .cwd = if (cwd) |d| .{ .path = d } else .inherit,
+        .stdout_limit = .limited(MAX_IN),
+        .stderr_limit = .limited(MAX_IN),
+        .timeout = timeout,
+    }) catch |err| switch (err) {
+        error.Timeout => {
+            const empty = alloc.alloc(u8, 0) catch return null;
+            return .{ .out = empty, .code = 124 };
+        },
+        else => return null,
+    };
+    defer alloc.free(result.stdout);
+    defer alloc.free(result.stderr);
+    const combined = alloc.alloc(u8, result.stdout.len + result.stderr.len) catch return null;
+    @memcpy(combined[0..result.stdout.len], result.stdout);
+    @memcpy(combined[result.stdout.len..], result.stderr);
+    const code: u8 = switch (result.term) {
+        .exited => |c| c,
+        else => 128,
+    };
+    return .{ .out = combined, .code = code };
 }
 
 /// Compile-check `code` as language `l`. Returns exit 0 (ok) / 1 (fail); prints
@@ -231,18 +183,19 @@ fn proofHole(l: Lang, code: []const u8) ?[]const u8 {
 fn check(init: std.process.Init, l: Lang, code: []const u8) u8 {
     const sp = spec(l);
     const home = feat.env(init.environ_map, "HOME") orelse "/tmp";
-    const pid = linux.getpid();
-    const path = std.fmt.allocPrint(alloc, "{s}/.zish-verify-{d}.{s}", .{ home, pid, sp.ext }) catch return 2;
+    var tag_buf: [16]u8 = undefined;
+    const tag = feat.randomHex(init.io, &tag_buf) orelse return 2;
+    const path = std.fmt.allocPrint(alloc, "{s}/.zish-verify-{s}.{s}", .{ home, tag, sp.ext }) catch return 2;
     defer alloc.free(path);
-    if (!writeFileTrunc(path, code)) {
+    if (!feat.writeFileMode(init.io, path, code, 0o600)) {
         warn("verify: cannot write temp file\n");
         return 2;
     }
-    defer unlinkPath(path);
-    const rmeta = std.fmt.allocPrint(alloc, "{s}/.zish-verify-{d}.rmeta", .{ home, pid }) catch (alloc.dupe(u8, "/tmp/zv.rmeta") catch "/tmp/zv.rmeta");
+    defer feat.unlink(init.io, path);
+    const rmeta = std.fmt.allocPrint(alloc, "{s}/.zish-verify-{s}.rmeta", .{ home, tag }) catch (alloc.dupe(u8, "/tmp/zv.rmeta") catch "/tmp/zv.rmeta");
     defer alloc.free(rmeta);
-    defer unlinkPath(rmeta);
-    const od = std.fmt.allocPrint(alloc, "{s}/.zish-verify-{d}.out", .{ home, pid }) catch (alloc.dupe(u8, "/tmp") catch "/tmp");
+    defer feat.unlink(init.io, rmeta);
+    const od = std.fmt.allocPrint(alloc, "{s}/.zish-verify-{s}.out", .{ home, tag }) catch (alloc.dupe(u8, "/tmp") catch "/tmp");
     defer alloc.free(od);
 
     // proof oracles can be slow (Kani model-checking, Lean elaboration) — give
@@ -321,95 +274,65 @@ const Walker = struct {
         return .{ .fail = kind, .path = p, .detail = detail };
     }
 
-    /// Scan one `.lean` file open as `fd` (consumed). Null = clean.
-    fn scanFile(w: *Walker, fd: i32) ?Scan {
-        defer _ = linux.close(fd);
-        var st: linux.Statx = undefined;
-        if (@as(isize, @bitCast(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st))) < 0)
-            return w.fail(.inconclusive, "cannot stat source file");
-        if (!st.mask.TYPE or !linux.S.ISREG(st.mode)) return w.fail(.inconclusive, "not a regular file");
-        const data = slurp(fd, LAKE_MAX_FILE);
+    /// Scan one `.lean` file open as `file` (consumed). Null = clean.
+    fn scanFile(w: *Walker, file: std.Io.File) ?Scan {
+        defer file.close(g_io);
+        const st = file.stat(g_io) catch return w.fail(.inconclusive, "cannot stat source file");
+        if (st.kind != .file) return w.fail(.inconclusive, "not a regular file");
+        if (st.size >= LAKE_MAX_FILE) return w.fail(.inconclusive, "file too large to scan");
+        const data = readStreamCap(file, LAKE_MAX_FILE);
         defer alloc.free(data);
         if (data.len >= LAKE_MAX_FILE) return w.fail(.inconclusive, "file too large to scan");
         if (proofHole(.lean, data)) |tok| return w.fail(.hole, tok);
         return null;
     }
 
-    /// Walk the directory open as `dfd` (consumed). Null = clean.
-    fn walkDir(w: *Walker, dfd: i32, depth: usize) ?Scan {
-        defer _ = linux.close(dfd);
+    /// Walk the directory open as `dir` (consumed). Null = clean.
+    fn walkDir(w: *Walker, dir: std.Io.Dir, depth: usize) ?Scan {
+        defer dir.close(g_io);
         if (depth > LAKE_MAX_DEPTH) return w.fail(.inconclusive, "directory nesting too deep (symlink cycle?)");
-        var buf: [32768]u8 align(@alignOf(linux.dirent64)) = undefined;
-        while (true) {
-            const rc: isize = @bitCast(linux.getdents64(dfd, &buf, buf.len));
-            if (rc < 0) return w.fail(.inconclusive, "cannot list directory");
-            if (rc == 0) return null;
-            const got: usize = @intCast(rc);
-            var off: usize = 0;
-            while (off < got) {
-                const ent: *linux.dirent64 = @ptrCast(@alignCast(buf[off..].ptr));
-                const reclen: usize = ent.reclen;
-                if (reclen == 0 or off + reclen > got) return w.fail(.inconclusive, "malformed directory entry");
-                const name_start = off + @offsetOf(linux.dirent64, "name");
-                const name = std.mem.sliceTo(buf[name_start .. off + reclen], 0);
-                off += reclen;
-                if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-                // .lake is the dep/build tree (not ours); .git is never sources.
-                if (std.mem.eql(u8, name, ".lake") or std.mem.eql(u8, name, ".git")) continue;
+        var it = dir.iterate();
+        while (it.next(g_io) catch return w.fail(.inconclusive, "cannot list directory")) |entry| {
+            const name = entry.name;
+            if (std.mem.eql(u8, name, ".lake") or std.mem.eql(u8, name, ".git")) continue;
 
-                w.visits += 1;
-                if (w.visits > LAKE_MAX_VISITS) return w.fail(.inconclusive, "too many entries (symlink cycle?)");
-                const saved = w.rel_len;
-                defer w.rel_len = saved;
-                if (!w.push(name)) return w.fail(.inconclusive, "path too long");
-                var nz: [4096]u8 = undefined;
-                const namez = toZ(&nz, name) orelse return w.fail(.inconclusive, "name too long");
+            w.visits += 1;
+            if (w.visits > LAKE_MAX_VISITS) return w.fail(.inconclusive, "too many entries (symlink cycle?)");
+            const saved = w.rel_len;
+            defer w.rel_len = saved;
+            if (!w.push(name)) return w.fail(.inconclusive, "path too long");
 
-                // A directory (or symlink to one): descend. Symlinks are followed
-                // because lake follows them — a hole behind a link is still a hole;
-                // cycles trip the depth/visit caps and fail closed.
-                const is_dir_hint = ent.type == linux.DT.DIR or ent.type == linux.DT.LNK or ent.type == linux.DT.UNKNOWN;
-                if (is_dir_hint) {
-                    const sub: isize = @bitCast(linux.openat(dfd, namez, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0));
-                    if (sub >= 0) {
-                        if (w.walkDir(@intCast(sub), depth + 1)) |s| return s;
-                        continue;
-                    }
-                    const err = linux.errno(@as(usize, @bitCast(sub)));
-                    if (err != .NOTDIR) return w.fail(.inconclusive, "cannot open directory");
-                    // ENOTDIR: a non-directory; fall through to the file check.
-                }
-                if (!std.mem.endsWith(u8, name, ".lean")) continue;
-                // Only a regular file is scannable: opening a FIFO named X.lean
-                // would block forever (this scan is not under `timeout`), and a
-                // device/socket is not a source. NONBLOCK makes the open itself
-                // never block; the type check is then done on the opened fd (not
-                // by path) so nothing can be swapped in between. Symlinks are
-                // followed, as lake does.
-                const ffd: isize = @bitCast(linux.openat(dfd, namez, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NONBLOCK = true }, 0));
-                if (ffd < 0) return w.fail(.inconclusive, "cannot read source file");
-                if (w.scanFile(@intCast(ffd))) |s| return s;
+            // Follow symlinks (lake does), but never open a FIFO/device: stat
+            // first and only open regular files. Cycles trip the depth/visit
+            // caps and fail closed.
+            const st = dir.statFile(g_io, name, .{ .follow_symlinks = true }) catch {
+                if (std.mem.endsWith(u8, name, ".lean")) return w.fail(.inconclusive, "cannot read source file");
+                continue;
+            };
+            if (st.kind == .directory) {
+                const sub = dir.openDir(g_io, name, .{ .iterate = true }) catch return w.fail(.inconclusive, "cannot open directory");
+                if (w.walkDir(sub, depth + 1)) |s| return s;
+                continue;
             }
+            if (!std.mem.endsWith(u8, name, ".lean")) continue;
+            if (st.kind != .file) return w.fail(.inconclusive, "not a regular file");
+            const file = dir.openFile(g_io, name, .{ .mode = .read_only, .follow_symlinks = true }) catch return w.fail(.inconclusive, "cannot read source file");
+            if (w.scanFile(file)) |s| return s;
         }
+        return null;
     }
 };
 
 /// Hole-scan every own-source `.lean` under `root`. Null = clean and conclusive.
 fn lakeHoleScan(root: []const u8) ?Scan {
     var w = Walker{};
-    var z: [4096]u8 = undefined;
-    const rz = toZ(&z, root) orelse return w.fail(.inconclusive, "path too long");
-    const dfd: isize = @bitCast(linux.open(rz, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0));
-    if (dfd < 0) return w.fail(.inconclusive, "cannot open project directory");
-    return w.walkDir(@intCast(dfd), 0);
+    const dir = std.Io.Dir.cwd().openDir(g_io, root, .{ .iterate = true }) catch return w.fail(.inconclusive, "cannot open project directory");
+    return w.walkDir(dir, 0);
 }
-
 fn fileExists(dir: []const u8, name: []const u8) bool {
     var buf: [4096]u8 = undefined;
     const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch return false;
-    var zb: [4096]u8 = undefined;
-    const z = toZ(&zb, full) orelse return false;
-    return @as(isize, @bitCast(linux.access(z, 0))) == 0; // F_OK
+    return feat.pathExists(g_io, full);
 }
 
 /// `verify lake <dir>`: 2 usage / 1 hole-or-inconclusive-or-build-fail /
@@ -486,6 +409,7 @@ pub fn main(init: std.process.Init) u8 {
     // Full Init installs a no-op SIGPIPE handler; a filter must die on a closed
     // stdout like every other CLI, so restore the default before doing anything.
     feat.restoreSigpipe();
+    g_io = init.io;
     return run(init);
 }
 
@@ -521,7 +445,7 @@ fn run(init: std.process.Init) u8 {
         warn(std.fmt.bufPrint(&b, "verify: no checker for language '{s}'\n", .{sub}) catch "verify: unknown language\n");
         return 3; // skip, not a compile failure
     };
-    const code = slurp(0, MAX_IN);
+    const code = readStreamCap(std.Io.File.stdin(), MAX_IN);
     defer alloc.free(code);
     if (std.mem.trim(u8, code, " \t\r\n").len == 0) {
         warn("verify: no code on stdin\n");

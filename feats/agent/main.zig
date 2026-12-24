@@ -30,17 +30,12 @@
 //! session protocol (one run in flight — tool calls execute sequentially).
 
 const std = @import("std");
-const linux = std.os.linux;
 const feat = @import("lib/feat.zig");
 
-/// The environment block the kernel handed us, for `execve` to pass on verbatim
-/// (a child inherits it). `start.zig` captures envp off the initial stack for
-/// the libc and freestanding start paths alike, so this replaces the libc
-/// symbol `std.c.environ`. Looking a variable *up* is `feat.env`'s job; nothing
-/// here reads this directly. Set at the top of `main`.
-var child_envp: [*:null]const ?[*:0]const u8 = @ptrCast(&[1]?[*:0]const u8{null});
-/// Startup environment map; set once in main. `getEnv` borrows from it.
+/// Startup environment map and io; set once in main. `getEnv` borrows from the
+/// map; our frame/output/file helpers use the shared process io.
 var env_map: ?*const std.process.Environ.Map = null;
+var g_io: std.Io = undefined;
 
 const DEFAULT_MODEL = "deepseek/deepseek-v4-flash-0731";
 const ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
@@ -264,13 +259,7 @@ fn buildRequest(model: []const u8, history: []const Message, tools: []const u8) 
 // ===========================================================================
 
 fn emit(s: []const u8) void {
-    var off: usize = 0;
-    while (off < s.len) {
-        const rc = linux.write(1, s.ptr + off, s.len - off);
-        const sr: isize = @bitCast(rc);
-        if (sr <= 0) return;
-        off += @intCast(sr);
-    }
+    _ = feat.writeFd(g_io, 1, s);
 }
 
 fn emitFrame(comptime kind: []const u8, text: []const u8) void {
@@ -289,9 +278,7 @@ fn say(text: []const u8) void {
 fn readLine(buf: []u8) usize {
     var n: usize = 0;
     while (n < buf.len) {
-        const rc = linux.read(0, buf.ptr + n, 1);
-        const sr: isize = @bitCast(rc);
-        if (sr <= 0) break;
+        if (feat.readStdin(g_io, buf[n .. n + 1]) == 0) break;
         const c = buf[n];
         n += 1;
         if (c == '\n') break;
@@ -316,9 +303,7 @@ fn runCommand(command: []const u8) ?RunResult {
     defer line.deinit(alloc);
     var one: [1]u8 = undefined;
     while (line.items.len < RESULT_CAP + 4096) {
-        const rc = linux.read(0, &one, 1);
-        const sr: isize = @bitCast(rc);
-        if (sr <= 0) return null;
+        if (feat.readStdin(g_io, &one) == 0) return null;
         if (one[0] == '\n') break;
         line.append(alloc, one[0]) catch return null;
     }
@@ -375,45 +360,16 @@ fn objInt(v: std.json.Value, key: []const u8) ?i64 {
     };
 }
 
-/// Read a whole file via raw syscalls (no libc, no Io interface).
+const MAX_FILE = 64 * 1024 * 1024;
+
+/// Read a whole file through the shared Io layer. Null on any failure.
 fn readFileAlloc(path: []const u8) ?[]u8 {
-    var pathz: [4096]u8 = undefined;
-    if (path.len >= pathz.len) return null;
-    @memcpy(pathz[0..path.len], path);
-    pathz[path.len] = 0;
-    const fd_rc = linux.open(@ptrCast(&pathz), .{ .ACCMODE = .RDONLY }, 0);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return null;
-    defer _ = linux.close(@intCast(fd));
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [4096]u8 = undefined;
-    while (true) {
-        const rc = linux.read(@intCast(fd), &tmp, tmp.len);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch return null;
-    }
-    return buf.toOwnedSlice(alloc) catch null;
+    return feat.readFile(alloc, g_io, path, MAX_FILE) catch null;
 }
 
-/// Write `bytes` to `path` with mode 0600 via raw syscalls. Returns success.
+/// Write `bytes` to `path` with mode 0600. Returns success.
 fn writeFile600(path: []const u8, bytes: []const u8) bool {
-    var pathz: [4096]u8 = undefined;
-    if (path.len >= pathz.len) return false;
-    @memcpy(pathz[0..path.len], path);
-    pathz[path.len] = 0;
-    const fd_rc = linux.open(@ptrCast(&pathz), .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return false;
-    defer _ = linux.close(@intCast(fd));
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const rc = linux.write(@intCast(fd), bytes.ptr + off, bytes.len - off);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) return false;
-        off += @intCast(n);
-    }
-    return true;
+    return feat.writeFileMode(g_io, path, bytes, 0o600);
 }
 
 /// The real transport: POST `request` to OpenRouter via curl. The API key
@@ -423,7 +379,7 @@ fn writeFile600(path: []const u8, bytes: []const u8) bool {
 fn fetchCurl(io: std.Io, home: []const u8, endpoint: []const u8, key: []const u8, request: []const u8) ?HttpReply {
     // pid-suffixed so concurrent agent sessions never clobber each other's
     // request files; all three are unlinked before returning.
-    const pid = linux.getpid();
+    const pid = feat.currentPid();
     var cfg_buf: [4096]u8 = undefined;
     var body_buf: [4096]u8 = undefined;
     var out_buf: [4096]u8 = undefined;
@@ -452,29 +408,21 @@ fn fetchCurl(io: std.Io, home: []const u8, endpoint: []const u8, key: []const u8
     // curl argv: no secret here. -w writes the status code to stdout after the
     // body is written to the -o file, so we read status and body separately.
     var data_arg: [4096]u8 = undefined;
-    const data = std.fmt.bufPrintSentinel(&data_arg, "@{s}", .{body_path}, 0) catch return null;
-    var cfg_argz: [4096]u8 = undefined;
-    const cfgz = std.fmt.bufPrintSentinel(&cfg_argz, "{s}", .{cfg_path}, 0) catch return null;
-    var out_argz: [4096]u8 = undefined;
-    const outz = std.fmt.bufPrintSentinel(&out_argz, "{s}", .{out_path}, 0) catch return null;
-    var ep_argz: [4096]u8 = undefined;
-    const epz = std.fmt.bufPrintSentinel(&ep_argz, "{s}", .{endpoint}, 0) catch return null;
-    var to_argz: [8]u8 = undefined;
-    const toz = std.fmt.bufPrintSentinel(&to_argz, "{s}", .{timeoutStr(io)}, 0) catch return null;
-
-    const argv = [_:null]?[*:0]const u8{
-        "env", "curl", "-sS", "--max-time", toz.ptr,
-        "--config", cfgz.ptr,
+    const data = std.fmt.bufPrint(&data_arg, "@{s}", .{body_path}) catch return null;
+    var av: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer av.deinit(alloc);
+    av.appendSlice(alloc, &.{
+        "env", "curl", "-sS", "--max-time", timeoutStr(io),
+        "--config", cfg_path,
         "-H",       "Content-Type: application/json",
         "-X",       "POST",
-        "--data",   data.ptr,
-        "-o",       outz.ptr,
+        "--data",   data,
+        "-o",       out_path,
         "-w",       "%{http_code}",
-        epz.ptr,
-        null,
-    };
+        endpoint,
+    }) catch return null;
 
-    const status_str = execCapture(&argv) orelse return null;
+    const status_str = execCaptureArgs(av.items) orelse return null;
     defer alloc.free(status_str);
     const status = std.fmt.parseInt(u32, std.mem.trim(u8, status_str, " \t\r\n"), 10) catch 0;
     const body = readFileAlloc(out_path) orelse dupe("");
@@ -482,44 +430,7 @@ fn fetchCurl(io: std.Io, home: []const u8, endpoint: []const u8, key: []const u8
 }
 
 fn unlinkPath(path: []const u8) void {
-    var z: [4096]u8 = undefined;
-    if (path.len >= z.len) return;
-    @memcpy(z[0..path.len], path);
-    z[path.len] = 0;
-    _ = linux.unlink(@ptrCast(&z));
-}
-
-/// fork+exec `argv[0]` via /usr/bin/env, capturing its stdout. Raw syscalls.
-fn execCapture(argv: [*:null]const ?[*:0]const u8) ?[]u8 {
-    var fds: [2]i32 = undefined;
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{}))) < 0) return null;
-    const pid_rc = linux.fork();
-    const pid: isize = @bitCast(pid_rc);
-    if (pid < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
-        return null;
-    }
-    if (pid == 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.dup2(fds[1], 1);
-        _ = linux.close(fds[1]);
-        _ = linux.execve("/usr/bin/env", argv, child_envp);
-        linux.exit(127);
-    }
-    _ = linux.close(fds[1]);
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [4096]u8 = undefined;
-    while (true) {
-        const rc = linux.read(fds[0], &tmp, tmp.len);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch break;
-    }
-    _ = linux.close(fds[0]);
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
-    return buf.toOwnedSlice(alloc) catch null;
+    feat.unlink(g_io, path);
 }
 
 // ===========================================================================
@@ -544,38 +455,38 @@ pub fn main(init: std.process.Init) void {
     // verbatim) are captured once, not a service with a lifetime.
     const io = init.io;
     env_map = init.environ_map;
-    child_envp = @ptrCast(init.minimal.environ.block.slice.ptr);
+    g_io = io;
     const args = init.minimal.args;
     // Judge mode is a plain one-shot invocation (gf/steward/benchmark exec the
     // binary directly): no session host, no hello frame, no session frames.
     // Branch before the handshake the model loop needs.
     if (hasJudgeFlag(args)) {
-        linux.exit(runJudge(io, args));
+        std.process.exit(runJudge(io, args));
     }
     // --ask: one-shot plain-text completion (no tools, no session frames). This
     // is the seam a plain caller like `team` drives — `agent --ask <prompt>` →
     // the model's text on stdout — without speaking the session frame protocol.
     if (hasAskFlag(args)) {
-        linux.exit(runAsk(io, args));
+        std.process.exit(runAsk(io, args));
     }
     // captain: the conversational front. `agent captain --thread <file> <msg>` —
     // holds a topic thread (OpenAI messages in a JSONL file), runs the tool loop
     // with the captain tool-set (dispatch_team, ask_human), appends the turn back.
     // No session host, no hello frame — it forks its tools directly.
     if (hasCaptainFlag(args)) {
-        linux.exit(runCaptain(io, args));
+        std.process.exit(runCaptain(io, args));
     }
     // solo: a self-contained tool-using worker (loop + local run_command). No
     // session host — used by `team` to give workers real tools.
     if (hasSoloFlag(args)) {
-        linux.exit(runSolo(io, args));
+        std.process.exit(runSolo(io, args));
     }
     // edit: a region filter. `agent edit "<instruction>"` reads a snippet on
     // stdin, applies the instruction, writes the result on stdout. Meant to be
     // driven from an editor (vim `:'<,'>!agent edit "..."`) so the human keeps
     // driving and the model only touches the handed-over region.
     if (hasEditFlag(args)) {
-        linux.exit(runEdit(io, args));
+        std.process.exit(runEdit(io, args));
     }
 
     // consume the hello frame (protocol v0.2+); we do not gate on caps here —
@@ -790,8 +701,7 @@ fn fetchWithBackoff(io: std.Io, mock: *?Mock, home: []const u8, endpoint: []cons
 }
 
 fn sleepMs(ms: u64) void {
-    var ts = linux.timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
-    _ = linux.nanosleep(&ts, &ts);
+    feat.sleepMs(g_io, ms);
 }
 
 /// Look up an environment variable (HOME, ZISH_AGENT_*, OLLAMA_HOST) from the
@@ -901,13 +811,7 @@ const JudgeCfg = struct {
 };
 
 fn warn(s: []const u8) void {
-    var off: usize = 0;
-    while (off < s.len) {
-        const rc = linux.write(2, s.ptr + off, s.len - off);
-        const sr: isize = @bitCast(rc);
-        if (sr <= 0) return;
-        off += @intCast(sr);
-    }
+    _ = feat.writeFd(g_io, 2, s);
 }
 
 fn hasJudgeFlag(args: std.process.Args) bool {
@@ -1208,14 +1112,9 @@ fn readAllStdin() []u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     var tmp: [65536]u8 = undefined;
     while (buf.items.len < 8 << 20) {
-        const rc = linux.read(0, &tmp, tmp.len);
-        const n: isize = @bitCast(rc);
-        if (n < 0) {
-            if (-n == @intFromEnum(linux.E.INTR)) continue;
-            break;
-        }
-        if (n == 0) break; // EOF
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch break;
+        const n = feat.readStdin(g_io, &tmp);
+        if (n == 0) break;
+        buf.appendSlice(alloc, tmp[0..n]) catch break;
     }
     return buf.toOwnedSlice(alloc) catch "";
 }
@@ -1372,89 +1271,38 @@ fn hasCaptainFlag(args: std.process.Args) bool {
 }
 
 fn nowMs() i64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.REALTIME, &ts);
-    return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
+    return feat.realMs(g_io);
 }
 
 fn appendFile(path: []const u8, bytes: []const u8) bool {
-    var z: [4096]u8 = undefined;
-    if (path.len >= z.len) return false;
-    @memcpy(z[0..path.len], path);
-    z[path.len] = 0;
-    const fd: isize = @bitCast(linux.open(@ptrCast(&z), .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o600));
-    if (fd < 0) return false;
-    defer _ = linux.close(@intCast(fd));
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const n: isize = @bitCast(linux.write(@intCast(fd), bytes.ptr + off, bytes.len - off));
-        if (n <= 0) return false;
-        off += @intCast(n);
-    }
-    return true;
+    return feat.appendFile(g_io, path, bytes, 0o600);
 }
 
-/// fork+exec `env <args...>` detached (stdio → /dev/null), no wait. Returns the
+/// Spawn `env <args...>` detached (stdio → /dev/null), no wait. Returns the
 /// child pid = the team run's id (it execs team directly; team traces to <pid>).
 fn spawnDetached(args: []const []const u8) ?i32 {
-    var argv: [48]?[*:0]const u8 = undefined;
-    var held: [48][]u8 = undefined;
-    var nh: usize = 0;
-    var n: usize = 0;
-    defer for (held[0..nh]) |h| alloc.free(h);
-    const dz = alloc.dupeSentinel(u8, "env", 0) catch return null;
-    held[nh] = dz;
-    nh += 1;
-    argv[n] = dz.ptr;
-    n += 1;
-    for (args) |a| {
-        if (n >= argv.len - 1) return null;
-        const z = alloc.dupeSentinel(u8, a, 0) catch return null;
-        held[nh] = z;
-        nh += 1;
-        argv[n] = z.ptr;
-        n += 1;
-    }
-    argv[n] = null;
-    const argvz: [*:null]const ?[*:0]const u8 = argv[0..n :null];
-    const pid: isize = @bitCast(linux.fork());
-    if (pid < 0) return null;
-    if (pid == 0) {
-        const nfd: isize = @bitCast(linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0));
-        if (nfd >= 0) {
-            _ = linux.dup2(@intCast(nfd), 0);
-            _ = linux.dup2(@intCast(nfd), 1);
-            _ = linux.dup2(@intCast(nfd), 2);
-        }
-        _ = linux.execve("/usr/bin/env", argvz, child_envp);
-        linux.exit(127);
-    }
-    return @intCast(pid);
+    var av: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer av.deinit(alloc);
+    av.append(alloc, "env") catch return null;
+    for (args) |a| av.append(alloc, a) catch return null;
+    const child = std.process.spawn(g_io, .{
+        .argv = av.items,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return null;
+    const pid: i32 = if (child.id) |p| @intCast(p) else return null;
+    return pid;
 }
 
-/// fork+exec `env <args...>`, capture stdout, wait. Dynamic-argv wrapper.
+/// Run `env <args...>`, capture stdout, wait. Dynamic-argv wrapper.
 fn execCaptureArgs(args: []const []const u8) ?[]u8 {
-    var argv: [48]?[*:0]const u8 = undefined;
-    var held: [48][]u8 = undefined;
-    var nh: usize = 0;
-    var n: usize = 0;
-    defer for (held[0..nh]) |h| alloc.free(h);
-    const dz = alloc.dupeSentinel(u8, "env", 0) catch return null;
-    held[nh] = dz;
-    nh += 1;
-    argv[n] = dz.ptr;
-    n += 1;
-    for (args) |a| {
-        if (n >= argv.len - 1) return null;
-        const z = alloc.dupeSentinel(u8, a, 0) catch return null;
-        held[nh] = z;
-        nh += 1;
-        argv[n] = z.ptr;
-        n += 1;
-    }
-    argv[n] = null;
-    const argvz: [*:null]const ?[*:0]const u8 = argv[0..n :null];
-    return execCapture(argvz);
+    var av: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer av.deinit(alloc);
+    av.append(alloc, "env") catch return null;
+    for (args) |a| av.append(alloc, a) catch return null;
+    const r = feat.runCapture(g_io, alloc, av.items, .{ .cap = 16 * 1024 * 1024 }) orelse return null;
+    return r.out;
 }
 
 /// The last synth_done answer from a team run's trace, or null if unfinished.
@@ -1807,42 +1655,14 @@ fn soloMaxTurns(io: std.Io) usize {
     return resolveMaxTurns(io, null, 12);
 }
 
-/// run_command executed locally: fork+exec `sh -c <command>`, merge stdout+stderr,
+/// run_command executed locally: spawn `sh -c <command>`, merge stdout+stderr,
 /// capture (bounded read), return {code, out}. No session host involved.
 fn runCommandLocal(command: []const u8) ?RunResult {
-    var argv = [_:null]?[*:0]const u8{ "env", "sh", "-c", undefined, null };
-    const cz = alloc.dupeSentinel(u8, command, 0) catch return null;
-    defer alloc.free(cz);
-    argv[3] = cz.ptr;
-    var fds: [2]i32 = undefined;
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{}))) < 0) return null;
-    const pid: isize = @bitCast(linux.fork());
-    if (pid < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
-        return null;
-    }
-    if (pid == 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.dup2(fds[1], 1);
-        _ = linux.dup2(fds[1], 2); // merge stderr — compiler/checker errors matter
-        _ = linux.close(fds[1]);
-        _ = linux.execve("/usr/bin/env", &argv, child_envp);
-        linux.exit(127);
-    }
-    _ = linux.close(fds[1]);
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [65536]u8 = undefined;
-    while (buf.items.len < RESULT_CAP) {
-        const r: isize = @bitCast(linux.read(fds[0], &tmp, tmp.len));
-        if (r <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(r)]) catch break;
-    }
-    _ = linux.close(fds[0]);
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
-    const code: i64 = if ((status & 0x7f) != 0) 128 else @intCast((status >> 8) & 0xff);
-    return .{ .code = code, .out = buf.toOwnedSlice(alloc) catch dupe("") };
+    const r = feat.runCapture(g_io, alloc, &.{ "env", "sh", "-c", command }, .{
+        .merge_err = true,
+        .cap = RESULT_CAP,
+    }) orelse return null;
+    return .{ .code = r.code, .out = r.out };
 }
 
 fn usageOf(body: []const u8) struct { pt: i64, ct: i64 } {

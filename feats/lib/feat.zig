@@ -42,6 +42,7 @@
 //! leak that actually accumulates.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// Exit codes the feat convention pins (feat-spec §5): 0 success, 1 general
 /// error, 2 usage error. Feats should not invent others.
@@ -186,6 +187,344 @@ pub fn readFile(alloc: std.mem.Allocator, io: std.Io, path: []const u8, limit: u
     return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limit));
 }
 
+/// Write `bytes` to `path`, creating or truncating it with `mode`.
+/// Returns false on any failure (callers report the failure themselves).
+pub fn writeFileMode(io: std.Io, path: []const u8, bytes: []const u8, mode: std.posix.mode_t) bool {
+    const file = std.Io.Dir.cwd().createFile(io, path, .{
+        .truncate = true,
+        .permissions = .fromMode(mode),
+    }) catch return false;
+    defer file.close(io);
+    file.writeStreamingAll(io, bytes) catch return false;
+    return true;
+}
+
+/// Append `bytes` to `path`, creating it with `mode` when absent.
+pub fn appendFile(io: std.Io, path: []const u8, bytes: []const u8, mode: std.posix.mode_t) bool {
+    const file = std.Io.Dir.cwd().createFile(io, path, .{
+        .truncate = false,
+        .permissions = .fromMode(mode),
+    }) catch return false;
+    defer file.close(io);
+    const end = file.length(io) catch 0;
+    file.writePositionalAll(io, bytes, end) catch return false;
+    return true;
+}
+
+/// Create `path` and any missing parents, using 0700 for new components.
+/// Failures (already existing, unwritable) are ignored, matching the callers
+/// that report a later stage failure themselves.
+pub fn ensureDir(io: std.Io, path: []const u8) void {
+    _ = std.Io.Dir.cwd().createDirPathStatus(io, path, .fromMode(0o700)) catch .existed;
+}
+
+/// Remove a file or symlink, ignoring failure. Accepts absolute or relative paths.
+pub fn unlink(io: std.Io, path: []const u8) void {
+    if (std.fs.path.isAbsolute(path)) {
+        std.Io.Dir.deleteFileAbsolute(io, path) catch {};
+    } else {
+        std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    }
+}
+
+/// chmod `path` to `mode`. Returns false on failure.
+pub fn chmodPath(io: std.Io, path: []const u8, mode: std.posix.mode_t) bool {
+    std.Io.Dir.cwd().setFilePermissions(io, path, .fromMode(mode), .{}) catch return false;
+    return true;
+}
+
+/// Rename `old_path` to `new_path`. Returns false on failure.
+pub fn renamePath(io: std.Io, old_path: []const u8, new_path: []const u8) bool {
+    if (std.fs.path.isAbsolute(old_path) and std.fs.path.isAbsolute(new_path)) {
+        std.Io.Dir.renameAbsolute(old_path, new_path, io) catch return false;
+    } else {
+        std.Io.Dir.cwd().rename(old_path, .cwd(), new_path, io) catch return false;
+    }
+    return true;
+}
+
+pub fn pathExists(io: std.Io, path: []const u8) bool {
+    std.Io.Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
+pub fn pathExecutable(io: std.Io, path: []const u8) bool {
+    std.Io.Dir.cwd().access(io, path, .{ .execute = true }) catch return false;
+    return true;
+}
+
+/// Create an exclusive temp file under the system temp directory, open for
+/// read/write, and unlink it immediately so the descriptor keeps the inode
+/// alive without leaving an on-disk artifact. Null on failure.
+pub fn openUnlinkedTemp(io: std.Io, tag: []const u8) ?std.Io.File {
+    var attempt: usize = 0;
+    while (attempt < 8) : (attempt += 1) {
+        var hex_buf: [16]u8 = undefined;
+        const hex = randomHex(io, &hex_buf) orelse return null;
+        var path_buf: [256]u8 = undefined;
+        const path = std.fmt.bufPrint(&path_buf, "/tmp/.pzish-{s}-{s}", .{ tag, hex }) catch return null;
+        const file = std.Io.Dir.cwd().createFile(io, path, .{
+            .read = true,
+            .exclusive = true,
+            .truncate = true,
+            .permissions = .fromMode(0o600),
+        }) catch continue;
+        std.Io.Dir.deleteFileAbsolute(io, path) catch {
+            file.close(io);
+            return null;
+        };
+        return file;
+    }
+    return null;
+}
+
+/// Current process id, through the target's POSIX system bindings.
+pub fn currentPid() i32 {
+    return @intCast(std.posix.system.getpid());
+}
+
+pub const RunCaptureOptions = struct {
+    /// Bytes fed to the child's stdin (through an unlinked temp file, so a
+    /// large input cannot deadlock against captured output). Null inherits
+    /// the parent's stdin.
+    stdin: ?[]const u8 = null,
+    /// Fold stderr into `out` after stdout (compiler diagnostics and the like).
+    merge_err: bool = false,
+    cap: usize = 16 * 1024 * 1024,
+};
+
+pub const RunCaptureResult = struct { out: []u8, code: u8 };
+
+/// Spawn `argv`, capture stdout (and optionally merge stderr), wait, and
+/// return the output plus a shell-shaped exit code (128 when signalled).
+/// Null on spawn/plumbing failure or output over `cap`.
+pub fn runCapture(io: std.Io, alloc: std.mem.Allocator, argv: []const []const u8, opts: RunCaptureOptions) ?RunCaptureResult {
+    var in_file: ?std.Io.File = null;
+    if (opts.stdin) |data| {
+        const f = openUnlinkedTemp(io, "stdin") orelse return null;
+        f.writePositionalAll(io, data, 0) catch {
+            f.close(io);
+            return null;
+        };
+        in_file = f;
+    }
+    defer if (in_file) |f| f.close(io);
+
+    var child = std.process.spawn(io, .{
+        .argv = argv,
+        .stdin = if (in_file) |f| .{ .file = f } else .inherit,
+        .stdout = .pipe,
+        .stderr = if (opts.merge_err) .pipe else .inherit,
+    }) catch return null;
+    if (in_file) |f| {
+        f.close(io);
+        in_file = null;
+    }
+    var safe_kill = true;
+    defer if (safe_kill) child.kill(io);
+
+    var streams: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var mr: std.Io.File.MultiReader = undefined;
+    var files: [2]std.Io.File = undefined;
+    files[0] = child.stdout.?;
+    var nstreams: usize = 1;
+    if (opts.merge_err) {
+        files[1] = child.stderr.?;
+        nstreams = 2;
+    }
+    const streams_ptr = streams.toStreams();
+    streams_ptr.len = @intCast(nstreams);
+    mr.init(alloc, io, streams_ptr, files[0..nstreams]);
+    defer mr.deinit();
+
+    var overflow = false;
+    while (true) {
+        mr.fill(1, .none) catch |e| switch (e) {
+            error.EndOfStream => break,
+            else => return null,
+        };
+        if (mr.reader(0).buffered().len > opts.cap) {
+            overflow = true;
+            break;
+        }
+        if (nstreams == 2 and mr.reader(1).buffered().len > opts.cap) {
+            overflow = true;
+            break;
+        }
+    }
+    if (overflow) return null;
+    mr.checkAnyError() catch return null;
+
+    const out0 = mr.toOwnedSlice(0) catch return null;
+    var out1: []u8 = &.{};
+    if (nstreams == 2) {
+        out1 = mr.toOwnedSlice(1) catch {
+            alloc.free(out0);
+            return null;
+        };
+    }
+    const term = child.wait(io) catch {
+        alloc.free(out0);
+        if (nstreams == 2) alloc.free(out1);
+        return null;
+    };
+    safe_kill = false;
+    const code: u8 = switch (term) {
+        .exited => |c| c,
+        else => 128,
+    };
+    if (opts.merge_err) {
+        const combined = alloc.alloc(u8, out0.len + out1.len) catch {
+            alloc.free(out0);
+            alloc.free(out1);
+            return null;
+        };
+        @memcpy(combined[0..out0.len], out0);
+        @memcpy(combined[out0.len..], out1);
+        alloc.free(out0);
+        alloc.free(out1);
+        return .{ .out = combined, .code = code };
+    }
+    return .{ .out = out0, .code = code };
+}
+
+/// Write to an arbitrary file descriptor through Io (used by feats' terse
+/// output helpers that used to call the raw write syscall).
+pub fn writeFd(io: std.Io, fd: std.posix.fd_t, bytes: []const u8) bool {
+    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    file.writeStreamingAll(io, bytes) catch return false;
+    return true;
+}
+
+/// Read up to `buf.len` bytes from stdin; 0 on EOF/error.
+pub fn readStdin(io: std.Io, buf: []u8) usize {
+    return std.Io.File.stdin().readStreaming(io, &.{buf}) catch 0;
+}
+
+/// Milliseconds on the non-suspending monotonic clock (for deadlines/durations).
+pub fn monotonicMs(io: std.Io) i64 {
+    return @intCast(@divTrunc(std.Io.Clock.now(.awake, io).nanoseconds, std.time.ns_per_ms));
+}
+
+/// Milliseconds since the Unix epoch (for timestamps).
+pub fn realMs(io: std.Io) i64 {
+    return @intCast(@divTrunc(std.Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_ms));
+}
+
+/// Seconds since the Unix epoch.
+pub fn realSeconds(io: std.Io) i64 {
+    return @intCast(@divFloor(std.Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_s));
+}
+
+pub fn sleepMs(io: std.Io, ms: u64) void {
+    const dur: std.Io.Clock.Duration = .{
+        .raw = .fromMilliseconds(@intCast(ms)),
+        .clock = .awake,
+    };
+    dur.sleep(io) catch {};
+}
+
+/// Fill `buf` with lowercase hex from fresh secure random bytes. Null on
+/// entropy failure or when `buf` is too small (16 chars needed).
+pub fn randomHex(io: std.Io, buf: []u8) ?[]const u8 {
+    var rnd: [8]u8 = undefined;
+    std.Io.randomSecure(io, &rnd) catch return null;
+    const hex = std.fmt.bytesToHex(rnd, .lower);
+    if (buf.len < hex.len) return null;
+    @memcpy(buf[0..hex.len], &hex);
+    return buf[0..hex.len];
+}
+
+/// Create a fresh exclusive file under the system temp directory with `mode`
+/// and write `bytes` to it; returns the path in `buf`. Caller unlinks it.
+pub fn writeTempFile(io: std.Io, buf: []u8, tag: []const u8, bytes: []const u8, mode: std.posix.mode_t) ?[]const u8 {
+    var attempt: usize = 0;
+    while (attempt < 4) : (attempt += 1) {
+        var hex_buf: [16]u8 = undefined;
+        const hex = randomHex(io, &hex_buf) orelse return null;
+        const path = std.fmt.bufPrint(buf, "/tmp/.pzish-{s}-{s}", .{ tag, hex }) catch return null;
+        const file = std.Io.Dir.cwd().createFile(io, path, .{
+            .exclusive = true,
+            .truncate = true,
+            .permissions = .fromMode(mode),
+        }) catch |e| switch (e) {
+            error.PathAlreadyExists => continue,
+            else => return null,
+        };
+        defer file.close(io);
+        file.writeStreamingAll(io, bytes) catch return null;
+        return path;
+    }
+    return null;
+}
+
+/// Ownership/mode/type view used by feats that enforce key/socket safety.
+/// std.Io.File.Stat deliberately omits uid, so the platform stat shim lives
+/// here: the std.posix Linux backend is used on libc-free Linux builds, and the
+/// target libc binding elsewhere.
+pub const StatInfo = struct {
+    kind: std.Io.File.Kind,
+    mode: u32,
+    uid: u32,
+    size: u64,
+};
+
+fn kindFromMode(mode: u32) std.Io.File.Kind {
+    return switch (mode & std.posix.S.IFMT) {
+        std.posix.S.IFBLK => .block_device,
+        std.posix.S.IFCHR => .character_device,
+        std.posix.S.IFDIR => .directory,
+        std.posix.S.IFIFO => .named_pipe,
+        std.posix.S.IFLNK => .sym_link,
+        std.posix.S.IFREG => .file,
+        std.posix.S.IFSOCK => .unix_domain_socket,
+        else => .unknown,
+    };
+}
+
+pub fn currentUid() u32 {
+    if (builtin.os.tag == .linux) return @intCast(std.posix.system.getuid());
+    return @intCast(std.c.getuid());
+}
+
+/// lstat/stat a path (follow=false does not follow symlinks). Null on any
+/// stat failure.
+pub fn statPath(path: []const u8, follow: bool) ?StatInfo {
+    var z: [std.fs.max_path_bytes]u8 = undefined;
+    if (path.len >= z.len) return null;
+    @memcpy(z[0..path.len], path);
+    z[path.len] = 0;
+    const pz: [*:0]const u8 = @ptrCast(&z);
+    if (builtin.os.tag == .linux) {
+        const sys = std.posix.system;
+        var st: sys.Statx = undefined;
+        const mask: sys.STATX = .{ .TYPE = true, .MODE = true, .UID = true, .SIZE = true };
+        const flags: u32 = if (follow) 0 else sys.AT.SYMLINK_NOFOLLOW;
+        if (@as(isize, @bitCast(sys.statx(sys.AT.FDCWD, pz, flags, mask, &st))) != 0) return null;
+        return .{ .kind = kindFromMode(st.mode), .mode = st.mode, .uid = st.uid, .size = st.size };
+    }
+    var st: std.c.Stat = undefined;
+    const flags: u32 = if (follow) 0 else @intCast(std.c.AT.SYMLINK_NOFOLLOW);
+    if (std.c.fstatat(std.c.AT.FDCWD, pz, &st, flags) != 0) return null;
+    const mode: u32 = @intCast(st.mode);
+    return .{ .kind = kindFromMode(mode), .mode = mode, .uid = @intCast(st.uid), .size = @intCast(st.size) };
+}
+
+/// fstat an open file. Null on failure.
+pub fn statFile(file: std.Io.File) ?StatInfo {
+    if (builtin.os.tag == .linux) {
+        const sys = std.posix.system;
+        var st: sys.Statx = undefined;
+        const mask: sys.STATX = .{ .TYPE = true, .MODE = true, .UID = true, .SIZE = true };
+        if (@as(isize, @bitCast(sys.statx(file.handle, "", sys.AT.EMPTY_PATH, mask, &st))) != 0) return null;
+        return .{ .kind = kindFromMode(st.mode), .mode = st.mode, .uid = st.uid, .size = st.size };
+    }
+    var st: std.c.Stat = undefined;
+    if (std.c.fstat(file.handle, &st) != 0) return null;
+    const mode: u32 = @intCast(st.mode);
+    return .{ .kind = kindFromMode(mode), .mode = mode, .uid = @intCast(st.uid), .size = @intCast(st.size) };
+}
+
 // ---------------------------------------------------------------------------
 // feat data files — a grading rubric, a persona sheet: prompt data a feat
 // behaves by. It belongs to the feat that reads it (one consumer), and it is
@@ -265,12 +604,6 @@ pub fn spillTemp(environ_map: *const std.process.Environ.Map, io: std.Io, buf: [
         return p;
     }
     return null;
-}
-
-/// Delete `path`, ignoring failure — the other half of `spillTemp`, so the file
-/// it hands out has one owner for both ends of its life.
-pub fn unlink(io: std.Io, path: []const u8) void {
-    std.Io.Dir.deleteFileAbsolute(io, path) catch {};
 }
 
 test "env reads the startup environment map" {

@@ -8,18 +8,19 @@
 // pretending. std.crypto.random is a CSPRNG seeded from the OS.
 const std = @import("std");
 const feat = @import("lib/feat.zig");
-const linux = std.os.linux;
 
-/// A seeded xoshiro, the way para seeds its own: getrandom plus the pid, so two
-/// feats started in the same millisecond do not draw the same sequence.
-fn rng() std.Random {
+/// A seeded xoshiro, seeded from fresh OS entropy so two feats started in the
+/// same millisecond do not draw the same sequence.
+fn rng(io: std.Io) std.Random {
     var seed: [8]u8 = undefined;
-    _ = linux.getrandom(&seed, seed.len, 0);
+    std.Io.randomSecure(io, &seed) catch {
+        @memset(&seed, 0);
+    };
     const prng = struct {
         var p: std.Random.DefaultPrng = undefined;
     };
     prng.p = std.Random.DefaultPrng.init(std.mem.readInt(u64, &seed, .little) ^
-        (@as(u64, @bitCast(@as(i64, linux.getpid()))) << 20));
+        (@as(u64, @intCast(feat.realMs(io))) << 20));
     return prng.p.random();
 }
 
@@ -33,7 +34,7 @@ pub fn main(init: std.process.Init) void {
         std.process.exit(feat.EXIT_USAGE);
     }
 
-    const r = rng();
+    const r = rng(init.io);
 
     if (std.mem.eql(u8, argv[1], "-j") or std.mem.eql(u8, argv[1], "-p")) {
         const pct = std.fmt.parseInt(u32, if (argv.len > 2) argv[2] else "0", 10) catch {

@@ -27,7 +27,6 @@
 //! the pane back to screen detection or the previous integration's next report.
 
 const std = @import("std");
-const linux = std.os.linux;
 const feat = @import("lib/feat.zig");
 const alloc = std.heap.page_allocator;
 
@@ -35,61 +34,16 @@ const MAX = 1 << 20;
 const POLL_MS = 200;
 const DEFAULT_TIMEOUT_S: u64 = 300;
 
-fn toZ(buf: []u8, s: []const u8) ?[*:0]const u8 {
-    if (s.len >= buf.len) return null;
-    @memcpy(buf[0..s.len], s);
-    buf[s.len] = 0;
-    return @ptrCast(buf.ptr);
-}
-fn writeFd(fd: i32, bytes: []const u8) void {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const n: isize = @bitCast(linux.write(fd, bytes.ptr + off, bytes.len - off));
-        if (n <= 0) return;
-        off += @intCast(n);
-    }
-}
+var g_io: std.Io = undefined;
+
 fn out(b: []const u8) void {
-    writeFd(1, b);
+    _ = feat.writeFd(g_io, 1, b);
 }
 fn warn(b: []const u8) void {
-    writeFd(2, b);
-}
-fn slurp(fd: i32, cap: usize) []u8 {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [65536]u8 = undefined;
-    while (buf.items.len < cap) {
-        const n: isize = @bitCast(linux.read(fd, &tmp, tmp.len));
-        if (n <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch break;
-    }
-    return buf.toOwnedSlice(alloc) catch &.{};
-}
-fn readFileAlloc(path: []const u8) ?[]u8 {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return null;
-    const fd: isize = @bitCast(linux.open(p, .{ .ACCMODE = .RDONLY }, 0));
-    if (fd < 0) return null;
-    defer _ = linux.close(@intCast(fd));
-    return slurp(@intCast(fd), MAX);
-}
-fn writeFileTrunc(path: []const u8, bytes: []const u8) bool {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return false;
-    const fd: isize = @bitCast(linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600));
-    if (fd < 0) return false;
-    defer _ = linux.close(@intCast(fd));
-    writeFd(@intCast(fd), bytes);
-    return true;
-}
-fn unlinkPath(path: []const u8) void {
-    var z: [4096]u8 = undefined;
-    if (toZ(&z, path)) |p| _ = linux.unlink(p);
+    _ = feat.writeFd(g_io, 2, b);
 }
 fn nowNs() u64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
-    return @as(u64, @intCast(ts.sec)) *% 1_000_000_000 +% @as(u64, @intCast(ts.nsec));
+    return @intCast(feat.monotonicMs(g_io) *% 1_000_000);
 }
 
 // ---------------------------------------------------------------------------
@@ -109,20 +63,20 @@ fn interrupted() bool {
     return interrupted_by.load(.acquire) != 0;
 }
 
-fn onSignal(sig: linux.SIG) callconv(.c) void {
+fn onSignal(sig: std.posix.SIG) callconv(.c) void {
     interrupted_by.store(@intFromEnum(sig), .release);
 }
 
-/// SIGINT/SIGTERM only set a flag: nanosleep returns EINTR, the poll loop sees
+/// SIGINT/SIGTERM only set a flag: sleep returns early, the poll loop sees
 /// the flag and returns normally, so the defers (unlink + herdr release) run.
 fn installSignalHandlers() void {
-    const act = linux.Sigaction{
+    const act = std.posix.Sigaction{
         .handler = .{ .handler = onSignal },
-        .mask = std.mem.zeroes(linux.sigset_t),
+        .mask = std.posix.sigemptyset(),
         .flags = 0,
     };
-    _ = linux.sigaction(linux.SIG.INT, &act, null);
-    _ = linux.sigaction(linux.SIG.TERM, &act, null);
+    std.posix.sigaction(.INT, &act, null);
+    std.posix.sigaction(.TERM, &act, null);
 }
 
 const HerdrPane = struct {
@@ -143,67 +97,67 @@ const HerdrPane = struct {
     fn reportBlocked(self: HerdrPane, init: std.process.Init, question: []const u8) void {
         var msg: [HERDR_MESSAGE_CAP + 1]u8 = undefined;
         const m = sidebarMessage(&msg, question);
-        self.exec(init, &.{ "pane", "report-agent", self.pane, "--source", HERDR_SOURCE, "--agent", HERDR_AGENT, "--state", "blocked", "--message", m });
+        self.exec(init, &.{ "pane", "report-agent", self.pane, "--source", HERDR_SOURCE, "--agent", HERDR_AGENT, "--state", "blocked", "--message", m }, true);
     }
 
     fn release(self: HerdrPane, init: std.process.Init) void {
-        self.exec(init, &.{ "pane", "release-agent", self.pane, "--source", HERDR_SOURCE, "--agent", HERDR_AGENT });
+        self.exec(init, &.{ "pane", "release-agent", self.pane, "--source", HERDR_SOURCE, "--agent", HERDR_AGENT }, false);
     }
 
     /// fork+execve(bin, argv), the reporter inheriting our environment, all
     /// three fds on /dev/null, reaped within HERDR_REPORT_WAIT_MS or killed.
     /// Every failure is silently ignored: the report is a courtesy to the
     /// sidebar, the ask itself must still work.
-    fn exec(self: HerdrPane, init: std.process.Init, args: []const []const u8) void {
-        var zbuf: [8192]u8 = undefined;
-        var argv: [16:null]?[*:0]const u8 = undefined;
-        if (args.len + 1 >= argv.len) return;
-        var off: usize = 0;
-        argv[0] = zAt(&zbuf, &off, self.bin) orelse return;
-        for (args, 1..) |a, i| argv[i] = zAt(&zbuf, &off, a) orelse return;
-        argv[args.len + 1] = null;
-        var binz: [4096]u8 = undefined;
-        const bin = toZ(&binz, self.bin) orelse return;
-
-        const pid: isize = @bitCast(linux.fork());
-        if (pid < 0) return;
-        if (pid == 0) {
-            const devnull: isize = @bitCast(linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0));
-            if (devnull >= 0) {
-                _ = linux.dup2(@intCast(devnull), 0);
-                _ = linux.dup2(@intCast(devnull), 1);
-                _ = linux.dup2(@intCast(devnull), 2);
-                if (devnull > 2) _ = linux.close(@intCast(devnull));
-            }
-            // The reporter inherits this process's environment block, taken
-            // from the startup data Zig already holds — no libc environ needed.
-            _ = linux.execve(bin, &argv, init.minimal.environ.block.slice.ptr);
-            linux.exit(127);
-        }
+    fn exec(self: HerdrPane, init: std.process.Init, args: []const []const u8, honor_interrupt: bool) void {
+        var argv_buf: [16][]const u8 = undefined;
+        if (args.len + 1 >= argv_buf.len) return;
+        argv_buf[0] = self.bin;
+        for (args, 1..) |a, i| argv_buf[i] = a;
+        const argv = argv_buf[0 .. args.len + 1];
+        var child = std.process.spawn(init.io, .{
+            .argv = argv,
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .ignore,
+        }) catch return;
+        const stdout = child.stdout orelse {
+            child.kill(init.io);
+            return;
+        };
         const deadline = nowNs() + HERDR_REPORT_WAIT_MS * 1_000_000;
-        var status: u32 = 0;
+        var pfd = [_]std.posix.pollfd{.{ .fd = stdout.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+        var buf: [256]u8 = undefined;
+        var finished = false;
         while (true) {
-            const rc: isize = @bitCast(linux.waitpid(@intCast(pid), @ptrCast(&status), linux.W.NOHANG));
-            if (rc == pid) return;
-            if (rc < 0 and linux.errno(@as(usize, @bitCast(rc))) != .INTR) return;
-            if (nowNs() >= deadline) break;
-            var ts: linux.timespec = .{ .sec = 0, .nsec = 20 * 1_000_000 };
-            _ = linux.nanosleep(&ts, &ts);
+            if ((honor_interrupt and interrupted()) or nowNs() >= deadline) break;
+            const remaining = deadline -% nowNs();
+            const wait_ms: i32 = @intCast(@min(@as(u64, 20), remaining / 1_000_000));
+            pfd[0].revents = 0;
+            const n = std.posix.poll(&pfd, wait_ms) catch break;
+            if (n == 0) continue;
+            const r = stdout.readStreaming(init.io, &.{buf[0..]}) catch |e| switch (e) {
+                error.EndOfStream => {
+                    finished = true;
+                    break;
+                },
+                else => break,
+            };
+            if (r == 0) {
+                finished = true;
+                break;
+            }
         }
-        _ = linux.kill(@intCast(pid), linux.SIG.KILL);
-        _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
+        if (!finished) {
+            child.kill(init.io);
+            return;
+        }
+        if (child.stdout) |s| {
+            s.close(init.io);
+            child.stdout = null;
+        }
+        _ = child.wait(init.io) catch {};
     }
 };
-
-/// Copy `s` NUL-terminated into `buf` at `*off`, bumping the offset.
-fn zAt(buf: []u8, off: *usize, s: []const u8) ?[*:0]const u8 {
-    if (off.* + s.len + 1 > buf.len) return null;
-    const start = off.*;
-    @memcpy(buf[start .. start + s.len], s);
-    buf[start + s.len] = 0;
-    off.* = start + s.len + 1;
-    return @ptrCast(buf.ptr + start);
-}
 
 /// The question, capped to HERDR_MESSAGE_CAP bytes at a UTF-8 boundary, with
 /// control bytes flattened to spaces: it is headed for a sidebar, not a terminal.
@@ -236,6 +190,7 @@ pub fn main(init: std.process.Init) u8 {
     // Full Init installs a no-op SIGPIPE handler; a filter must die on a closed
     // stdout like every other CLI, so restore the default before doing anything.
     feat.restoreSigpipe();
+    g_io = init.io;
     return run(init);
 }
 
@@ -291,17 +246,15 @@ fn run(init: std.process.Init) u8 {
     {
         var db: [4096]u8 = undefined;
         if (std.fmt.bufPrint(&db, "{s}/.zish", .{home})) |d| {
-            var z: [4096]u8 = undefined;
-            if (toZ(&z, d)) |p| _ = linux.mkdir(p, 0o700);
+            feat.ensureDir(init.io, d);
         } else |_| {}
         if (std.fmt.bufPrint(&db, "{s}/.zish/asks", .{home})) |d| {
-            var z: [4096]u8 = undefined;
-            if (toZ(&z, d)) |p| _ = linux.mkdir(p, 0o700);
+            feat.ensureDir(init.io, d);
         } else |_| {}
     }
 
-    const id = std.fmt.allocPrint(alloc, "{d}-{d}", .{ linux.getpid(), nowNs() }) catch return 2;
-    defer alloc.free(id);
+    var id_buf: [16]u8 = undefined;
+    const id = feat.randomHex(init.io, &id_buf) orelse return 2;
     const qpath = std.fmt.allocPrint(alloc, "{s}/.zish/asks/{s}.json", .{ home, id }) catch return 2;
     defer alloc.free(qpath);
     const apath = std.fmt.allocPrint(alloc, "{s}/.zish/asks/{s}.answer", .{ home, id }) catch return 2;
@@ -323,13 +276,13 @@ fn run(init: std.process.Init) u8 {
             j.append(alloc, '"') catch {};
         }
         j.appendSlice(alloc, if (multi) "],\"multi\":true}" else "],\"multi\":false}") catch {};
-        if (!writeFileTrunc(qpath, j.items)) {
+        if (!feat.writeFileMode(init.io, qpath, j.items, 0o600)) {
             warn("ask: cannot write question\n");
             return 2;
         }
     }
-    defer unlinkPath(qpath);
-    defer unlinkPath(apath);
+    defer feat.unlink(init.io, qpath);
+    defer feat.unlink(init.io, apath);
 
     // handlers first: a signal during the (bounded) report must still release
     installSignalHandlers();
@@ -342,7 +295,7 @@ fn run(init: std.process.Init) u8 {
     // block, polling for the answer file
     const deadline = nowNs() + timeout_s *% 1_000_000_000;
     while (nowNs() < deadline and !interrupted()) {
-        if (readFileAlloc(apath)) |raw| {
+        if (feat.readFile(alloc, init.io, apath, MAX) catch null) |raw| {
             defer alloc.free(raw);
             const ans = std.mem.trim(u8, raw, " \t\r\n");
             if (ans.len == 0) {
@@ -372,8 +325,7 @@ fn run(init: std.process.Init) u8 {
                 return 0;
             }
         }
-        var ts: linux.timespec = .{ .sec = 0, .nsec = POLL_MS * 1_000_000 };
-        _ = linux.nanosleep(&ts, &ts);
+        feat.sleepMs(init.io, POLL_MS);
     }
     const sig = interrupted_by.load(.acquire);
     if (sig != 0) {

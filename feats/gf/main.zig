@@ -37,7 +37,6 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const linux = std.os.linux;
 // Shared feat primitives. Zig confines imports to the root file's own
 // directory, so this feat dir carries a `lib/feat.zig` symlink to
 // ../lib/feat.zig. build.zig is the only thing that compiles this file —
@@ -45,6 +44,7 @@ const linux = std.os.linux;
 const feat = @import("lib/feat.zig");
 
 const alloc = std.heap.page_allocator;
+var g_io: std.Io = undefined;
 
 const MAX_ARCHIVE = 64 * 1024 * 1024; // download size cap
 const MAX_MANIFEST = 64 * 1024;
@@ -83,13 +83,7 @@ fn readSelection(buf: []u8) []const u8 {
     var n: usize = 0;
     while (n < buf.len) {
         var c: [1]u8 = undefined;
-        const rc = linux.read(0, &c, 1);
-        const r: isize = @bitCast(rc);
-        if (r < 0) {
-            if (-r == @intFromEnum(linux.E.INTR)) continue;
-            break;
-        }
-        if (r == 0) break; // EOF
+        if (feat.readStdin(g_io, &c) == 0) break; // EOF
         if (c[0] == '\n') break;
         buf[n] = c[0];
         n += 1;
@@ -220,7 +214,7 @@ fn toZ(buf: []u8, s: []const u8) ?[*:0]const u8 {
 fn fail(comptime fmt: []const u8, args: anytype) u8 {
     var buf: [512]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "gf: " ++ fmt ++ "\n", args) catch return 1;
-    _ = linux.write(2, msg.ptr, msg.len);
+    _ = feat.writeFd(g_io, 2, msg);
     return 1;
 }
 
@@ -229,165 +223,112 @@ fn fail(comptime fmt: []const u8, args: anytype) u8 {
 fn usage(comptime fmt: []const u8, args: anytype) u8 {
     var buf: [512]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "gf: " ++ fmt ++ "\n", args) catch return 2;
-    _ = linux.write(2, msg.ptr, msg.len);
+    _ = feat.writeFd(g_io, 2, msg);
     return 2;
 }
 
 fn print(comptime fmt: []const u8, args: anytype) void {
     var buf: [1024]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-    _ = linux.write(1, msg.ptr, msg.len);
+    _ = feat.writeFd(g_io, 1, msg);
 }
 
-/// fork+exec via /usr/bin/env, inherit stdio, return the child's exit code
-/// (255 on spawn/abnormal-exit).
-fn execStatus(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) u8 {
-    const pid_rc = linux.fork();
-    const pid: isize = @bitCast(pid_rc);
-    if (pid < 0) return 255;
-    if (pid == 0) {
-        // the inherited environment block, handed to us by the startup (envp)
-        _ = linux.execve("/usr/bin/env", argv, init.minimal.environ.block.slice.ptr);
-        linux.exit(127);
+/// Copy a NUL-terminated argv array into borrowed slices for std.process.spawn.
+fn cArgvSlices(argv: [*:null]const ?[*:0]const u8, buf: [][]const u8) ?[]const []const u8 {
+    var n: usize = 0;
+    while (argv[n]) |p| : (n += 1) {
+        if (n >= buf.len) return null;
+        buf[n] = std.mem.span(p);
     }
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
-    if ((status & 0x7f) != 0) return 255;
-    return @truncate((status >> 8) & 0xff);
+    return buf[0..n];
 }
 
-/// Re-exec THIS gf binary (fork + execve of the resolved executable path).
-/// `gf setup` uses it to install each pick through the exact `gf install <name>`
-/// path — same tier, sha-pin, and ledger. Resolving via
-/// `std.process.executablePath` is portable (Linux procfs, macOS
-/// `_NSGetExecutablePath`, BSD sysctl) instead of a Linux-only /proc/self/exe.
-/// (Routing through `env` would not work: env replaces the image, so the
-/// resolved path would then point at env, not gf.)
+fn termCode(term: std.process.Child.Term) u8 {
+    return switch (term) {
+        .exited => |code| code,
+        else => 255,
+    };
+}
+
+/// Spawn via /usr/bin/env (or the explicit argv), inherit stdio, return the
+/// child's exit code (255 on spawn/abnormal-exit).
+fn execStatus(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) u8 {
+    var avbuf: [64][]const u8 = undefined;
+    const av = cArgvSlices(argv, &avbuf) orelse return 255;
+    var child = std.process.spawn(init.io, .{
+        .argv = av,
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    }) catch return 255;
+    const term = child.wait(init.io) catch return 255;
+    return termCode(term);
+}
+
+/// Re-exec THIS gf binary (spawn of the resolved executable path). `gf setup`
+/// uses it to install each pick through the exact `gf install <name>` path —
+/// same tier, sha-pin, and ledger. Resolving via `std.process.executablePath`
+/// is portable (Linux procfs, macOS `_NSGetExecutablePath`, BSD sysctl) instead
+/// of a Linux-only /proc/self/exe.
 fn execSelf(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) u8 {
     var self_buf: [std.fs.max_path_bytes]u8 = undefined;
     const self_len = std.process.executablePath(init.io, &self_buf) catch return 255;
     if (self_len >= self_buf.len) return 255;
-    self_buf[self_len] = 0;
-    const self_z: [*:0]const u8 = @ptrCast(self_buf[0..self_len :0].ptr);
-
-    const pid_rc = linux.fork();
-    const pid: isize = @bitCast(pid_rc);
-    if (pid < 0) return 255;
-    if (pid == 0) {
-        // the inherited environment block, handed to us by the startup (envp)
-        _ = linux.execve(self_z, argv, init.minimal.environ.block.slice.ptr);
-        linux.exit(127);
+    var avbuf: [64][]const u8 = undefined;
+    var n: usize = 0;
+    avbuf[n] = self_buf[0..self_len];
+    n += 1;
+    var i: usize = 1; // skip the caller's argv[0] ("gf")
+    while (argv[i]) |p| : (i += 1) {
+        if (n >= avbuf.len) return 255;
+        avbuf[n] = std.mem.span(p);
+        n += 1;
     }
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
-    if ((status & 0x7f) != 0) return 255;
-    return @truncate((status >> 8) & 0xff);
+    var child = std.process.spawn(init.io, .{
+        .argv = avbuf[0..n],
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    }) catch return 255;
+    const term = child.wait(init.io) catch return 255;
+    return termCode(term);
 }
 
-/// mkdir -p: create every ancestor of `path`, then `path` itself. A single
-/// mkdir would fail on a fresh install where ~/.zish doesn't exist yet — the
-/// very first `gf install`. EEXIST on an existing segment is ignored.
+/// mkdir -p with 0700 for new components. A single mkdir would fail on a fresh
+/// install where ~/.zish doesn't exist yet — the very first `gf install`.
 fn mkdirP(path: []const u8) void {
-    var z: [4096]u8 = undefined;
-    var i: usize = 0;
-    while (i < path.len) : (i += 1) {
-        if (path[i] != '/' or i == 0) continue; // skip the leading slash
-        if (toZ(&z, path[0..i])) |p| _ = linux.mkdir(p, 0o700);
-    }
-    if (toZ(&z, path)) |p| _ = linux.mkdir(p, 0o700);
-}
-
-// statx with SYMLINK_NOFOLLOW == lstat: the mode must describe the entry
-// itself, never a symlink target.
-fn lstatx(path: []const u8) ?linux.Statx {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return null;
-    var stx: linux.Statx = undefined;
-    const rc = linux.statx(linux.AT.FDCWD, p, linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .SIZE = true }, &stx);
-    if (@as(isize, @bitCast(rc)) != 0) return null;
-    return stx;
+    feat.ensureDir(g_io, path);
 }
 
 fn lstatMode(path: []const u8) ?u32 {
-    const stx = lstatx(path) orelse return null;
-    return stx.mode;
+    const st = feat.statPath(path, false) orelse return null;
+    return st.mode;
 }
 
 fn fileSize(path: []const u8) ?u64 {
-    const stx = lstatx(path) orelse return null;
-    return stx.size;
+    const st = feat.statPath(path, false) orelse return null;
+    return st.size;
 }
 
 fn readFileAlloc(path: []const u8, cap: usize) ?[]u8 {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return null;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .RDONLY }, 0);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return null;
-    defer _ = linux.close(@intCast(fd));
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [4096]u8 = undefined;
-    while (buf.items.len <= cap) {
-        const rc = linux.read(@intCast(fd), &tmp, tmp.len);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch return null;
-    }
-    if (buf.items.len > cap) return null;
-    return buf.toOwnedSlice(alloc) catch null;
+    return feat.readFile(alloc, g_io, path, cap) catch null;
 }
 
-fn writeFile(path: []const u8, bytes: []const u8, mode: u32) bool {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return false;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, mode);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return false;
-    defer _ = linux.close(@intCast(fd));
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const rc = linux.write(@intCast(fd), bytes.ptr + off, bytes.len - off);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) return false;
-        off += @intCast(n);
-    }
-    return true;
+fn writeFile(path: []const u8, bytes: []const u8, mode: std.posix.mode_t) bool {
+    return feat.writeFileMode(g_io, path, bytes, mode);
 }
 
-/// fork+exec via /usr/bin/env, capturing stdout (for sha256sum). Returns null
-/// on spawn failure or non-zero exit.
+/// Spawn via /usr/bin/env, capturing stdout (for sha256sum). Returns null on
+/// spawn failure or non-zero exit.
 fn execCapture(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) ?[]u8 {
-    var fds: [2]i32 = undefined;
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{}))) < 0) return null;
-    const pid_rc = linux.fork();
-    const pid: isize = @bitCast(pid_rc);
-    if (pid < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
+    var avbuf: [64][]const u8 = undefined;
+    const av = cArgvSlices(argv, &avbuf) orelse return null;
+    const r = feat.runCapture(init.io, alloc, av, .{ .cap = 64 * 1024 * 1024 }) orelse return null;
+    if (r.code != 0) {
+        alloc.free(r.out);
         return null;
     }
-    if (pid == 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.dup2(fds[1], 1);
-        _ = linux.close(fds[1]);
-        // the inherited environment block, handed to us by the startup (envp)
-        _ = linux.execve("/usr/bin/env", argv, init.minimal.environ.block.slice.ptr);
-        linux.exit(127);
-    }
-    _ = linux.close(fds[1]);
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [4096]u8 = undefined;
-    while (true) {
-        const rc = linux.read(fds[0], &tmp, tmp.len);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch break;
-    }
-    _ = linux.close(fds[0]);
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
-    if ((status & 0x7f) != 0 or ((status >> 8) & 0xff) != 0) return null;
-    return buf.toOwnedSlice(alloc) catch null;
+    return r.out;
 }
 
 /// sha256 of a file, as 64 hex chars, via sha256sum.
@@ -415,9 +356,7 @@ fn rmRf(init: std.process.Init, path: []const u8) void {
 // ===========================================================================
 
 fn nowSeconds() i64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.REALTIME, &ts);
-    return @intCast(ts.sec);
+    return feat.realSeconds(g_io);
 }
 
 /// Append a JSON string with minimal escaping (quotes, backslash; control
@@ -450,22 +389,8 @@ fn ledgerAppend(root: []const u8, name: []const u8, url: []const u8, sha: []cons
 
     var pbuf: [4096]u8 = undefined;
     const path = std.fmt.bufPrint(&pbuf, "{s}/ledger.jsonl", .{root}) catch return;
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o600);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) {
+    if (!feat.appendFile(g_io, path, line.items, 0o600))
         print("gf: warning: could not write ledger\n", .{});
-        return;
-    }
-    defer _ = linux.close(@intCast(fd));
-    var off: usize = 0;
-    while (off < line.items.len) {
-        const rc = linux.write(@intCast(fd), line.items.ptr + off, line.items.len - off);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) break;
-        off += @intCast(n);
-    }
 }
 
 test "appendJsonStr escapes quotes and drops control bytes" {
@@ -526,19 +451,7 @@ fn reviewLedgerAppend(root: []const u8, sha: []const u8, rubric_id: []const u8, 
 
     var pbuf: [4096]u8 = undefined;
     const path = std.fmt.bufPrint(&pbuf, "{s}/ledger.jsonl", .{root}) catch return;
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o600);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return;
-    defer _ = linux.close(@intCast(fd));
-    var off: usize = 0;
-    while (off < line.items.len) {
-        const rc = linux.write(@intCast(fd), line.items.ptr + off, line.items.len - off);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) break;
-        off += @intCast(n);
-    }
+    _ = feat.appendFile(g_io, path, line.items, 0o600);
 }
 
 // ---------------------------------------------------------------------------
@@ -620,53 +533,22 @@ fn chunkSource(out: *std.ArrayListUnmanaged(u8), rel: []const u8, text: []const 
     return count;
 }
 
-/// fork+exec with `input` on stdin (via a memfd, so a large input and a
-/// large output cannot deadlock on two pipes) and stdout captured. Null on
-/// any failure, including a non-zero exit.
+/// Spawn with `input` on stdin (through an unlinked temp file, so a large input
+/// and a large output cannot deadlock on two pipes) and stdout captured. Null
+/// on any failure, including a non-zero exit.
 fn execCaptureStdin(init: std.process.Init, argv: [*:null]const ?[*:0]const u8, input: []const u8) ?[]u8 {
-    const mrc = linux.memfd_create("gf-screen", linux.MFD.CLOEXEC);
-    if (linux.errno(mrc) != .SUCCESS) return null;
-    const mfd: i32 = @intCast(mrc);
-    defer _ = linux.close(mfd);
-    var off: usize = 0;
-    while (off < input.len) {
-        const w = linux.write(mfd, input.ptr + off, input.len - off);
-        if (linux.errno(w) == .INTR) continue;
-        if (linux.errno(w) != .SUCCESS or w == 0) return null;
-        off += w;
-    }
-    if (linux.errno(linux.lseek(mfd, 0, linux.SEEK.SET)) != .SUCCESS) return null;
-
-    var fds: [2]i32 = undefined;
-    if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return null;
-    const pid_rc = linux.fork();
-    if (linux.errno(pid_rc) != .SUCCESS) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
+    var avbuf: [64][]const u8 = undefined;
+    const av = cArgvSlices(argv, &avbuf) orelse return null;
+    const r = feat.runCapture(init.io, alloc, av, .{
+        .stdin = input,
+        .cap = 64 * 1024 * 1024,
+    }) orelse return null;
+    if (r.code != 0) {
+        alloc.free(r.out);
         return null;
     }
-    const pid: linux.pid_t = @intCast(pid_rc);
-    if (pid == 0) {
-        if (linux.errno(linux.dup2(mfd, 0)) != .SUCCESS or linux.errno(linux.dup2(fds[1], 1)) != .SUCCESS) linux.exit(127);
-        _ = linux.execve("/usr/bin/env", argv, init.minimal.environ.block.slice.ptr);
-        linux.exit(127);
-    }
-    _ = linux.close(fds[1]);
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [8192]u8 = undefined;
-    while (true) {
-        const rc = linux.read(fds[0], &tmp, tmp.len);
-        if (linux.errno(rc) == .INTR) continue;
-        if (linux.errno(rc) != .SUCCESS or rc == 0) break;
-        buf.appendSlice(alloc, tmp[0..rc]) catch break;
-    }
-    _ = linux.close(fds[0]);
-    var status: u32 = 0;
-    while (linux.errno(linux.waitpid(pid, @ptrCast(&status), 0)) == .INTR) {}
-    if (!linux.W.IFEXITED(status) or linux.W.EXITSTATUS(status) != 0) return null;
-    return buf.toOwnedSlice(alloc) catch null;
+    return r.out;
 }
-
 const Flag = struct { key: []const u8, max: f64 = 0, at: []const u8 = "" };
 
 /// The verdict from per-chunk flags, in code: the decision the rubric
@@ -1111,8 +993,7 @@ fn buildSource(init: std.process.Init, tmp: []const u8, lang: []const u8, src_fi
     }
     if (st != 0) return "build failed";
     if (lstatMode(out_path) == null) return "build produced no binary";
-    var bz: [4096]u8 = undefined;
-    if (toZ(&bz, out_path)) |p| _ = linux.chmod(p, 0o755);
+    _ = feat.chmodPath(g_io, out_path, 0o755);
 
     // the built binary is trusted; the source dir has served its purpose but
     // ships alongside so reviewers/audits can re-derive — leave src/ in place.
@@ -1138,9 +1019,7 @@ fn shadowsPath(init: std.process.Init, name: []const u8) bool {
         if (d.len == 0) continue;
         var buf: [4096]u8 = undefined;
         const cand = std.fmt.bufPrint(&buf, "{s}/{s}", .{ d, name }) catch continue;
-        var z: [4096]u8 = undefined;
-        const p = toZ(&z, cand) orelse continue;
-        if (@as(isize, @bitCast(linux.access(p, 1))) == 0) return true; // X_OK
+        if (feat.pathExecutable(init.io, cand)) return true;
     }
     return false;
 }
@@ -1304,13 +1183,7 @@ fn statusHuman(installs: []const StInstall, reviews: []const StReview, filter: ?
 }
 
 fn writeAll1(bytes: []const u8) void {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const rc = linux.write(1, bytes.ptr + off, bytes.len - off);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) return;
-        off += @intCast(n);
-    }
+    _ = feat.writeFd(g_io, 1, bytes);
 }
 
 // ===========================================================================
@@ -1321,8 +1194,8 @@ pub fn main(init: std.process.Init) void {
     // Full Init installs a no-op SIGPIPE handler; a filter must die on a closed
     // stdout like every other CLI, so restore the default before doing anything.
     feat.restoreSigpipe();
-
-    linux.exit(run(init));
+    g_io = init.io;
+    std.process.exit(run(init));
 }
 
 /// Feat root: same resolution as pzish (ZISH_FEAT_PATH overrides).
@@ -1432,13 +1305,7 @@ fn appendClean(o: *std.ArrayListUnmanaged(u8), s: []const u8) void {
 
 /// Append a line to a local index file (O_APPEND|O_CREAT). Returns false on error.
 fn appendLine(path: []const u8, line: []const u8) bool {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return false;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return false;
-    defer _ = linux.close(@intCast(fd));
-    return @as(isize, @bitCast(linux.write(@intCast(fd), line.ptr, line.len))) == @as(isize, @intCast(line.len));
+    return feat.appendFile(g_io, path, line, 0o644);
 }
 
 /// `gf publish [dir]` — the cargo-easy write side. In a feat repo it cuts a
@@ -1904,8 +1771,8 @@ fn run(init: std.process.Init) u8 {
         var rb: [4096]u8 = undefined;
         const root = featRootPath(init, &rb) orelse return fail("no HOME", .{});
         const r = screenPackage(init, root, dir) orelse return fail("jev screen unavailable for {s} (jevx feat, rubric, feat.toml and src/ are needed)", .{dir});
-        _ = linux.write(1, r.json.ptr, r.json.len);
-        _ = linux.write(1, "\n", 1);
+        _ = feat.writeFd(g_io, 1, r.json);
+        _ = feat.writeFd(g_io, 1, "\n");
         return 0;
     }
 
@@ -1976,7 +1843,7 @@ fn run(init: std.process.Init) u8 {
     mkdirP(tier_dir);
 
     // temp dir inside the feat root: rename() into extra/ stays one filesystem
-    const pid = linux.getpid();
+    const pid = feat.currentPid();
     var tmp_buf: [4096]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tmp_buf, "{s}/.gf-tmp-{d}", .{ root, pid }) catch return fail("path too long", .{});
     mkdirP(tmp);
@@ -2086,8 +1953,7 @@ fn run(init: std.process.Init) u8 {
             if (want.len != sha.len or !std.ascii.eqlIgnoreCase(want, sha))
                 return fail("sha256 mismatch: index expected {s}, downloaded {s} — refusing", .{ want, sha });
         }
-        var az2: [4096]u8 = undefined;
-        if (toZ(&az2, archive)) |ap| _ = linux.unlink(ap);
+        feat.unlink(g_io, archive);
     }
 
     // manifest: name + bin, charset-checked before they join any path
@@ -2122,11 +1988,9 @@ fn run(init: std.process.Init) u8 {
     const rewritten = forceTier(manifest, tier_name) catch return fail("out of memory", .{});
     if (!writeFile(mf_path, rewritten, 0o600)) return fail("cannot rewrite manifest", .{});
     {
-        var bz: [4096]u8 = undefined;
         var bp_buf: [4096]u8 = undefined;
         const bp = std.fmt.bufPrint(&bp_buf, "{s}/bin/{s}", .{ tmp, bin_name }) catch return 1;
-        const p = toZ(&bz, bp) orelse return 1;
-        _ = linux.chmod(p, 0o755);
+        _ = feat.chmodPath(g_io, bp, 0o755);
     }
 
     // atomic install: refuse an existing feat at this tier (no silent upgrade
@@ -2136,11 +2000,7 @@ fn run(init: std.process.Init) u8 {
     const dest = std.fmt.bufPrint(&dest_buf, "{s}/{s}/{s}", .{ root, tier_name, name }) catch return 1;
     if (lstatMode(dest) != null) return fail("{s} is already installed at {s} — remove it first", .{ name, dest });
     {
-        var tz: [4096]u8 = undefined;
-        var dz: [4096]u8 = undefined;
-        const tp = toZ(&tz, tmp) orelse return 1;
-        const dp = toZ(&dz, dest) orelse return 1;
-        if (@as(isize, @bitCast(linux.rename(tp, dp))) != 0) return fail("install rename failed", .{});
+        if (!feat.renamePath(g_io, tmp, dest)) return fail("install rename failed", .{});
         cleanup_tmp = false;
     }
 

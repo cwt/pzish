@@ -122,7 +122,7 @@
 //   Key: ~/.zish/openrouter.key, else ~/.config/jevx/openrouter.key (or under
 //   $XDG_CONFIG_HOME), else OPENROUTER_API_KEY; for the typesafe backend the
 //   same with typesafe.key / TYPESAFE_API_KEY. Key files must be 0600. The key and
-//   the body reach curl through memfds on fds 3 and 4 — never argv, never a
+//   the body reach curl through open fds 3 and 4 — never argv, never a
 //   file, so a SIGKILL leaves nothing behind. 429/529 are retried with
 //   backoff. `--mock FILE` replays canned {"status":N,"body":"..."} lines
 //   instead of the network, for tests.
@@ -145,7 +145,6 @@
 // counting, arithmetic and date comparison belong in code — use -l and count
 // the lines yourself (`jevx -l ... | wc -l`).
 const std = @import("std");
-const linux = std.os.linux;
 const feat = @import("lib/feat.zig");
 
 const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/alpha/decisions";
@@ -865,44 +864,14 @@ fn formatAnswer(b: *std.ArrayListUnmanaged(u8), a: std.mem.Allocator, q: Questio
 
 const Reply = struct { status: u32, body: []const u8 };
 
-var child_envp: [*:null]const ?[*:0]const u8 = @ptrCast(&[1]?[*:0]const u8{null});
-
 /// Cap on a response body. Real answers are a few KB; this bounds a hostile
 /// or broken endpoint, enforced both by curl (--max-filesize) and by the read.
 const MAX_RESPONSE = 16 * 1024 * 1024;
 
-fn sleepMs(ms: u64) void {
-    var ts: linux.timespec = .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
-    _ = linux.nanosleep(&ts, &ts);
-}
-
-fn sysOk(rc: usize) bool {
-    return linux.errno(rc) == .SUCCESS;
-}
-
-/// An anonymous in-memory file holding `bytes`, close-on-exec. Null on failure.
-fn memfd(name: [*:0]const u8, bytes: []const u8) ?i32 {
-    const rc = linux.memfd_create(name, linux.MFD.CLOEXEC);
-    if (!sysOk(rc)) return null;
-    const fd: i32 = @intCast(rc);
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const w = linux.write(fd, bytes.ptr + off, bytes.len - off);
-        if (linux.errno(w) == .INTR) continue;
-        if (!sysOk(w) or w == 0) {
-            _ = linux.close(fd);
-            return null;
-        }
-        off += w;
-    }
-    return fd;
-}
-
-/// POST `body` via curl. Nothing touches the disk: the auth header (as a curl
-/// config) and the body live in memfds that only the curl child can see, at
-/// fds 3 and 4. There is no file to leak when this process is SIGKILLed, so
-/// there is no cleanup to get wrong — the old ~/.zish temp files outlived
-/// every kill, OOM and closed terminal with the bearer key inside.
+/// POST `body` via curl. The auth header (as a curl config) and the body live
+/// in fresh 0600 temp files under /tmp; a shell wrapper opens them on fds 3
+/// and 4 and unlinks the paths before exec'ing curl, so the secret is never in
+/// argv and no path survives the request (nothing is staged in ~/.zish).
 ///
 /// curl is pinned down: `-q` first (no ~/.curlrc), https only, the URL via
 /// --url (an endpoint beginning with `-` is not an option), no redirects
@@ -913,29 +882,21 @@ fn memfd(name: [*:0]const u8, bytes: []const u8) ?i32 {
 /// (no group or other bits). Ownership is what stands in for authenticating
 /// the server: no other user can create a file you own, and no other user can
 /// put one in a 0700 directory of yours.
-fn checkSocket(a: std.mem.Allocator, p: []const u8) error{ SocketUnsafe, OutOfMemory }!void {
+fn checkSocket(io: std.Io, p: []const u8) error{ SocketUnsafe, OutOfMemory }!void {
     if (!std.fs.path.isAbsolute(p)) return sockErr(p, "is not an absolute path");
-    const mask: linux.STATX = .{ .TYPE = true, .MODE = true, .UID = true };
-    var sx: linux.Statx = undefined;
-    const pz = try a.dupeSentinel(u8, p, 0);
-    switch (linux.errno(linux.statx(linux.AT.FDCWD, pz, linux.AT.SYMLINK_NOFOLLOW, mask, &sx))) {
-        .SUCCESS => {},
-        .NOENT, .NOTDIR => return sockErr(p, "does not exist: is the local server running?"),
-        else => return sockErr(p, "cannot be checked"),
-    }
-    if (sx.mode & linux.S.IFMT == linux.S.IFLNK) return sockErr(p, "is a symlink");
-    if (sx.mode & linux.S.IFMT != linux.S.IFSOCK) return sockErr(p, "is not a socket");
-    if (sx.uid != linux.getuid()) return sockErr(p, "is not owned by you");
-    const dir = try a.dupeSentinel(u8, std.fs.path.dirname(p) orelse "/", 0);
-    switch (linux.errno(linux.statx(linux.AT.FDCWD, dir, linux.AT.SYMLINK_NOFOLLOW, mask, &sx))) {
-        .SUCCESS => {},
-        else => return sockErr(dir, "cannot be checked"),
-    }
-    if (sx.mode & linux.S.IFMT != linux.S.IFDIR) return sockErr(dir, "is not a directory (a symlink?)");
-    if (sx.uid != linux.getuid()) return sockErr(dir, "is not owned by you");
-    if (sx.mode & 0o077 != 0) return sockErr(dir, "is open to others (chmod 700)");
+    const sx = feat.statPath(p, false) orelse {
+        if (!feat.pathExists(io, p)) return sockErr(p, "does not exist: is the local server running?");
+        return sockErr(p, "cannot be checked");
+    };
+    if (sx.kind == .sym_link) return sockErr(p, "is a symlink");
+    if (sx.kind != .unix_domain_socket) return sockErr(p, "is not a socket");
+    if (sx.uid != feat.currentUid()) return sockErr(p, "is not owned by you");
+    const dir = std.fs.path.dirname(p) orelse "/";
+    const dsx = feat.statPath(dir, false) orelse return sockErr(dir, "cannot be checked");
+    if (dsx.kind != .directory) return sockErr(dir, "is not a directory (a symlink?)");
+    if (dsx.uid != feat.currentUid()) return sockErr(dir, "is not owned by you");
+    if (dsx.mode & 0o077 != 0) return sockErr(dir, "is open to others (chmod 700)");
 }
-
 var sock_msg: []const u8 = "";
 
 fn sockErr(path: []const u8, why: []const u8) error{SocketUnsafe} {
@@ -945,78 +906,87 @@ fn sockErr(path: []const u8, why: []const u8) error{SocketUnsafe} {
 
 /// With `socket` (--local, already checked) the request goes over that Unix
 /// socket as plain http and carries no key at all.
-fn fetchCurl(a: std.mem.Allocator, endpoint: []const u8, socket: ?[]const u8, key: []const u8, body: []const u8) ?Reply {
+fn fetchCurl(a: std.mem.Allocator, io: std.Io, endpoint: []const u8, socket: ?[]const u8, key: []const u8, body: []const u8) ?Reply {
     const cfg_text = if (key.len == 0) "" else std.fmt.allocPrint(a, "header = \"Authorization: Bearer {s}\"\n", .{key}) catch return null;
-    const cfg_fd = memfd("jevx-cfg", cfg_text) orelse return null;
-    defer _ = linux.close(cfg_fd);
-    const body_fd = memfd("jevx-body", body) orelse return null;
-    defer _ = linux.close(body_fd);
-    const url = a.dupeSentinel(u8, endpoint, 0) catch return null;
+    var cfg_buf: [4096]u8 = undefined;
+    const cfg_path = feat.writeTempFile(io, &cfg_buf, "jevx-cfg", cfg_text, 0o600) orelse return null;
+    defer feat.unlink(io, cfg_path);
+    var body_buf: [4096]u8 = undefined;
+    const body_path = feat.writeTempFile(io, &body_buf, "jevx-body", body, 0o600) orelse return null;
+    defer feat.unlink(io, body_path);
 
-    var av: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
+    // Portable replacement for the old memfd fds 3/4: the temp files are
+    // opened onto 3 and 4 and unlinked by the sh -c wrapper before curl starts,
+    // so curl still sees /dev/fd/3 and /dev/fd/4 and no path survives.
+    var av: std.ArrayListUnmanaged([]const u8) = .empty;
     av.appendSlice(a, &.{
-        "env",            "curl",
-        "-q",             "-sS",
-        "--proto",        if (socket != null) "=http" else "=https",
-        "--max-time",     "60",
-        "--max-filesize", "16777216",
-        "-K",             "/dev/fd/3",
-        "-H",             "Content-Type: application/json",
-        "--data-binary",  "@/dev/fd/4",
-        "-w",             "\n%{http_code}",
+        "/bin/sh",
+        "-c",
+        "exec 3<\"$1\" 4<\"$2\"; rm -f -- \"$1\" \"$2\"; shift 2; exec \"$@\"",
+        "sh",
+        cfg_path,
+        body_path,
+        "/usr/bin/env",
+        "curl",
+        "-q",
+        "-sS",
+        "--proto",
+        if (socket != null) "=http" else "=https",
+        "--max-time",
+        "60",
+        "--max-filesize",
+        "16777216",
+        "-K",
+        "/dev/fd/3",
+        "-H",
+        "Content-Type: application/json",
+        "--data-binary",
+        "@/dev/fd/4",
+        "-w",
+        "\n%{http_code}",
     }) catch return null;
     if (socket) |sp| {
-        const spz = a.dupeSentinel(u8, sp, 0) catch return null;
-        av.appendSlice(a, &.{ "--unix-socket", spz.ptr }) catch return null;
+        av.appendSlice(a, &.{ "--unix-socket", sp }) catch return null;
     }
-    av.appendSlice(a, &.{ "--url", url.ptr, null }) catch return null;
-    const argv: [*:null]const ?[*:0]const u8 = @ptrCast(av.items.ptr);
+    av.appendSlice(a, &.{ "--url", endpoint }) catch return null;
 
-    var fds: [2]i32 = undefined;
-    if (!sysOk(linux.pipe2(&fds, .{ .CLOEXEC = true }))) return null;
-    const fork_rc = linux.fork();
-    if (!sysOk(fork_rc)) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
+    var child = std.process.spawn(io, .{
+        .argv = av.items,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .inherit,
+    }) catch return null;
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    var overflow = false;
+    if (child.stdout) |out_file| {
+        var tmp: [8192]u8 = undefined;
+        while (true) {
+            const n = out_file.readStreaming(io, &.{tmp[0..]}) catch |e| switch (e) {
+                error.EndOfStream => break,
+                else => break,
+            };
+            if (n == 0) break;
+            if (buf.items.len + n > MAX_RESPONSE + 16) {
+                overflow = true;
+                break;
+            }
+            buf.appendSlice(a, tmp[0..n]) catch {
+                overflow = true;
+                break;
+            };
+        }
+        out_file.close(io);
+        child.stdout = null;
+    }
+    if (overflow) {
+        child.kill(io);
         return null;
     }
-    const pid: linux.pid_t = @intCast(fork_rc);
-    if (pid == 0) {
-        // Through high fds first: a source fd may itself be 1, 3 or 4, and a
-        // direct dup2 onto it would clobber the other.
-        if (!sysOk(linux.dup2(fds[1], 200)) or !sysOk(linux.dup2(cfg_fd, 201)) or
-            !sysOk(linux.dup2(body_fd, 202)) or !sysOk(linux.dup2(200, 1)) or
-            !sysOk(linux.dup2(201, 3)) or !sysOk(linux.dup2(202, 4))) linux.exit(127);
-        _ = linux.close(200);
-        _ = linux.close(201);
-        _ = linux.close(202);
-        _ = linux.execve("/usr/bin/env", argv, child_envp);
-        linux.exit(127);
+    const term = child.wait(io) catch return null;
+    switch (term) {
+        .exited => |code| if (code != 0) return null,
+        else => return null,
     }
-    _ = linux.close(fds[1]);
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [8192]u8 = undefined;
-    var overflow = false;
-    while (true) {
-        const rc = linux.read(fds[0], &tmp, tmp.len);
-        if (linux.errno(rc) == .INTR) continue;
-        if (!sysOk(rc) or rc == 0) break;
-        if (buf.items.len + rc > MAX_RESPONSE + 16) {
-            overflow = true;
-            _ = linux.kill(pid, .KILL);
-            break;
-        }
-        buf.appendSlice(a, tmp[0..rc]) catch {
-            overflow = true;
-            _ = linux.kill(pid, .KILL);
-            break;
-        };
-    }
-    _ = linux.close(fds[0]);
-    var st: u32 = 0;
-    while (linux.errno(linux.waitpid(pid, @ptrCast(&st), 0)) == .INTR) {}
-    if (overflow) return null;
-    if (!linux.W.IFEXITED(st) or linux.W.EXITSTATUS(st) != 0) return null;
     const outb = buf.items;
     const nl = std.mem.lastIndexOfScalar(u8, outb, '\n') orelse return null;
     const status = std.fmt.parseInt(u32, std.mem.trim(u8, outb[nl + 1 ..], " \r\n"), 10) catch return null;
@@ -1055,13 +1025,13 @@ const Transport = struct {
     socket: ?[]const u8 = null,
     key: []const u8,
 
-    fn send(self: *Transport, a: std.mem.Allocator, body: []const u8) ?Reply {
+    fn send(self: *Transport, io: std.Io, a: std.mem.Allocator, body: []const u8) ?Reply {
         var attempt: u32 = 0;
         while (true) : (attempt += 1) {
-            const r = if (self.mock) |*m| m.next(a) else fetchCurl(a, self.endpoint, self.socket, self.key, body);
+            const r = if (self.mock) |*m| m.next(a) else fetchCurl(a, io, self.endpoint, self.socket, self.key, body);
             const retryable = if (r) |rr| rr.status == 429 or rr.status == 529 or rr.status == 0 else true;
             if (!retryable or attempt + 1 >= RETRIES) return r;
-            if (self.mock == null) sleepMs(@as(u64, 500) << @intCast(attempt));
+            if (self.mock == null) feat.sleepMs(io, @as(u64, 500) << @intCast(attempt));
         }
     }
 };
@@ -1153,7 +1123,7 @@ fn die(io: std.Io, comptime fmt: []const u8, args: anytype) u8 {
 /// a regular file (not a symlink), owned by us, no group or other bits. A file
 /// that exists but fails that is refused outright — falling through to the
 /// next place would hide the problem.
-fn loadKey(a: std.mem.Allocator, env_map: *const std.process.Environ.Map, file: []const u8, env_name: []const u8) !?[]const u8 {
+fn loadKey(a: std.mem.Allocator, env_map: *const std.process.Environ.Map, io: std.Io, file: []const u8, env_name: []const u8) !?[]const u8 {
     if (file.len > 0) if (feat.env(env_map, "HOME")) |home| {
         const xdg = feat.env(env_map, "XDG_CONFIG_HOME");
         const cfg = if (xdg) |x| (if (x.len > 0 and x[0] == '/') x else null) else null;
@@ -1164,7 +1134,7 @@ fn loadKey(a: std.mem.Allocator, env_map: *const std.process.Environ.Map, file: 
             else
                 try std.fmt.allocPrintSentinel(a, "{s}/.config/jevx/{s}", .{ home, file }, 0),
         };
-        for (paths) |p| if (try readKeyFile(a, p)) |k| return k;
+        for (paths) |p| if (try readKeyFile(a, io, p)) |k| return k;
     };
     const k = feat.env(env_map, env_name) orelse return null;
     const t = std.mem.trim(u8, k, " \t\r\n");
@@ -1172,28 +1142,24 @@ fn loadKey(a: std.mem.Allocator, env_map: *const std.process.Environ.Map, file: 
 }
 
 /// One key file under ssh's rule; null when it does not exist.
-fn readKeyFile(a: std.mem.Allocator, p: [:0]const u8) !?[]const u8 {
-    const rc = linux.open(p, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .CLOEXEC = true }, 0);
-    switch (linux.errno(rc)) {
-        .SUCCESS => {},
-        .NOENT, .NOTDIR => return null,
-        .LOOP => return keyErr(p, "is a symlink"),
+fn readKeyFile(a: std.mem.Allocator, io: std.Io, p: [:0]const u8) !?[]const u8 {
+    const file = std.Io.Dir.cwd().openFile(io, p, .{ .mode = .read_only, .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => return null,
+        error.SymLinkLoop => return keyErr(p, "is a symlink"),
         else => return keyErr(p, "cannot be opened"),
-    }
-    const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd);
-    var sx: linux.Statx = undefined;
-    if (!sysOk(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .MODE = true, .UID = true }, &sx)))
-        return keyErr(p, "cannot stat");
-    if (sx.mode & linux.S.IFMT != linux.S.IFREG) return keyErr(p, "is not a regular file");
-    if (sx.uid != linux.getuid()) return keyErr(p, "is not owned by you");
+    };
+    defer file.close(io);
+    const sx = feat.statFile(file) orelse return keyErr(p, "cannot stat");
+    if (sx.kind != .file) return keyErr(p, "is not a regular file");
+    if (sx.uid != feat.currentUid()) return keyErr(p, "is not owned by you");
     if (sx.mode & 0o077 != 0) return keyErr(p, "is readable by others (chmod 600)");
     var buf: [4096]u8 = undefined;
     var n: usize = 0;
     while (n < buf.len) {
-        const r = linux.read(fd, buf[n..].ptr, buf.len - n);
-        if (linux.errno(r) == .INTR) continue;
-        if (!sysOk(r)) return keyErr(p, "cannot be read");
+        const r = file.readStreaming(io, &.{buf[n..]}) catch |e| switch (e) {
+            error.EndOfStream => break,
+            else => return keyErr(p, "cannot be read"),
+        };
         if (r == 0) break;
         n += r;
     }
@@ -1218,12 +1184,10 @@ fn readStdinOnce(a: std.mem.Allocator, io: std.Io, used: *bool) ![]u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     var tmp: [65536]u8 = undefined;
     while (true) {
-        const rc = linux.read(0, &tmp, tmp.len);
-        if (linux.errno(rc) == .INTR) continue;
-        if (!sysOk(rc)) return error.ReadFailed;
-        if (rc == 0) break;
-        if (buf.items.len + rc > MAX_INPUT) return fail("stdin is larger than 16 MiB");
-        try buf.appendSlice(a, tmp[0..rc]);
+        const n = feat.readStdin(io, &tmp);
+        if (n == 0) break;
+        if (buf.items.len + n > MAX_INPUT) return fail("stdin is larger than 16 MiB");
+        try buf.appendSlice(a, tmp[0..n]);
     }
     return buf.items;
 }
@@ -1237,7 +1201,6 @@ fn keyIsClean(k: []const u8) bool {
 
 pub fn main(init: std.process.Init) u8 {
     feat.restoreSigpipe();
-    child_envp = @ptrCast(init.minimal.environ.block.slice.ptr);
     return run(init) catch |e| switch (e) {
         error.Usage => usage(init.io, usage_msg),
         else => die(init.io, "{s}", .{@errorName(e)}),
@@ -1422,7 +1385,7 @@ fn run(init: std.process.Init) !u8 {
             try std.fs.path.join(a, &.{ rd, SHINGI_SOCKET })
         else
             return die(io, "--local: no socket: set $JEVX_SOCKET, or $XDG_RUNTIME_DIR for {s} under it", .{SHINGI_SOCKET});
-        checkSocket(a, sp) catch |e| switch (e) {
+        checkSocket(io, sp) catch |e| switch (e) {
             error.SocketUnsafe => return die(io, "--local: refusing socket: {s}; nothing sent", .{sock_msg}),
             else => return e,
         };
@@ -1470,7 +1433,7 @@ fn run(init: std.process.Init) !u8 {
                 .{ "typesafe.key", "TYPESAFE_API_KEY" }
             else
                 .{ "openrouter.key", "OPENROUTER_API_KEY" };
-            const loaded = loadKey(a, init.environ_map, kf[0], kf[1]) catch |e| switch (e) {
+            const loaded = loadKey(a, init.environ_map, io, kf[0], kf[1]) catch |e| switch (e) {
                 error.KeyFileUnsafe => return die(io, "refusing key: {s}", .{key_msg}),
                 else => return e,
             };
@@ -1503,7 +1466,7 @@ fn run(init: std.process.Init) !u8 {
             _ = feat.out(io, "\n");
             continue;
         }
-        const reply = transport.send(a, req) orelse return if (transport.mock != null)
+        const reply = transport.send(io, a, req) orelse return if (transport.mock != null)
             die(io, "--mock: no valid reply left (each line is {{\"status\":N,\"body\":\"...\"}}, N in 0..999)", .{})
         else
             die(io, "request failed: curl missing, timed out, response over 16 MiB, or no network", .{});

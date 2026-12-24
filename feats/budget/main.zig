@@ -23,7 +23,6 @@
 //! update there = minted credits = the hole this feat exists to close).
 
 const std = @import("std");
-const linux = std.os.linux;
 const alloc = std.heap.page_allocator;
 // Shared feat primitives. Zig confines imports to the root file's own
 // directory, so this feat dir carries a `lib/feat.zig` symlink to
@@ -32,10 +31,6 @@ const alloc = std.heap.page_allocator;
 const feat = @import("lib/feat.zig");
 
 const MAX_STATE = 16 * 1024 * 1024;
-
-const LOCK_SH: i32 = 1;
-const LOCK_EX: i32 = 2;
-const LOCK_UN: i32 = 8;
 
 // ---------------------------------------------------------------------------
 // small helpers (feats are standalone; kept syscall-shaped like aur/gf)
@@ -46,68 +41,26 @@ const LOCK_UN: i32 = 8;
 // `std.process.Init.environ_map`, so callers never free — the same borrow
 // `std.c.getenv` used to give, without touching /proc or libc.
 
-fn toZ(buf: []u8, s: []const u8) ?[*:0]const u8 {
-    if (s.len >= buf.len) return null;
-    @memcpy(buf[0..s.len], s);
-    buf[s.len] = 0;
-    return @ptrCast(buf.ptr);
+fn out(io: std.Io, bytes: []const u8) void {
+    _ = feat.writeFd(io, 1, bytes);
+}
+fn warn(io: std.Io, bytes: []const u8) void {
+    _ = feat.writeFd(io, 2, bytes);
 }
 
-fn writeFd(fd: i32, bytes: []const u8) void {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const rc = linux.write(fd, bytes.ptr + off, bytes.len - off);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) return;
-        off += @intCast(n);
-    }
-}
-
-fn out(bytes: []const u8) void {
-    writeFd(1, bytes);
-}
-fn warn(bytes: []const u8) void {
-    writeFd(2, bytes);
-}
-
-fn fail(comptime fmt: []const u8, args: anytype) u8 {
+fn fail(io: std.Io, comptime fmt: []const u8, args: anytype) u8 {
     var buf: [1024]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "budget: " ++ fmt ++ "\n", args) catch "budget: error\n";
-    warn(msg);
+    warn(io, msg);
     return 1;
 }
 
-fn readAllFd(fd: i32) []u8 {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [65536]u8 = undefined;
-    while (buf.items.len < MAX_STATE) {
-        const rc = linux.read(fd, &tmp, tmp.len);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch break;
-    }
-    return buf.toOwnedSlice(alloc) catch &.{};
+fn readFileAllocCap(io: std.Io, path: []const u8) ?[]u8 {
+    return feat.readFile(alloc, io, path, MAX_STATE) catch null;
 }
 
-fn readFileAlloc(path: []const u8) ?[]u8 {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return null;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .RDONLY }, 0);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return null;
-    defer _ = linux.close(@intCast(fd));
-    return readAllFd(@intCast(fd));
-}
-
-fn writeFile600(path: []const u8, bytes: []const u8) bool {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return false;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return false;
-    defer _ = linux.close(@intCast(fd));
-    writeFd(@intCast(fd), bytes);
-    return true;
+fn writeFile600(io: std.Io, path: []const u8, bytes: []const u8) bool {
+    return feat.writeFileMode(io, path, bytes, 0o600);
 }
 
 fn appendJsonStr(o: *std.ArrayListUnmanaged(u8), s: []const u8) void {
@@ -151,17 +104,14 @@ fn budgetDir(init: std.process.Init, buf: []u8) ?[]const u8 {
 }
 
 fn ensureDirs(init: std.process.Init) void {
-    // best-effort mkdir of $HOME/.zish then the budget dir (linux.mkdir, no -p)
     const home = feat.env(init.environ_map, "HOME") orelse return;
     var zb: [4096]u8 = undefined;
     if (std.fmt.bufPrint(&zb, "{s}/.zish", .{home})) |p| {
-        var z: [4096]u8 = undefined;
-        if (toZ(&z, p)) |pz| _ = linux.mkdir(pz, 0o700);
+        feat.ensureDir(init.io, p);
     } else |_| {}
     var db: [4096]u8 = undefined;
     if (budgetDir(init, &db)) |d| {
-        var z: [4096]u8 = undefined;
-        if (toZ(&z, d)) |dz| _ = linux.mkdir(dz, 0o700);
+        feat.ensureDir(init.io, d);
     }
 }
 
@@ -173,27 +123,27 @@ fn statePath(init: std.process.Init, buf: []u8) ?[]const u8 {
 
 /// Acquire the whole-store lock (a sibling .lock file). Held for the op's
 /// duration so read-modify-write is atomic across concurrent invocations.
-fn acquire(init: std.process.Init, shared: bool) ?i32 {
+fn acquire(init: std.process.Init, shared: bool) ?std.Io.File {
     ensureDirs(init);
     var db: [4096]u8 = undefined;
     const d = budgetDir(init, &db) orelse return null;
     var lb: [4096]u8 = undefined;
     const lp = std.fmt.bufPrint(&lb, "{s}/.lock", .{d}) catch return null;
-    var z: [4096]u8 = undefined;
-    const pz = toZ(&z, lp) orelse return null;
-    const fd_rc = linux.open(pz, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return null;
-    if (linux.flock(@intCast(fd), if (shared) LOCK_SH else LOCK_EX) != 0) {
-        _ = linux.close(@intCast(fd));
+    const file = std.Io.Dir.cwd().createFile(init.io, lp, .{
+        .truncate = false,
+        .permissions = .fromMode(0o600),
+        .read = true,
+    }) catch return null;
+    file.lock(init.io, if (shared) .shared else .exclusive) catch {
+        file.close(init.io);
         return null;
-    }
-    return @intCast(fd);
+    };
+    return file;
 }
 
-fn release(fd: i32) void {
-    _ = linux.flock(fd, LOCK_UN);
-    _ = linux.close(fd);
+fn release(io: std.Io, file: std.Io.File) void {
+    file.unlock(io);
+    file.close(io);
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +159,7 @@ fn dupe(s: []const u8) []const u8 {
 fn load(init: std.process.Init, list: *std.ArrayListUnmanaged(Account)) void {
     var sb: [4096]u8 = undefined;
     const sp = statePath(init, &sb) orelse return;
-    const content = readFileAlloc(sp) orelse return; // absent = empty store
+    const content = readFileAllocCap(init.io, sp) orelse return; // absent = empty store
     defer alloc.free(content);
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |ln| {
@@ -246,7 +196,7 @@ fn persist(init: std.process.Init, list: *std.ArrayListUnmanaged(Account)) bool 
     }
     var sb: [4096]u8 = undefined;
     const sp = statePath(init, &sb) orelse return false;
-    return writeFile600(sp, b.items);
+    return writeFile600(init.io, sp, b.items);
 }
 
 fn parseCredits(s: []const u8) ?u64 {
@@ -258,53 +208,53 @@ fn parseCredits(s: []const u8) ?u64 {
 // ---------------------------------------------------------------------------
 
 fn cmdNew(init: std.process.Init, id: []const u8, credits: u64) u8 {
-    const fd = acquire(init, false) orelse return fail("could not lock the budget store", .{});
-    defer release(fd);
+    const fd = acquire(init, false) orelse return fail(init.io, "could not lock the budget store", .{});
+    defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
     load(init, &list);
-    if (findIdx(&list, id) != null) return fail("account '{s}' already exists", .{id});
-    list.append(alloc, .{ .id = dupe(id), .bal = credits, .parent = dupe("") }) catch return fail("oom", .{});
-    if (!persist(init, &list)) return fail("could not write the budget store", .{});
+    if (findIdx(&list, id) != null) return fail(init.io, "account '{s}' already exists", .{id});
+    list.append(alloc, .{ .id = dupe(id), .bal = credits, .parent = dupe("") }) catch return fail(init.io, "oom", .{});
+    if (!persist(init, &list)) return fail(init.io, "could not write the budget store", .{});
     return 0;
 }
 
 fn cmdSplit(init: std.process.Init, parent: []const u8, child: []const u8, credits: u64) u8 {
-    const fd = acquire(init, false) orelse return fail("could not lock the budget store", .{});
-    defer release(fd);
+    const fd = acquire(init, false) orelse return fail(init.io, "could not lock the budget store", .{});
+    defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
     load(init, &list);
-    const pi = findIdx(&list, parent) orelse return fail("no such parent '{s}'", .{parent});
-    if (findIdx(&list, child) != null) return fail("account '{s}' already exists", .{child});
+    const pi = findIdx(&list, parent) orelse return fail(init.io, "no such parent '{s}'", .{parent});
+    if (findIdx(&list, child) != null) return fail(init.io, "account '{s}' already exists", .{child});
     // subdivision, not creation: refuse to carve out more than the parent holds
     if (list.items[pi].bal < credits)
-        return fail("insufficient: '{s}' has {d}, cannot split {d} (conservation)", .{ parent, list.items[pi].bal, credits });
+        return fail(init.io, "insufficient: '{s}' has {d}, cannot split {d} (conservation)", .{ parent, list.items[pi].bal, credits });
     list.items[pi].bal -= credits;
-    list.append(alloc, .{ .id = dupe(child), .bal = credits, .parent = dupe(parent) }) catch return fail("oom", .{});
-    if (!persist(init, &list)) return fail("could not write the budget store", .{});
+    list.append(alloc, .{ .id = dupe(child), .bal = credits, .parent = dupe(parent) }) catch return fail(init.io, "oom", .{});
+    if (!persist(init, &list)) return fail(init.io, "could not write the budget store", .{});
     return 0;
 }
 
 fn cmdSpend(init: std.process.Init, id: []const u8, credits: u64) u8 {
-    const fd = acquire(init, false) orelse return fail("could not lock the budget store", .{});
-    defer release(fd);
+    const fd = acquire(init, false) orelse return fail(init.io, "could not lock the budget store", .{});
+    defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
     load(init, &list);
-    const i = findIdx(&list, id) orelse return fail("no such account '{s}'", .{id});
+    const i = findIdx(&list, id) orelse return fail(init.io, "no such account '{s}'", .{id});
     if (list.items[i].bal < credits)
-        return fail("insufficient: '{s}' has {d}, cannot spend {d}", .{ id, list.items[i].bal, credits });
+        return fail(init.io, "insufficient: '{s}' has {d}, cannot spend {d}", .{ id, list.items[i].bal, credits });
     list.items[i].bal -= credits;
-    if (!persist(init, &list)) return fail("could not write the budget store", .{});
+    if (!persist(init, &list)) return fail(init.io, "could not write the budget store", .{});
     return 0;
 }
 
 fn cmdBalance(init: std.process.Init, id: []const u8) u8 {
-    const fd = acquire(init, true) orelse return fail("could not lock the budget store", .{});
-    defer release(fd);
+    const fd = acquire(init, true) orelse return fail(init.io, "could not lock the budget store", .{});
+    defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
     load(init, &list);
-    const i = findIdx(&list, id) orelse return fail("no such account '{s}'", .{id});
+    const i = findIdx(&list, id) orelse return fail(init.io, "no such account '{s}'", .{id});
     var nb: [32]u8 = undefined;
-    out(std.fmt.bufPrint(&nb, "{d}\n", .{list.items[i].bal}) catch "0\n");
+    out(init.io, std.fmt.bufPrint(&nb, "{d}\n", .{list.items[i].bal}) catch "0\n");
     return 0;
 }
 
@@ -322,11 +272,11 @@ fn inSubtree(list: *std.ArrayListUnmanaged(Account), idx: usize, root: []const u
 }
 
 fn cmdTree(init: std.process.Init, root: []const u8) u8 {
-    const fd = acquire(init, true) orelse return fail("could not lock the budget store", .{});
-    defer release(fd);
+    const fd = acquire(init, true) orelse return fail(init.io, "could not lock the budget store", .{});
+    defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
     load(init, &list);
-    if (findIdx(&list, root) == null) return fail("no such account '{s}'", .{root});
+    if (findIdx(&list, root) == null) return fail(init.io, "no such account '{s}'", .{root});
     var total: u64 = 0;
     var b: std.ArrayListUnmanaged(u8) = .empty;
     defer b.deinit(alloc);
@@ -350,7 +300,7 @@ fn cmdTree(init: std.process.Init, root: []const u8) u8 {
     b.appendSlice(alloc, "total\t") catch {};
     b.appendSlice(alloc, std.fmt.bufPrint(&tb, "{d}", .{total}) catch "0") catch {};
     b.append(alloc, '\n') catch {};
-    out(b.items);
+    out(init.io, b.items);
     return 0;
 }
 
@@ -358,8 +308,8 @@ fn cmdTree(init: std.process.Init, root: []const u8) u8 {
 // main
 // ---------------------------------------------------------------------------
 
-fn usage() u8 {
-    out(
+fn usage(io: std.Io) u8 {
+    out(io,
         \\budget — conservation ledger for agent spawn trees (spawn = subdivide).
         \\
         \\  budget new   <id> <credits>              create a root pool
@@ -379,44 +329,44 @@ pub fn main(init: std.process.Init) u8 {
 
     var args = std.process.Args.Iterator.init(init.minimal.args);
     _ = args.next(); // argv0
-    const verb = args.next() orelse return usage();
+    const verb = args.next() orelse return usage(init.io);
 
     if (std.mem.eql(u8, verb, "-h") or std.mem.eql(u8, verb, "--help")) {
-        _ = usage();
+        _ = usage(init.io);
         return 0;
     }
 
     if (std.mem.eql(u8, verb, "new")) {
-        const id = args.next() orelse return fail("usage: budget new <id> <credits>", .{});
-        const cs = args.next() orelse return fail("usage: budget new <id> <credits>", .{});
-        if (args.next() != null) return fail("unexpected extra argument", .{});
-        const c = parseCredits(cs) orelse return fail("credits must be a non-negative integer", .{});
+        const id = args.next() orelse return fail(init.io, "usage: budget new <id> <credits>", .{});
+        const cs = args.next() orelse return fail(init.io, "usage: budget new <id> <credits>", .{});
+        if (args.next() != null) return fail(init.io, "unexpected extra argument", .{});
+        const c = parseCredits(cs) orelse return fail(init.io, "credits must be a non-negative integer", .{});
         return cmdNew(init, id, c);
     }
     if (std.mem.eql(u8, verb, "split")) {
-        const parent = args.next() orelse return fail("usage: budget split <parent> <child> <credits>", .{});
-        const child = args.next() orelse return fail("usage: budget split <parent> <child> <credits>", .{});
-        const cs = args.next() orelse return fail("usage: budget split <parent> <child> <credits>", .{});
-        if (args.next() != null) return fail("unexpected extra argument", .{});
-        const c = parseCredits(cs) orelse return fail("credits must be a non-negative integer", .{});
+        const parent = args.next() orelse return fail(init.io, "usage: budget split <parent> <child> <credits>", .{});
+        const child = args.next() orelse return fail(init.io, "usage: budget split <parent> <child> <credits>", .{});
+        const cs = args.next() orelse return fail(init.io, "usage: budget split <parent> <child> <credits>", .{});
+        if (args.next() != null) return fail(init.io, "unexpected extra argument", .{});
+        const c = parseCredits(cs) orelse return fail(init.io, "credits must be a non-negative integer", .{});
         return cmdSplit(init, parent, child, c);
     }
     if (std.mem.eql(u8, verb, "spend")) {
-        const id = args.next() orelse return fail("usage: budget spend <id> <credits>", .{});
-        const cs = args.next() orelse return fail("usage: budget spend <id> <credits>", .{});
-        if (args.next() != null) return fail("unexpected extra argument", .{});
-        const c = parseCredits(cs) orelse return fail("credits must be a non-negative integer", .{});
+        const id = args.next() orelse return fail(init.io, "usage: budget spend <id> <credits>", .{});
+        const cs = args.next() orelse return fail(init.io, "usage: budget spend <id> <credits>", .{});
+        if (args.next() != null) return fail(init.io, "unexpected extra argument", .{});
+        const c = parseCredits(cs) orelse return fail(init.io, "credits must be a non-negative integer", .{});
         return cmdSpend(init, id, c);
     }
     if (std.mem.eql(u8, verb, "balance")) {
-        const id = args.next() orelse return fail("usage: budget balance <id>", .{});
-        if (args.next() != null) return fail("unexpected extra argument", .{});
+        const id = args.next() orelse return fail(init.io, "usage: budget balance <id>", .{});
+        if (args.next() != null) return fail(init.io, "unexpected extra argument", .{});
         return cmdBalance(init, id);
     }
     if (std.mem.eql(u8, verb, "tree")) {
-        const root = args.next() orelse return fail("usage: budget tree <root>", .{});
-        if (args.next() != null) return fail("unexpected extra argument", .{});
+        const root = args.next() orelse return fail(init.io, "usage: budget tree <root>", .{});
+        if (args.next() != null) return fail(init.io, "unexpected extra argument", .{});
         return cmdTree(init, root);
     }
-    return fail("unknown verb '{s}'", .{verb});
+    return fail(init.io, "unknown verb '{s}'", .{verb});
 }

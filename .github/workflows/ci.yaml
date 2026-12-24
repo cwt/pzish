@@ -148,7 +148,7 @@ jobs:
       - name: format gate (Zig 0.16.0)
         run: zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig feats/lib/feat.zig feats/verify/main.zig feats/jevx/build.zig
 
-      # Phase 1 removed the remaining raw calls and hardcoded Linux
-      # constants; the gate now fails on regressions.
-      - name: Linux API source gate
+      # Phase 1/5 removed raw Linux calls and hardcoded Linux constants from
+      # the shell core and feats; the gate fails on regressions anywhere.
+      - name: Linux API source gate (core + feats)
         run: ./scripts/check-linux-apis.sh --fail

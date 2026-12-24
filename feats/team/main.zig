@@ -37,19 +37,13 @@
 //! workers append, critic+captain read (the structured agent-to-agent shared file).
 
 const std = @import("std");
-const linux = std.os.linux;
 const feat = @import("lib/feat.zig");
 const alloc = std.heap.page_allocator;
 
-/// The environment block the kernel handed us, for `execve` to pass on verbatim
-/// (a child inherits it, and every worker is such a child). `start.zig` captures
-/// envp off the initial stack for the libc and freestanding start paths alike,
-/// so this replaces the libc symbol `std.c.environ`. Variable lookups use the
-/// startup `env_map` below via `feat.env`; nothing here reads this directly.
-/// Both are set at the top of `main`.
-var child_envp: [*:null]const ?[*:0]const u8 = @ptrCast(&[1]?[*:0]const u8{null});
-/// Startup environment map; set once in main. `getEnv` borrows from it.
+/// Startup environment map and io; set once in main. `getEnv` borrows from the
+/// map; our terse output/time helpers use the same process io.
 var env_map: ?*const std.process.Environ.Map = null;
+var g_io: std.Io = undefined;
 
 const MAX_OUT = 16 * 1024 * 1024;
 const MAX_WORKERS = 4;
@@ -65,9 +59,7 @@ const RESERVE: i64 = COST * 2; // critic + synth, always kept back
 var g_trace: ?[]const u8 = null;
 
 fn nowMs() i64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
-    return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
+    return feat.monotonicMs(g_io);
 }
 
 fn emit(comptime fmt: []const u8, args: anytype) void {
@@ -266,21 +258,8 @@ fn getEnv(name: []const u8) ?[]const u8 {
     return feat.env(m, name);
 }
 
-fn toZ(buf: []u8, s: []const u8) ?[*:0]const u8 {
-    if (s.len >= buf.len) return null;
-    @memcpy(buf[0..s.len], s);
-    buf[s.len] = 0;
-    return @ptrCast(buf.ptr);
-}
-
 fn writeFd(fd: i32, bytes: []const u8) void {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const rc = linux.write(fd, bytes.ptr + off, bytes.len - off);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) return;
-        off += @intCast(n);
-    }
+    _ = feat.writeFd(g_io, fd, bytes);
 }
 
 fn out(bytes: []const u8) void {
@@ -290,61 +269,24 @@ fn warn(bytes: []const u8) void {
     writeFd(2, bytes);
 }
 
-fn slurp(fd: i32, cap: usize) []u8 {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [65536]u8 = undefined;
-    while (buf.items.len < cap) {
-        const rc = linux.read(fd, &tmp, tmp.len);
-        const n: isize = @bitCast(rc);
-        if (n <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(n)]) catch break;
-    }
-    return buf.toOwnedSlice(alloc) catch &.{};
-}
-
 fn readFileAlloc(path: []const u8, cap: usize) ?[]u8 {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return null;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .RDONLY }, 0);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return null;
-    defer _ = linux.close(@intCast(fd));
-    return slurp(@intCast(fd), cap);
+    return feat.readFile(alloc, g_io, path, cap) catch null;
 }
 
 fn writeFileTrunc(path: []const u8, bytes: []const u8) bool {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return false;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return false;
-    defer _ = linux.close(@intCast(fd));
-    writeFd(@intCast(fd), bytes);
-    return true;
+    return feat.writeFileMode(g_io, path, bytes, 0o600);
 }
 
 fn appendFile(path: []const u8, bytes: []const u8) void {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return;
-    const fd_rc = linux.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o600);
-    const fd: isize = @bitCast(fd_rc);
-    if (fd < 0) return;
-    defer _ = linux.close(@intCast(fd));
-    writeFd(@intCast(fd), bytes);
+    _ = feat.appendFile(g_io, path, bytes, 0o600);
 }
 
 fn unlinkPath(path: []const u8) void {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return;
-    _ = linux.unlink(p);
+    feat.unlink(g_io, path);
 }
 
 fn exists(path: []const u8) bool {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return false;
-    var stx: linux.Statx = undefined;
-    const rc = linux.statx(linux.AT.FDCWD, p, linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &stx);
-    return @as(isize, @bitCast(rc)) == 0;
+    return feat.pathExists(g_io, path);
 }
 
 const ExecResult = struct { out: []u8, code: u8 };
@@ -354,83 +296,24 @@ const ExecResult = struct { out: []u8, code: u8 };
 /// model-generated code can't hang a build. Defaults reproduce plain stdout capture.
 const ExecOpts = struct { merge_err: bool = false, timeout_s: u32 = 0, stdin: ?[]const u8 = null };
 
-/// fork+exec via /usr/bin/env, capturing stdout and the exit code. Returns null
-/// only on a spawn/plumbing failure.
+/// Run a helper child through `env`, capturing stdout and the exit code.
+/// Returns null only on a spawn/plumbing failure.
 fn exec(args: []const []const u8, opts: ExecOpts) ?ExecResult {
-    var argv: [40]?[*:0]const u8 = undefined;
-    var held: [40][]u8 = undefined;
-    var nh: usize = 0;
-    var n: usize = 0;
-    const push = struct {
-        fn z(s: []const u8, h: [][]u8, nhp: *usize, av: []?[*:0]const u8, np: *usize) bool {
-            const dz = alloc.dupeSentinel(u8, s, 0) catch return false;
-            h[nhp.*] = dz;
-            nhp.* += 1;
-            av[np.*] = dz.ptr;
-            np.* += 1;
-            return true;
-        }
-    }.z;
-    defer for (held[0..nh]) |h| alloc.free(h);
-
-    if (!push("env", &held, &nh, &argv, &n)) return null;
-    if (opts.timeout_s > 0) { // env timeout <n> <cmd…> — a build must not hang the org
-        if (!push("timeout", &held, &nh, &argv, &n)) return null;
-        var tb: [16]u8 = undefined;
-        const ts = std.fmt.bufPrint(&tb, "{d}", .{opts.timeout_s}) catch return null;
-        if (!push(ts, &held, &nh, &argv, &n)) return null;
+    var av: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer av.deinit(alloc);
+    av.append(alloc, "env") catch return null;
+    var tb: [16]u8 = undefined;
+    if (opts.timeout_s > 0) {
+        av.append(alloc, "timeout") catch return null;
+        av.append(alloc, std.fmt.bufPrint(&tb, "{d}", .{opts.timeout_s}) catch return null) catch return null;
     }
-    for (args) |a| if (n >= argv.len - 1 or !push(a, &held, &nh, &argv, &n)) return null;
-    argv[n] = null;
-    const argvz: [*:null]const ?[*:0]const u8 = argv[0..n :null];
-
-    var fds: [2]i32 = undefined;
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{}))) < 0) return null;
-    // optional input pipe: feed opts.stdin to the child's fd 0. No deadlock even
-    // for large inputs — a checker reads all of stdin before it writes any output.
-    var in_fds: [2]i32 = undefined;
-    const has_in = opts.stdin != null;
-    if (has_in and @as(isize, @bitCast(linux.pipe2(&in_fds, .{}))) < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
-        return null;
-    }
-    const pid_rc = linux.fork();
-    const pid: isize = @bitCast(pid_rc);
-    if (pid < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
-        if (has_in) {
-            _ = linux.close(in_fds[0]);
-            _ = linux.close(in_fds[1]);
-        }
-        return null;
-    }
-    if (pid == 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.dup2(fds[1], 1);
-        if (opts.merge_err) _ = linux.dup2(fds[1], 2);
-        _ = linux.close(fds[1]);
-        if (has_in) {
-            _ = linux.close(in_fds[1]);
-            _ = linux.dup2(in_fds[0], 0);
-            _ = linux.close(in_fds[0]);
-        }
-        _ = linux.execve("/usr/bin/env", argvz, child_envp);
-        linux.exit(127);
-    }
-    _ = linux.close(fds[1]);
-    if (has_in) {
-        _ = linux.close(in_fds[0]);
-        if (opts.stdin) |sin| writeFd(in_fds[1], sin);
-        _ = linux.close(in_fds[1]); // EOF to the child
-    }
-    const data = slurp(fds[0], MAX_OUT);
-    _ = linux.close(fds[0]);
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
-    const code: u8 = if ((status & 0x7f) != 0) 128 else @intCast((status >> 8) & 0xff);
-    return .{ .out = data, .code = code };
+    for (args) |a| av.append(alloc, a) catch return null;
+    const r = feat.runCapture(g_io, alloc, av.items, .{
+        .stdin = opts.stdin,
+        .merge_err = opts.merge_err,
+        .cap = MAX_OUT,
+    }) orelse return null;
+    return .{ .out = r.out, .code = r.code };
 }
 
 // ---------------------------------------------------------------------------
@@ -610,91 +493,55 @@ fn capSynth(io: std.Io) usize {
     return envUint(io, "ZISH_TEAM_SYNTH_MAX_TOKENS") orelse (capBase(io) * 4);
 }
 
-/// fork+exec `env [ZISH_AGENT_BACKEND=..] agent [-m model] [--mock M] --ask
-/// <prompt>` with stdout → `out_path`; returns the child pid without waiting.
-fn spawnAgentToFile(io: std.Io, bin: []const u8, prompt: []const u8, out_path: []const u8, wm: WorkerModel) ?i32 {
-    var argv: [16]?[*:0]const u8 = undefined;
-    var held: [16][]u8 = undefined;
-    var nh: usize = 0;
-    var n: usize = 0;
-    const push = struct {
-        fn z(s: []const u8, h: [][]u8, nhp: *usize, av: []?[*:0]const u8, np: *usize) bool {
-            const dz = alloc.dupeSentinel(u8, s, 0) catch return false;
-            h[nhp.*] = dz;
-            nhp.* += 1;
-            av[np.*] = dz.ptr;
-            np.* += 1;
-            return true;
-        }
-    }.z;
-    defer for (held[0..nh]) |h| alloc.free(h);
-    if (!push("env", &held, &nh, &argv, &n)) return null;
+/// Spawn `env [ZISH_AGENT_BACKEND=..] agent [-m model] [--mock M] --ask
+/// <prompt>` with stdout → `out_path`; returns the child without waiting.
+fn spawnAgentToFile(io: std.Io, bin: []const u8, prompt: []const u8, out_path: []const u8, wm: WorkerModel) ?std.process.Child {
+    var av: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer av.deinit(alloc);
+    av.append(alloc, "env") catch return null;
+    var bb: [256]u8 = undefined;
     if (wm.backend) |b| {
-        var bb: [256]u8 = undefined;
         const asg = std.fmt.bufPrint(&bb, "ZISH_AGENT_BACKEND={s}", .{b}) catch return null;
-        if (!push(asg, &held, &nh, &argv, &n)) return null; // `env` consumes NAME=VAL
+        av.append(alloc, asg) catch return null; // `env` consumes NAME=VAL
     }
-    { // tokens + thinking sidecar the worker writes, next to its output file
-        var mb: [4096]u8 = undefined;
-        const masg = std.fmt.bufPrint(&mb, "ZISH_ASK_META={s}.meta", .{out_path}) catch return null;
-        if (!push(masg, &held, &nh, &argv, &n)) return null;
-    }
-    { // completion cap — the hard per-call cost bound (agent's max_tokens)
-        var cb: [64]u8 = undefined;
-        const casg = std.fmt.bufPrint(&cb, "ZISH_AGENT_MAX_TOKENS={d}", .{capBase(io)}) catch return null;
-        if (!push(casg, &held, &nh, &argv, &n)) return null;
-    }
-    if (!push(bin, &held, &nh, &argv, &n)) return null;
+    var mb: [4096]u8 = undefined;
+    const masg = std.fmt.bufPrint(&mb, "ZISH_ASK_META={s}.meta", .{out_path}) catch return null;
+    av.append(alloc, masg) catch return null;
+    var cb: [64]u8 = undefined;
+    const casg = std.fmt.bufPrint(&cb, "ZISH_AGENT_MAX_TOKENS={d}", .{capBase(io)}) catch return null;
+    av.append(alloc, casg) catch return null;
+    av.append(alloc, bin) catch return null;
     // ZISH_TEAM_TOOLS=1 → workers run the tool-using `solo` loop (read files, web,
     // run checkers) instead of tool-less `--ask`. Costs more (multiple calls per
     // worker) but does real work. The verb goes right after the bin.
     const tools = teamToolsMode(io);
-    if (tools) {
-        if (!push("solo", &held, &nh, &argv, &n)) return null;
-    }
+    if (tools) av.append(alloc, "solo") catch return null;
     if (wm.model) |m| {
-        if (!push("-m", &held, &nh, &argv, &n)) return null;
-        if (!push(m, &held, &nh, &argv, &n)) return null;
+        av.append(alloc, "-m") catch return null;
+        av.append(alloc, m) catch return null;
     }
     if (getEnv("ZISH_JUDGE_MOCK")) |mock| {
-        if (!push("--mock", &held, &nh, &argv, &n)) return null;
-        if (!push(mock, &held, &nh, &argv, &n)) return null;
+        av.append(alloc, "--mock") catch return null;
+        av.append(alloc, mock) catch return null;
     }
-    if (!tools) {
-        if (!push("--ask", &held, &nh, &argv, &n)) return null;
-    }
-    if (!push(prompt, &held, &nh, &argv, &n)) return null;
-    argv[n] = null;
-    const argvz: [*:null]const ?[*:0]const u8 = argv[0..n :null];
+    if (!tools) av.append(alloc, "--ask") catch return null;
+    av.append(alloc, prompt) catch return null;
 
-    var oz: [4096]u8 = undefined;
-    const op = toZ(&oz, out_path) orelse return null;
-    const pid_rc = linux.fork();
-    const cpid: isize = @bitCast(pid_rc);
-    if (cpid < 0) return null;
-    if (cpid == 0) {
-        const fd: isize = @bitCast(linux.open(op, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600));
-        if (fd >= 0) {
-            _ = linux.dup2(@intCast(fd), 1);
-            _ = linux.close(@intCast(fd));
-        }
-        _ = linux.execve("/usr/bin/env", argvz, child_envp);
-        linux.exit(127);
-    }
-    return @intCast(cpid);
-}
-
-/// Reap any finished child, returning its pid (or -1) — so parallel workers get
-/// their true finish times as they complete, not clustered at collect.
-fn waitAny() i32 {
-    var status: u32 = 0;
-    const r: isize = @bitCast(linux.waitpid(-1, @ptrCast(&status), 0));
-    return if (r < 0) -1 else @intCast(r);
-}
-
-fn reap(cpid: i32) void {
-    var status: u32 = 0;
-    _ = linux.waitpid(cpid, @ptrCast(&status), 0);
+    const f = std.Io.Dir.cwd().createFile(io, out_path, .{
+        .truncate = true,
+        .permissions = .fromMode(0o600),
+    }) catch return null;
+    const child = std.process.spawn(io, .{
+        .argv = av.items,
+        .stdin = .inherit,
+        .stdout = .{ .file = f },
+        .stderr = .inherit,
+    }) catch {
+        f.close(io);
+        return null;
+    };
+    f.close(io);
+    return child;
 }
 
 // ---------------------------------------------------------------------------
@@ -1096,7 +943,7 @@ fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) 
         return 2;
     }
 
-    const pid = linux.getpid();
+    const pid = feat.currentPid();
     var idbuf: [64]u8 = undefined;
     const root_id = std.fmt.bufPrint(&idbuf, "team-{d}", .{pid}) catch return 2;
     if (!budgetNew(budget_bin, root_id, root_budget)) {
@@ -1111,8 +958,7 @@ fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) 
     if (home.len > 0) {
         var dbuf: [4096]u8 = undefined;
         if (std.fmt.bufPrint(&dbuf, "{s}/.zish/traces", .{home})) |dir| {
-            var dz: [4096]u8 = undefined;
-            if (toZ(&dz, dir)) |dp| _ = linux.mkdir(dp, 0o700);
+            feat.ensureDir(io, dir);
         } else |_| {}
     }
     var pathbuf: [4096]u8 = undefined;
@@ -1246,7 +1092,7 @@ fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) 
     defer models.deinit(alloc);
     loadModels(io, &models); // ZISH_TEAM_MODELS → per-worker (hybrid local+hosted)
 
-    const Spawn = struct { cpid: i32, out_path: []u8, sub: []const u8, idx: usize, t0: i64, tf: i64 };
+    const Spawn = struct { child: std.process.Child, out_path: []u8, sub: []const u8, idx: usize, t0: i64, tf: i64 };
     var spawns: std.ArrayListUnmanaged(Spawn) = .empty;
     defer {
         for (spawns.items) |s| {
@@ -1292,30 +1138,22 @@ fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) 
             defer alloc.free(sc);
             emit("{{\"t\":{d},\"ev\":\"worker_start\",\"i\":{d},\"model\":\"{s}\",\"sub\":\"{s}\"}}", .{ nowMs(), i, mc, sc });
         }
-        const cpid = spawnAgentToFile(io, agent_bin, wprompt, out_path, modelFor(models.items, i)) orelse {
+        var wchild = spawnAgentToFile(io, agent_bin, wprompt, out_path, modelFor(models.items, i)) orelse {
             alloc.free(out_path);
             appendFile(bb_path, "(worker spawn failed)\n");
             continue;
         };
-        spawns.append(alloc, .{ .cpid = cpid, .out_path = out_path, .sub = sub, .idx = i, .t0 = nowMs(), .tf = 0 }) catch {
-            reap(cpid);
+        spawns.append(alloc, .{ .child = wchild, .out_path = out_path, .sub = sub, .idx = i, .t0 = nowMs(), .tf = 0 }) catch {
+            wchild.kill(io);
             unlinkPath(out_path);
             alloc.free(out_path);
         };
     }
 
-    // Phase B: reap workers as they finish (waitpid -1), stamping each true
-    // finish time — so per-worker duration and the parallelism metric are real.
-    {
-        var reaped: usize = 0;
-        while (reaped < spawns.items.len) : (reaped += 1) {
-            const rpid = waitAny();
-            if (rpid < 0) break;
-            for (spawns.items) |*sp| if (sp.cpid == rpid) {
-                sp.tf = nowMs();
-                break;
-            };
-        }
+    // Phase B: wait for each worker, stamping its finish time.
+    for (spawns.items) |*sp| {
+        _ = sp.child.wait(io) catch {};
+        sp.tf = nowMs();
     }
 
     // Phase C: collect outputs in order → blackboard, then service any consults
@@ -1458,7 +1296,7 @@ pub fn main(init: std.process.Init) u8 {
     // is captured once — it is a kernel-provided constant, not a service with a
     // lifetime — because execve needs it verbatim to give each child its env.
     env_map = init.environ_map;
-    child_envp = @ptrCast(init.minimal.environ.block.slice.ptr);
+    g_io = init.io;
     return run(init.io, init.minimal.args);
 }
 

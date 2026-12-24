@@ -317,53 +317,75 @@ fork/exec in the evaluator and route through the existing `foreground.zig`
 owner. Keep `dual-zig-plan.md` gates intact and cast raw Linux syscall results
 to `usize` before calling `std.os.linux.errno`.
 
-- [ ] **Simple core feats**
-  - [ ] `rand`: replace `linux.getrandom`/`linux.getpid` seed with
+- [x] **Simple core feats**
+  - [x] `rand`: replace `linux.getrandom`/`linux.getpid` seed with
         `std.Io.random` (or `randomSecure`) and process/time entropy.
-  - [ ] `bus`: verify it is portable once `feat.env` no longer uses `/proc`.
-  - [ ] `para`: replace raw `write/open/unlink/getrandom/getpid/read/
+  - [x] `bus`: verify it is portable once `feat.env` no longer uses `/proc`.
+  - [x] `para`: replace raw `write/open/unlink/getrandom/getpid/read/
         waitpid/fork/dup2/lseek/exit` with `std.Io` file operations and
         `std.process.spawn`/`Child` where process orchestration is needed;
         preserve parallel batching and SIGPIPE behavior.
-  - [ ] `web`: replace raw `write/pipe2/fork/dup2/execve/waitpid` curl
+  - [x] `web`: replace raw `write/pipe2/fork/dup2/execve/waitpid` curl
         invocation with `std.process.spawn`/`run` or `Child` plus
         `std.Io.File` streams; preserve bounded output and error reporting.
-- [ ] **Tooling feats**
-  - [ ] `jevx`: replace `memfd_create` temp buffers with portable temp files
+  - `feat.zig` now owns the shared portable primitives (file write/append/
+    unlink/chmod/rename/exists, temp files, monotonic/real clocks, secure
+    random hex, `currentPid`, `runCapture` with optional stdin/merged stderr,
+    and the guarded ownership/stat shim). `rand` uses `randomSecure` + real
+    time; `para` uses `std.process.spawn` + unlinked temp output files and no
+    longer links libc on Linux; `web` spawns curl and streams bounded stdout.
+- [x] **Tooling feats**
+  - [x] `jevx`: replace `memfd_create` temp buffers with portable temp files
         or pipes; replace `statx`/`open`/`read`/`write` with
         `std.Io.File`/`Dir`; replace raw `fork/pipe2/dup2/execve/kill/waitpid`
         and `nanosleep` with `std.process.spawn`/`std.Io`; keep key ownership
         and permission checks (0600, regular file, no symlink) portable.
-  - [ ] `mcpc`: replace `clock_gettime`, raw pipes/fork/exec/poll/kill/waitpid
+  - [x] `mcpc`: replace `clock_gettime`, raw pipes/fork/exec/poll/kill/waitpid
         with `std.Io`/`std.process.spawn` and `std.posix.poll`/Child wait.
-  - [ ] `verify`: replace `statx/getdents64/openat/open/read/write/access/
+  - [x] `verify`: replace `statx/getdents64/openat/open/read/write/access/
         unlink/chdir/fork/exec/waitpid` with `std.Io.Dir.walk`/`statFile`,
         `std.Io.File`, and `std.process.spawn`; preserve symlink/FIFO safety
         and bounded scans.
-  - [ ] `gf`: drop the non-Linux skip in `build.zig`; replace raw
+  - [x] `gf`: drop the non-Linux skip in `build.zig`; replace raw
         fork/execve (`/usr/bin/env`, `/proc/self/exe`), file/chmod/access/
         rename/mkdir, `memfd_create`, `statx`, `clock_gettime`, `getpid` with
         `std.Io`/`std.process`; preserve sha256 pinning, quarantine, stripped
         extra env, and screen behavior.
-- [ ] **Agent-stack feats**
-  - [ ] `budget`: replace file open/write/read/mkdir and `linux.flock` with
+  - `jevx` stages the 0600 curl config/body as temp files and a shell wrapper
+    opens them on fds 3/4 and unlinks them before exec, preserving the
+    no-argv/no-`~/.zish` secrecy contract; `mcpc` uses poll + streaming reads +
+    `Child.kill`; `verify` captures compiler output via `std.process.run` with
+    timeout/cwd and walks lake trees with stat-before-open; `gf` builds on
+    every target and keeps its ledger/screen/review behavior.
+- [x] **Agent-stack feats**
+  - [x] `budget`: replace file open/write/read/mkdir and `linux.flock` with
         `std.Io.File` + `File.lock`/`unlock`; keep conservation invariants and
         concurrent-split safety.
-  - [ ] `ask`: replace raw file/signal/fork/exec/kill/wait/sleep with
+  - [x] `ask`: replace raw file/signal/fork/exec/kill/wait/sleep with
         `std.Io`/`std.posix.sigaction`/`std.process.spawn`; preserve
         `/dev/null` reporter stdio, cleanup on SIGINT, and Herdr reporting.
-  - [ ] `team`: replace raw file/stat/clock/fork/pipe/exec/wait operations with
+  - [x] `team`: replace raw file/stat/clock/fork/pipe/exec/wait operations with
         `std.Io`/`std.process`; preserve worker budgets, traces, and lens
         prompts.
-  - [ ] `agent`: replace raw write/read/open/pipe/fork/dup2/exec/wait/nanosleep/
+  - [x] `agent`: replace raw write/read/open/pipe/fork/dup2/exec/wait/nanosleep/
         clock/unlink/getpid with `std.Io`/`std.process`; preserve curl
         transport, key secrecy (0600, no argv), tool loop, and judge modes.
-  - [ ] Audit every feat after conversion: no `std.os.linux`, no raw
+  - [x] Audit every feat after conversion: no `std.os.linux`, no raw
         `fork/execve/waitpid/pipe2`, no `/proc` requirement outside optional
         Linux-only diagnostics.
-- [ ] Add a CI source check that fails if `std.os.linux` returns anywhere under
+- [x] Add a CI source check that fails if `std.os.linux` returns anywhere under
   `feats/` without an explicit `builtin.os.tag == .linux` guard in a named
   Linux-only feature.
+  - `scripts/check-linux-apis.sh` now also scans `feats/**/*.zig` for
+    `std.os.linux` and raw `fork/exec/execve/execvp/waitpid/pipe2` calls and
+    runs with `--fail` in CI (`fmt-016` job). All 19 feats also cross-build for
+    aarch64/x86_64 macOS, x86_64 FreeBSD, aarch64 OpenBSD, and x86_64 NetBSD;
+    non-Linux runtime execution remains Phase 7 CI.
+  - Verification: Zig 0.16.0 and 0.17.1 `zig build -Dfeats=all` +
+    `zig build test -Dfeats=all`; Linux feat suites (`agent`, `ask`, `budget`,
+    `bus` with `USER=alice`, `gf`, `jevx`, `team`, `verify`, `web`,
+    `feat_leaks`), `regress.sh` (485 passed, 15 skipped), and `pty_test.py`
+    (87 passed) are green; all Linux feat binaries remain libc-free/static.
 
 ### Phase 6 — Portable process execution and shell integration
 
@@ -382,8 +404,10 @@ to `usize` before calling `std.os.linux.errno`.
 
 ### Phase 7 — Build, packaging, CI, and platform targets
 
-- [ ] Remove the `gf`-only non-Linux skip in `build.zig:132` after `gf` and
+- [x] Remove the `gf`-only non-Linux skip in `build.zig` after `gf` and
   the shared feat library are portable; build all feats on every target.
+  - Done in Phase 5: every feat cross-builds on all five non-Linux targets
+    (runtime CI still pending below).
 - [ ] Update `nix/pzish.nix` `meta.platforms` and remove the “Linux-only by
   construction” comment once targets are verified.
 - [ ] Expand `flake.nix` systems beyond `x86_64-linux`/`aarch64-linux` as

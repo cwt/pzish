@@ -13,7 +13,6 @@
 //! a multi-megabyte dump.
 
 const std = @import("std");
-const linux = std.os.linux;
 const alloc = std.heap.page_allocator;
 // Shared feat primitives. Zig confines imports to the root file's own
 // directory, so this feat dir carries a `lib/feat.zig` symlink to
@@ -30,19 +29,13 @@ const MAX_RESULTS = 8;
 // 0.16 dropped `std.posix.getenv`). It borrows from the startup
 // `std.process.Init.environ_map`, so callers never free — the same borrow
 // `std.c.getenv` used to give, without touching /proc or libc.
-fn writeFd(fd: i32, b: []const u8) void {
-    var off: usize = 0;
-    while (off < b.len) {
-        const n: isize = @bitCast(linux.write(fd, b.ptr + off, b.len - off));
-        if (n <= 0) return;
-        off += @intCast(n);
-    }
-}
+var g_io: std.Io = undefined;
+
 fn out(b: []const u8) void {
-    writeFd(1, b);
+    _ = feat.writeFd(g_io, 1, b);
 }
 fn warn(b: []const u8) void {
-    writeFd(2, b);
+    _ = feat.writeFd(g_io, 2, b);
 }
 
 fn webMax(init: std.process.Init) usize {
@@ -50,64 +43,37 @@ fn webMax(init: std.process.Init) usize {
     return std.fmt.parseInt(usize, v, 10) catch DEFAULT_MAX;
 }
 
-// --- curl fetch (fork+exec /usr/bin/env curl, capture stdout) ----------------
+// --- curl fetch (spawn curl, capture stdout) ---------------------------------
 
 fn curlGet(init: std.process.Init, url: []const u8) ?[]u8 {
-    var argv: [16]?[*:0]const u8 = undefined;
-    var held: [16][]u8 = undefined;
-    var nh: usize = 0;
-    var n: usize = 0;
-    defer for (held[0..nh]) |h| alloc.free(h);
-    const push = struct {
-        fn z(s: []const u8, h: [][]u8, nhp: *usize, av: []?[*:0]const u8, np: *usize) bool {
-            const dz = alloc.dupeSentinel(u8, s, 0) catch return false;
-            h[nhp.*] = dz;
-            nhp.* += 1;
-            av[np.*] = dz.ptr;
-            np.* += 1;
-            return true;
-        }
-    }.z;
     const timeout = feat.env(init.environ_map, "ZISH_WEB_TIMEOUT") orelse "20";
-    for ([_][]const u8{ "env", "curl", "-sL", "--max-time", timeout, "-A", UA, url }) |a| {
-        if (!push(a, &held, &nh, &argv, &n)) return null;
-    }
-    argv[n] = null;
-    const argvz: [*:null]const ?[*:0]const u8 = argv[0..n :null];
-
-    var fds: [2]i32 = undefined;
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{}))) < 0) return null;
-    const pid: isize = @bitCast(linux.fork());
-    if (pid < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
-        return null;
-    }
-    if (pid == 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.dup2(fds[1], 1);
-        _ = linux.close(fds[1]);
-        // the inherited environment block, handed to us by the startup (envp)
-        _ = linux.execve("/usr/bin/env", argvz, init.minimal.environ.block.slice.ptr);
-        linux.exit(127);
-    }
-    _ = linux.close(fds[1]);
+    var child = std.process.spawn(init.io, .{
+        .argv = &.{ "curl", "-sL", "--max-time", timeout, "-A", UA, url },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .inherit,
+    }) catch return null;
     var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [65536]u8 = undefined;
-    while (buf.items.len < FETCH_CAP) {
-        const r: isize = @bitCast(linux.read(fds[0], &tmp, tmp.len));
-        if (r <= 0) break;
-        buf.appendSlice(alloc, tmp[0..@intCast(r)]) catch break;
+    if (child.stdout) |out_file| {
+        var tmp: [65536]u8 = undefined;
+        while (buf.items.len < FETCH_CAP) {
+            const n = out_file.readStreaming(init.io, &.{tmp[0..]}) catch break;
+            if (n == 0) break;
+            buf.appendSlice(alloc, tmp[0..n]) catch break;
+        }
+        out_file.close(init.io);
+        child.stdout = null;
     }
-    _ = linux.close(fds[0]);
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
+    const term = child.wait(init.io) catch return null;
     // A failed fetch is not an empty page. curl exits non-zero for a DNS
     // failure, a timeout, or a refused connection, and returning an empty slice
     // for those made the caller report success with no output — indistinguishable
     // from a page that really was empty, and unreachable from the feat's own
     // "fetch failed" path. Fail closed instead.
-    if (!std.posix.W.IFEXITED(status) or std.posix.W.EXITSTATUS(status) != 0) return null;
+    switch (term) {
+        .exited => |code| if (code != 0) return null,
+        else => return null,
+    }
     return buf.toOwnedSlice(alloc) catch null;
 }
 
@@ -408,6 +374,7 @@ pub fn main(init: std.process.Init) u8 {
     // Full Init installs a no-op SIGPIPE handler; a filter must die on a closed
     // stdout like every other CLI, so restore the default before doing anything.
     feat.restoreSigpipe();
+    g_io = init.io;
 
     var it = init.minimal.args.iterate();
     _ = it.next(); // argv0

@@ -15,16 +15,11 @@
 // response arrives, so a tool that takes 30 s (a cold liquidity-graph rebuild,
 // say) is answered rather than truncated. `-t` bounds that wait.
 //
-// Zero libc: the child is reached through /usr/bin/env with this process's
-// environment block, the same idiom verify and pen use.
 const std = @import("std");
 const feat = @import("lib/feat.zig");
-const linux = std.os.linux;
 
-fn nowMs() i64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
-    return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
+fn nowMs(io: std.Io) i64 {
+    return feat.monotonicMs(io);
 }
 
 const MAX_LINE = 16 * 1024 * 1024;
@@ -75,25 +70,56 @@ fn valueEnd(s: []const u8, i: usize) ?usize {
     }
 }
 
-/// The `result` value of a response line that carries `"id":ID`.
-fn resultOf(line: []const u8, id: usize) ?[]const u8 {
-    var needle_buf: [24]u8 = undefined;
-    const needle = std.fmt.bufPrint(&needle_buf, "\"id\":{d}", .{id}) catch return null;
-    if (std.mem.indexOf(u8, line, needle) == null) return null;
-    const p = std.mem.indexOf(u8, line, "\"result\":") orelse {
-        // an error response: surface it as the result so the caller sees why
-        if (std.mem.indexOf(u8, line, "\"error\":")) |e| {
-            const start = e + "\"error\":".len;
-            const end = valueEnd(line, start) orelse return null;
-            return line[start..end];
+/// The JSON value following object key `key` (quoted, e.g. "\"result\"") with
+/// optional whitespace around the colon. Returns the slice of the value text.
+const ValueSpan = struct { start: usize, end: usize };
+
+fn keyValueSpan(s: []const u8, key: []const u8, from: usize) ?ValueSpan {
+    var at = from;
+    while (std.mem.indexOfPos(u8, s, at, key)) |i| {
+        var j = i + key.len;
+        while (j < s.len and (s[j] == ' ' or s[j] == '\t')) j += 1;
+        if (j < s.len and s[j] == ':') {
+            j += 1;
+            while (j < s.len and (s[j] == ' ' or s[j] == '\t')) j += 1;
+            const end = valueEnd(s, j) orelse return null;
+            return .{ .start = j, .end = end };
         }
-        return null;
-    };
-    const start = p + "\"result\":".len;
-    const end = valueEnd(line, start) orelse return null;
-    return line[start..end];
+        at = i + key.len;
+    }
+    return null;
 }
 
+/// The `result` value of a response line that carries `"id":ID`.
+fn resultOf(line: []const u8, id: usize) ?[]const u8 {
+    // Match `"id" : <id>` with optional JSON whitespace; don't accept a prefix
+    // like `"id":20` for id 2.
+    var matched_id = false;
+    var search_at: usize = 0;
+    while (std.mem.indexOfPos(u8, line, search_at, "\"id\"")) |i| {
+        var j = i + 4;
+        while (j < line.len and (line[j] == ' ' or line[j] == '\t')) j += 1;
+        if (j < line.len and line[j] == ':') {
+            j += 1;
+            while (j < line.len and (line[j] == ' ' or line[j] == '\t')) j += 1;
+            const ds = j;
+            while (j < line.len and line[j] >= '0' and line[j] <= '9') j += 1;
+            if (j > ds) {
+                if (std.fmt.parseInt(usize, line[ds..j], 10)) |v| {
+                    if (v == id) {
+                        matched_id = true;
+                        break;
+                    }
+                } else |_| {}
+            }
+        }
+        search_at = i + 4;
+    }
+    if (!matched_id) return null;
+    if (keyValueSpan(line, "\"result\"", 0)) |sp| return line[sp.start..sp.end];
+    if (keyValueSpan(line, "\"error\"", 0)) |sp| return line[sp.start..sp.end];
+    return null;
+}
 /// Unescape the JSON string body at s (between the quotes) into `out`.
 fn unescape(alloc: std.mem.Allocator, s: []const u8) []const u8 {
     var b: std.ArrayListUnmanaged(u8) = .empty;
@@ -122,22 +148,12 @@ fn unescape(alloc: std.mem.Allocator, s: []const u8) []const u8 {
 /// stays JSON and a plain message stays a message). Falls back to the envelope
 /// itself when neither is present.
 fn payload(alloc: std.mem.Allocator, result: []const u8) []const u8 {
-    if (std.mem.indexOf(u8, result, "\"structuredContent\":")) |p| {
-        const start = p + "\"structuredContent\":".len;
-        if (valueEnd(result, start)) |end| return result[start..end];
+    if (keyValueSpan(result, "\"structuredContent\"", 0)) |sp| {
+        return result[sp.start..sp.end];
     }
-    if (std.mem.indexOf(u8, result, "\"text\":\"")) |p| {
-        const start = p + "\"text\":".len; // keeps the opening quote
-        if (start < result.len and result[start] == '"') {
-            var j = start + 1;
-            while (j < result.len) : (j += 1) {
-                if (result[j] == '\\') {
-                    j += 1;
-                    continue;
-                }
-                if (result[j] == '"') return unescape(alloc, result[start + 1 .. j]);
-            }
-        }
+    if (keyValueSpan(result, "\"text\"", 0)) |sp| {
+        if (sp.end >= sp.start + 2 and result[sp.start] == '"' and result[sp.end - 1] == '"')
+            return unescape(alloc, result[sp.start + 1 .. sp.end - 1]);
     }
     return result;
 }
@@ -183,77 +199,53 @@ pub fn main(init: std.process.Init) void {
         std.process.exit(feat.EXIT_USAGE);
     }
 
-    // child argv: env <server cmd...>
-    var cargv: [64]?[*:0]const u8 = undefined;
-    var held: [64][]u8 = undefined;
-    var nh: usize = 0;
-    var n: usize = 0;
-    const push = struct {
-        fn p(s: []const u8, h: *[64][]u8, nhp: *usize, av: *[64]?[*:0]const u8, np: *usize) bool {
-            const dz = std.heap.page_allocator.dupeSentinel(u8, s, 0) catch return false;
-            h[nhp.*] = dz;
-            nhp.* += 1;
-            av[np.*] = dz.ptr;
-            np.* += 1;
-            return true;
-        }
-    }.p;
-    if (!push("env", &held, &nh, &cargv, &n)) return;
-    for (argv[ca..]) |a| if (n >= cargv.len - 1 or !push(a, &held, &nh, &cargv, &n)) return;
-    cargv[n] = null;
-    const cargvz: [*:null]const ?[*:0]const u8 = cargv[0..n :null];
-
-    var to_child: [2]i32 = undefined; // parent writes to index 1
-    var from_child: [2]i32 = undefined; // parent reads from index 0
-    if (@as(isize, @bitCast(linux.pipe2(&to_child, .{}))) < 0) return;
-    if (@as(isize, @bitCast(linux.pipe2(&from_child, .{}))) < 0) return;
-
-    const pid: isize = @bitCast(linux.fork());
-    if (pid < 0) return;
-    if (pid == 0) {
-        _ = linux.close(to_child[1]);
-        _ = linux.close(from_child[0]);
-        _ = linux.dup2(to_child[0], 0);
-        _ = linux.dup2(from_child[1], 1);
-        _ = linux.close(to_child[0]);
-        _ = linux.close(from_child[1]);
-        _ = linux.execve("/usr/bin/env", cargvz, init.minimal.environ.block.slice.ptr);
-        linux.exit(127);
-    }
-    _ = linux.close(to_child[0]);
-    _ = linux.close(from_child[1]);
+    // Spawn the MCP server with pipes on stdin/stdout; stderr inherits.
+    var child = std.process.spawn(init.io, .{
+        .argv = argv[ca..],
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .inherit,
+    }) catch return;
+    const in_file = child.stdin orelse {
+        child.kill(init.io);
+        return;
+    };
+    const out_file = child.stdout orelse {
+        child.kill(init.io);
+        return;
+    };
 
     // requests: initialize (id 1), then the tool call (id 2)
     var req: std.ArrayListUnmanaged(u8) = .empty;
+    defer req.deinit(alloc);
     req.appendSlice(alloc, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"mcpc\",\"version\":\"1\"}}}\n") catch {};
     req.appendSlice(alloc, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"") catch {};
     feat.jsonEscape(&req, alloc, t) catch {};
     req.appendSlice(alloc, "\",\"arguments\":") catch {};
     req.appendSlice(alloc, json orelse "{}") catch {};
     req.appendSlice(alloc, "}}\n") catch {};
-    _ = linux.write(to_child[1], req.items.ptr, req.items.len);
+    in_file.writeStreamingAll(init.io, req.items) catch {};
 
     // read until the id:2 response arrives, or the deadline passes
     var line: std.ArrayListUnmanaged(u8) = .empty;
+    defer line.deinit(alloc);
     var answer: ?[]const u8 = null;
-    const start_ms = nowMs();
-    var fds = [_]linux.pollfd{.{ .fd = from_child[0], .events = linux.POLL.IN, .revents = 0 }};
+    const start_ms = nowMs(init.io);
+    var fds = [_]std.posix.pollfd{.{ .fd = out_file.handle, .events = std.posix.POLL.IN, .revents = 0 }};
     var fbuf: [65536]u8 = undefined;
     while (answer == null) {
-        const elapsed = nowMs() - start_ms;
+        const elapsed = nowMs(init.io) - start_ms;
         if (elapsed > @as(i64, timeout_s) * 1000) break;
         const remaining: i32 = @intCast(@as(i64, timeout_s) * 1000 - elapsed);
         fds[0].revents = 0;
-        const pr = linux.poll(&fds, 1, remaining);
-        if (@as(isize, @bitCast(pr)) <= 0) break;
-        const nr = linux.read(from_child[0], &fbuf, fbuf.len);
-        if (@as(isize, @bitCast(nr)) <= 0) break;
+        const pr = std.posix.poll(&fds, remaining) catch break;
+        if (pr == 0) break;
+        const nr = out_file.readStreaming(init.io, &.{fbuf[0..]}) catch break;
+        if (nr == 0) break;
         var chunk: []const u8 = fbuf[0..nr];
         while (chunk.len > 0) {
             if (std.mem.indexOfScalar(u8, chunk, '\n')) |nl| {
                 line.appendSlice(alloc, chunk[0..nl]) catch {};
-                // The answer must be a stable copy: `line` is reused for the next
-                // response line, so a slice into it would be overwritten.
                 if (resultOf(line.items, 2)) |res| answer = alloc.dupe(u8, res) catch null;
                 line.clearRetainingCapacity();
                 chunk = chunk[nl + 1 ..];
@@ -266,9 +258,15 @@ pub fn main(init: std.process.Init) void {
     }
 
     // the server has answered (or not): it is a one-shot session, so end it
-    _ = linux.kill(@intCast(pid), linux.SIG.TERM);
-    var status: u32 = 0;
-    _ = linux.waitpid(@intCast(pid), @ptrCast(&status), 0);
+    if (child.stdin) |s| {
+        s.close(init.io);
+        child.stdin = null;
+    }
+    if (child.stdout) |s| {
+        s.close(init.io);
+        child.stdout = null;
+    }
+    child.kill(init.io);
 
     const raw_answer = answer orelse {
         _ = feat.eprint(init.io, "mcpc: no response for tool {s} within {d}s\n", .{ t, timeout_s });
