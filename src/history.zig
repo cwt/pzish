@@ -230,8 +230,13 @@ pub const History = struct {
         var reader = LogReader.init(self.allocator, self.crypto) catch return;
         defer reader.deinit();
 
+        // Another shell may have compacted or re-encrypted the log to a shorter
+        // file while our offset was higher; reset to the start and re-merge
+        // (mergeEntry dedups) instead of sticking past EOF forever.
+        const size = self.getLogFileSize();
+        const start = if (self.log_offset > size) 0 else self.log_offset;
         var end_offset: u64 = 0;
-        const new_entries = reader.readFrom(self.log_offset, &end_offset) catch return;
+        const new_entries = reader.readFrom(start, &end_offset) catch return;
         defer {
             for (new_entries) |entry| {
                 self.allocator.free(entry.command);
@@ -560,6 +565,7 @@ pub const History = struct {
         for (self.entries.items) |entry| {
             try self.saveEntry(entry);
         }
+        self.log_offset = self.getLogFileSize();
     }
 
     /// merge single entry from disk into memory
