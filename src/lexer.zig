@@ -1567,7 +1567,7 @@ inline fn continuesWordAfterQuote(c: u8) bool {
 ///   echo -e         octal \0nnn;         \c stops all output;  \' \" \? stay literal
 ///   printf format   octal \nnn;          \c stays literal;     \' \" \? drop the backslash
 ///   printf %b       octal \0nnn or \nnn; \c stops;             \' \" \? stay literal
-///   dollar_sq ($'') octal \nnn;          \c stays literal;     \' \" \? drop the backslash
+///   dollar_sq ($'') octal \nnn;          \cX control char;     \' \" \? drop the backslash
 pub const EscapeMode = enum { echo, printf_format, printf_b, dollar_sq };
 
 pub const EscapeResult = struct {
@@ -1609,10 +1609,19 @@ pub fn parseEscape(s: []const u8, mode: EscapeMode) EscapeResult {
         'f' => return EscapeResult.single(0x0c, 1),
         'v' => return EscapeResult.single(0x0b, 1),
         '\\' => return EscapeResult.single('\\', 1),
-        'c' => return if (mode == .printf_format or mode == .dollar_sq)
-            literal
-        else
-            .{ .len = 1, .stop = true },
+        'c' => {
+            if (mode == .dollar_sq) {
+                // Bash 5.3 ANSI-C $'\cX': control character X (X&0x1f),
+                // \c? = DEL, \c@ = NUL.
+                if (s.len > 1) {
+                    const x = s[1];
+                    const b: u8 = if (x == '?') 0x7f else if (x == '@') 0 else x & 0x1f;
+                    return EscapeResult.single(b, 2);
+                }
+                return literal;
+            }
+            return if (mode == .printf_format) literal else .{ .len = 1, .stop = true };
+        },
         '\'', '"', '?' => return if (mode == .printf_format or mode == .dollar_sq)
             EscapeResult.single(s[0], 1)
         else

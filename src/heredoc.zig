@@ -333,24 +333,12 @@ pub fn preprocess(
 
 /// Check if heredoc is complete (delimiter found on its own line).
 pub fn complete(command: []const u8, delimiter: []const u8) bool {
-    // find where heredoc content starts (after first newline after <<)
-    var found_heredoc = false;
-    var dash = false;
-    var i: usize = 0;
-    while (i + 1 < command.len) : (i += 1) {
-        if (command[i] == '<' and command[i + 1] == '<') {
-            if (i + 2 < command.len and command[i + 2] == '<') {
-                i += 2;
-                continue;
-            }
-            found_heredoc = true;
-            dash = i + 2 < command.len and command[i + 2] == '-';
-            // skip to end of line
-            while (i < command.len and command[i] != '\n') : (i += 1) {}
-            break;
-        }
-    }
-    if (!found_heredoc) return true;
+    // Use the same quote/comment-aware operator scanner as preprocess.
+    const pos = findOp(command) orelse return true;
+    const dash = flags(command, pos).dash;
+    var i = pos;
+    // skip to end of the heredoc header line
+    while (i < command.len and command[i] != '\n') : (i += 1) {}
 
     // now check each line for the delimiter
     while (i < command.len) {

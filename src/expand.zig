@@ -45,18 +45,49 @@ fn appendPositionalParams(sh: *Shell, result: *std.ArrayList(u8), which: u8) !vo
     }
 }
 
+/// Index just past the closing backtick of a backtick substitution starting at
+/// `at`. In bash, single quotes inside backticks do NOT protect backticks; only
+/// '\' (before $, `, \, ") escapes them.
+fn backtickEnd(text: []const u8, at: usize) usize {
+    var j = at + 1;
+    while (j < text.len) : (j += 1) {
+        const c = text[j];
+        if (c == '\\' and j + 1 < text.len) {
+            const nx = text[j + 1];
+            if (nx == '$' or nx == '`' or nx == '\\' or nx == '"') {
+                j += 1;
+                continue;
+            }
+        }
+        if (c == '`') return j + 1;
+    }
+    return text.len;
+}
+
+/// Remove POSIX backtick escapes (\$, \`, \\, \") from a command body.
+fn unescapeBacktickBody(allocator: std.mem.Allocator, body: []const u8) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var i: usize = 0;
+    while (i < body.len) {
+        if (body[i] == '\\' and i + 1 < body.len) {
+            const nx = body[i + 1];
+            if (nx == '$' or nx == '`' or nx == '\\' or nx == '"') {
+                try out.append(allocator, nx);
+                i += 2;
+                continue;
+            }
+        }
+        try out.append(allocator, body[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 /// Index just past the expansion that starts with '$' (or '`') at `at`.
 /// Balanced over nested ${...}, $(...), quotes and backslashes.
 pub fn expansionEnd(text: []const u8, at: usize) usize {
-    if (text[at] == '`') {
-        var j = at + 1;
-        while (j < text.len) : (j += 1) {
-            if (text[j] == '\\') {
-                j += 1;
-            } else if (text[j] == '`') return j + 1;
-        }
-        return text.len;
-    }
+    if (text[at] == '`') return backtickEnd(text, at);
     if (at + 1 >= text.len) return at + 1;
     const open = text[at + 1];
     if (open == '{' or open == '(') {
@@ -908,18 +939,14 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                 }
             }
         } else if (input[i] == '`') {
-            // Handle backtick command substitution
-            i += 1; // skip `
-            const cmd_start = i;
-
-            // Find matching closing backtick
-            while (i < input.len and input[i] != '`') {
-                i += 1;
-            }
-
-            if (i < input.len) {
-                const command = input[cmd_start..i];
-                i += 1; // consume closing `
+            // Handle backtick command substitution with POSIX quoting rules.
+            const end = backtickEnd(input, i);
+            const cmd_start = i + 1;
+            if (end > cmd_start and input[end - 1] == '`') {
+                const raw_cmd = input[cmd_start .. end - 1];
+                const command = try unescapeBacktickBody(sh.allocator, raw_cmd);
+                defer sh.allocator.free(command);
+                i = end;
 
                 // Execute command and capture output
                 const cmd_output = executeCommandAndCapture(sh, command) catch "";
