@@ -2520,11 +2520,18 @@ fn allDigits(s: []const u8) bool {
 pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
     var last_status: u8 = 0;
     for (node.children) |child| {
+        shell.consumePendingTrap();
+        shell.executeTrap(.DEBUG);
         shell.errexit_exempt_last = false;
         last_status = try evaluateAst(shell, child);
         shell.last_exit_code = last_status;
+        shell.consumePendingTrap();
         // propagate break/continue signals up
         if (last_status == 253 or last_status == 254) return last_status;
+        // ERR trap (unless suppressed like errexit).
+        if (last_status != 0 and shell.errexit_suppressed == 0 and !shell.errexit_exempt_last) {
+            shell.executeTrap(.ERR);
+        }
         // errexit: exit on non-zero status outside exempt contexts
         if (shell.opt_errexit and shell.errexit_suppressed == 0 and
             !shell.errexit_exempt_last and last_status != 0)
@@ -3914,6 +3921,8 @@ pub fn evaluateSubshell(shell: *Shell, node: *const ast.AstNode) !u8 {
         // those correctly fork instead of replacing this process mid-body.
         shell.exec_in_place_node = node.children[0];
         const status = evaluateAst(shell, node.children[0]) catch |err| childStatus(shell, err);
+        shell.last_exit_code = status;
+        shell.runExitTrap(); // subshell runs its own EXIT trap
         shell.stdout().flush() catch {};
         compat.posix.exit(status);
     }
@@ -5158,6 +5167,7 @@ pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !
         error.FunctionReturn => shell.return_code,
         else => err,
     };
+    shell.executeTrap(.RETURN);
 
     restorePositionals(shell, saved.items);
     return result;

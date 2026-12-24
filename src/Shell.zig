@@ -60,12 +60,37 @@ const CTRL_R = input_mod.CTRL_R;
 // to avoid data races between main thread and signal handlers
 var global_shell: @TypeOf(@as(?*Shell, null)) = null;
 
+/// Signal number delivered to the shell, recorded by the async-signal-safe
+/// handler and consumed at the next statement boundary.
+var pending_trap_signal: u8 = 0;
+
+fn trapSignalHandler(sig: posix.SIG) callconv(.c) void {
+    @atomicStore(u8, &pending_trap_signal, @intCast(@intFromEnum(sig)), .monotonic);
+}
+
+/// Install/ignore/reset the OS disposition for a real signal. Pseudo-signals
+/// (EXIT/ERR/RETURN/DEBUG) have no OS disposition.
+pub fn installSignalDisposition(sig: TrapTable.Signal, cmd: ?[]const u8) void {
+    const num: u8 = @intFromEnum(sig);
+    if (num == 0 or num >= 250) return;
+    const handler_kind: @TypeOf(posix.SIG.IGN) = if (cmd) |c|
+        (if (c.len == 0) posix.SIG.IGN else trapSignalHandler)
+    else
+        posix.SIG.DFL;
+    const act = posix.Sigaction{
+        .handler = .{ .handler = handler_kind },
+        .mask = std.mem.zeroes(posix.sigset_t),
+        .flags = 0,
+    };
+    posix.sigaction(@enumFromInt(num), &act, null);
+}
+
 // Trap table for signal handlers
 // Signals 1-31 are real signals, 0 is EXIT pseudo-signal
 pub const TrapTable = struct {
     // trap commands indexed by signal number (0=EXIT, 1=HUP, 2=INT, etc.)
     // null = default behavior, empty string = ignore, other = command to run
-    handlers: [32]?[]const u8 = @splat(null),
+    handlers: [256]?[]const u8 = @splat(null),
     allocator: ?std.mem.Allocator = null,
 
     // The tag names are portable, but signal numbers are not: BSD/macOS put
@@ -102,6 +127,10 @@ pub const TrapTable = struct {
         WINCH = @intCast(@intFromEnum(posix.SIG.WINCH)),
         IO = @intCast(@intFromEnum(posix.SIG.IO)),
         SYS = @intCast(@intFromEnum(posix.SIG.SYS)),
+        // Bash pseudo-signals (values outside the real signal range).
+        ERR = 250,
+        RETURN = 251,
+        DEBUG = 252,
 
         pub fn fromName(sig_str: []const u8) ?Signal {
             var buf: [16]u8 = undefined;
@@ -1653,6 +1682,14 @@ pub fn executeTrap(self: *Shell, sig: TrapTable.Signal) void {
         defer self.allocator.free(owned);
         _ = self.executeCommand(owned) catch {};
     }
+}
+
+/// Deliver any signal recorded by the async-signal-safe handler at a safe point.
+pub fn consumePendingTrap(self: *Shell) void {
+    const num = @atomicRmw(u8, &pending_trap_signal, .Xchg, 0, .monotonic);
+    if (num == 0) return;
+    const sig: TrapTable.Signal = @enumFromInt(num);
+    self.executeTrap(sig);
 }
 
 /// Run EXIT trap (call before shell exits)

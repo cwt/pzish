@@ -2853,6 +2853,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
     for (args[2..]) |sig_name| {
         if (TrapTable.Signal.fromName(sig_name)) |sig| {
             try shell.traps.set(shell.allocator, sig, cmd);
+            Shell.installSignalDisposition(sig, cmd);
         } else {
             try shell.stderr().print("trap: {s}: invalid signal\n", .{sig_name});
             return 1;
