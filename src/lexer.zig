@@ -124,6 +124,7 @@ pub const Lexer = struct {
     line: u32,
     column: u32,
     state: State,
+    test_bracket_depth: usize = 0, // inside [[ ... ]], (( is grouping, not arith command
 
     // token building
     token_start: usize,
@@ -601,7 +602,7 @@ pub const Lexer = struct {
                             // text up to the matching "))" as one ArithCommand
                             // token; the parser decides how to use it. "( (" (with
                             // a space) stays two LeftParen — a nested subshell.
-                            if (self.peekN(1) == @as(u8, '(')) {
+                            if (self.peekN(1) == @as(u8, '(') and self.test_bracket_depth == 0) {
                                 _ = self.advance(); // first (
                                 _ = self.advance(); // second (
                                 self.use_buf = true;
@@ -685,6 +686,7 @@ pub const Lexer = struct {
                                 }
                                 _ = self.advance();
                                 _ = self.advance();
+                                self.test_bracket_depth += 1;
                                 return self.makeTokenValue(.TestOpen, "[[");
                             }
                             // A lone '[' followed by whitespace/operator/EOF is the
@@ -713,6 +715,7 @@ pub const Lexer = struct {
                                 }
                                 _ = self.advance();
                                 _ = self.advance();
+                                if (self.test_bracket_depth > 0) self.test_bracket_depth -= 1;
                                 return self.makeTokenValue(.TestClose, "]]");
                             }
                             if (self.peekN(1)) |nxt| {
