@@ -111,6 +111,9 @@ const ArithParser = struct {
     src: []const u8,
     pos: usize,
     depth: usize,
+    /// False while parsing an untaken short-circuit branch: syntax is still
+    /// checked, but no variables are read/written and no runtime errors fire.
+    active: bool = true,
 
     const Error = SourceError;
 
@@ -224,12 +227,16 @@ const ArithParser = struct {
         const cond = try self.parseLogicalOr();
         self.skipSpace();
         if (self.peek() == '?') {
+            const was_active = self.active;
             self.pos += 1;
+            self.active = was_active and cond != 0;
             const then_v = try self.parseAssign();
             self.skipSpace();
             if (self.peek() != ':') return error.ArithSyntax;
             self.pos += 1;
+            self.active = was_active and cond == 0;
             const else_v = try self.parseAssign();
+            self.active = was_active;
             return if (cond != 0) then_v else else_v;
         }
         return cond;
@@ -238,7 +245,10 @@ const ArithParser = struct {
     fn parseLogicalOr(self: *ArithParser) Error!i64 {
         var v = try self.parseLogicalAnd();
         while (self.eat("||")) {
+            const was_active = self.active;
+            self.active = was_active and v == 0;
             const r = try self.parseLogicalAnd();
+            self.active = was_active;
             v = if (v != 0 or r != 0) 1 else 0;
         }
         return v;
@@ -246,7 +256,10 @@ const ArithParser = struct {
     fn parseLogicalAnd(self: *ArithParser) Error!i64 {
         var v = try self.parseBitOr();
         while (self.eat("&&")) {
+            const was_active = self.active;
+            self.active = was_active and v != 0;
             const r = try self.parseBitOr();
+            self.active = was_active;
             v = if (v != 0 and r != 0) 1 else 0;
         }
         return v;
@@ -351,6 +364,7 @@ const ArithParser = struct {
             } else if (c == '/') {
                 self.pos += 1;
                 const r = try self.parsePower();
+                if (!self.active) continue;
                 if (r == 0) return error.DivideByZero;
                 // minInt / -1 has no representable quotient. @divTrunc is
                 // illegal behaviour there — a panic under safety checks and
@@ -360,6 +374,7 @@ const ArithParser = struct {
             } else if (c == '%') {
                 self.pos += 1;
                 const r = try self.parsePower();
+                if (!self.active) continue;
                 if (r == 0) return error.DivideByZero;
                 // Same overflow case; the mathematical remainder is 0.
                 v = if (v == std.math.minInt(i64) and r == -1) 0 else @rem(v, r);
@@ -374,6 +389,7 @@ const ArithParser = struct {
             try self.enter();
             defer self.leave();
             const exp = try self.parsePower();
+            if (!self.active) return 0;
             return ipow(base, exp);
         }
         return base;
@@ -545,6 +561,7 @@ const ArithParser = struct {
     /// recurses — and an error from down there is the user's error, not a 0.
     /// `a=b; b=a` recurses until `max_depth` stops it.
     fn readVar(self: *ArithParser, lv: LValue) Error!i64 {
+        if (!self.active) return 0;
         const val = blk: {
             if (lv.index) |idx| {
                 const i = self.resolveIndex(lv.name, idx) orelse return 0;
@@ -559,6 +576,7 @@ const ArithParser = struct {
     }
 
     fn storeVar(self: *ArithParser, lv: LValue, value: i64) Error!void {
+        if (!self.active) return;
         var buf: [24]u8 = undefined;
         const str = std.fmt.bufPrint(&buf, "{d}", .{value}) catch return;
         if (lv.index) |idx| {
