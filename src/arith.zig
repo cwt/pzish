@@ -567,11 +567,14 @@ const ArithParser = struct {
             return;
         }
         if (self.shell.variables.getPtr(lv.name)) |ptr| {
+            const nv = try self.shell.allocator.dupe(u8, str);
             self.shell.allocator.free(ptr.*);
-            ptr.* = try self.shell.allocator.dupe(u8, str);
+            ptr.* = nv;
         } else {
             const nk = try self.shell.allocator.dupe(u8, lv.name);
+            errdefer self.shell.allocator.free(nk);
             const nv = try self.shell.allocator.dupe(u8, str);
+            errdefer self.shell.allocator.free(nv);
             try self.shell.variables.put(nk, nv);
         }
     }
