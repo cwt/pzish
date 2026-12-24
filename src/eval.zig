@@ -930,56 +930,49 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // clean up any process substitution children when command finishes
     defer cleanupProcessSubst(shell);
 
-    // parse prefix assignment count from value field
-    const n_prefix: usize = if (node.value.len > 0)
-        std.fmt.parseInt(usize, node.value, 10) catch 0
+    // parse prefix assignment count from value field (bounded by node children)
+    const PrefixVar = struct {
+        name: []const u8 = "",
+        had_old: bool = false,
+        old_val: []const u8 = "",
+        tmp_val: []const u8 = "",
+        tmp_owned: bool = false,
+        was_exported: bool = false,
+    };
+    const n_prefix: usize = @min(if (node.value.len > 0)
+        (std.fmt.parseInt(usize, node.value, 10) catch 0)
     else
-        0;
+        0, node.children.len);
 
-    // set prefix env vars (temporarily) and track names for cleanup
-    var prefix_names: [16][]const u8 = undefined;
-    var prefix_had_old: [16]bool = undefined;
-    var prefix_old_vals: [16][]const u8 = undefined;
-    var prefix_tmp_vals: [16][]const u8 = undefined;
-    var prefix_tmp_owned: [16]bool = undefined;
-    // Prefix assignments (`FOO=1 cmd`) are exported to the command's environment
-    // but only for its duration; track which were already exported so cleanup
-    // removes only the marks we added.
-    var prefix_was_exported: [16]bool = undefined;
-    const actual_prefix = @min(n_prefix, 16);
+    const prefix = shell.allocator.alloc(PrefixVar, n_prefix) catch return error.OutOfMemory;
+    defer shell.allocator.free(prefix);
+    @memset(prefix, .{});
 
-    for (0..actual_prefix) |i| {
+    for (0..n_prefix) |i| {
         const assign = node.children[i];
-        if (assign.node_type != .assignment or assign.children.len != 2) {
-            prefix_had_old[i] = false;
-            prefix_names[i] = "";
-            prefix_tmp_vals[i] = "";
-            prefix_tmp_owned[i] = false;
-            continue;
-        }
+        if (assign.node_type != .assignment or assign.children.len != 2) continue;
         const name = assign.children[0].value;
         const raw_val = assign.children[1].value;
 
         // expand variables in the value
-        prefix_tmp_owned[i] = true;
+        prefix[i].tmp_owned = true;
         const expanded = shell.expandVariables(raw_val) catch
             shell.allocator.dupe(u8, raw_val) catch blk: {
             // fall back to AST-owned memory; mark non-owned so cleanup skips freeing
-            prefix_tmp_owned[i] = false;
+            prefix[i].tmp_owned = false;
             break :blk raw_val;
         };
 
-        prefix_names[i] = name;
-        prefix_tmp_vals[i] = expanded;
+        prefix[i].name = name;
+        prefix[i].tmp_val = expanded;
         // Export for the command (bash: `FOO=1 cmd` puts FOO in cmd's env).
-        prefix_was_exported[i] = shell.isExported(name);
-        if (!prefix_was_exported[i]) shell.markExported(name) catch {};
+        prefix[i].was_exported = shell.isExported(name);
+        if (!prefix[i].was_exported) shell.markExported(name) catch {};
         if (shell.variables.getPtr(name)) |val_ptr| {
-            prefix_had_old[i] = true;
-            prefix_old_vals[i] = val_ptr.*;
+            prefix[i].had_old = true;
+            prefix[i].old_val = val_ptr.*;
             val_ptr.* = expanded;
         } else {
-            prefix_had_old[i] = false;
             const name_copy = shell.allocator.dupe(u8, name) catch continue;
             shell.variables.put(name_copy, expanded) catch {
                 shell.allocator.free(name_copy);
@@ -992,26 +985,22 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // Iterate in REVERSE so duplicate names (A=1 A=2 cmd) restore innermost
     // first and each allocation is freed exactly once.
     defer {
-        var i = actual_prefix;
+        var i = n_prefix;
         while (i > 0) {
             i -= 1;
-            if (prefix_names[i].len == 0) continue;
+            const p = &prefix[i];
+            if (p.name.len == 0) continue;
             // Undo a temporary export (leave pre-existing exports alone).
-            if (!prefix_was_exported[i]) {
-                if (shell.exported.fetchRemove(prefix_names[i])) |kv| shell.allocator.free(kv.key);
+            if (!p.was_exported) {
+                if (shell.exported.fetchRemove(p.name)) |kv| shell.allocator.free(kv.key);
             }
-            if (prefix_had_old[i]) {
-                // restore old value, free the temp
-                if (shell.variables.getPtr(prefix_names[i])) |val_ptr| {
-                    val_ptr.* = prefix_old_vals[i];
-                }
-                if (prefix_tmp_owned[i]) shell.allocator.free(prefix_tmp_vals[i]);
+            if (p.had_old) {
+                if (shell.variables.getPtr(p.name)) |val_ptr| val_ptr.* = p.old_val;
+                if (p.tmp_owned) shell.allocator.free(p.tmp_val);
             } else {
-                // remove the var we added (fetchRemove frees key for us)
-                if (shell.variables.fetchRemove(prefix_names[i])) |kv| {
+                if (shell.variables.fetchRemove(p.name)) |kv| {
                     shell.allocator.free(kv.key);
-                    // skip free if the stored value is the non-owned AST fallback
-                    if (prefix_tmp_owned[i] or kv.value.ptr != prefix_tmp_vals[i].ptr)
+                    if (p.tmp_owned or kv.value.ptr != p.tmp_val.ptr)
                         shell.allocator.free(kv.value);
                 }
             }
@@ -1965,21 +1954,24 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
     var last_status: u8 = 0;
     var pipefail_status: u8 = 0; // first non-zero status for pipefail
 
-    // Per-stage statuses for $PIPESTATUS (capped; longer pipelines are rare).
-    var pstat_bufs: [16][4]u8 = undefined;
-    var pstat_vals: [16][]const u8 = undefined;
-
-    // Per-stage stopped flags + raw statuses, so a Ctrl+Z'd pipeline can be
-    // registered as a stopped job with accurate per-process state.
-    var stage_stopped: [8]bool = @splat(false);
-    var stage_status: [8]u32 = @splat(0);
+    // Per-stage statuses for $PIPESTATUS and stopped-job bookkeeping.
+    const pstat_bufs = try shell.allocator.alloc([4]u8, num_commands);
+    defer shell.allocator.free(pstat_bufs);
+    const pstat_vals = try shell.allocator.alloc([]const u8, num_commands);
+    defer shell.allocator.free(pstat_vals);
+    const stage_stopped = try shell.allocator.alloc(bool, num_commands);
+    defer shell.allocator.free(stage_stopped);
+    @memset(stage_stopped, false);
+    const stage_status = try shell.allocator.alloc(u32, num_commands);
+    defer shell.allocator.free(stage_status);
+    @memset(stage_status, 0);
     var any_stopped = false;
 
     for (pids, 0..) |pid, idx| {
         // UNTRACED: without it a Ctrl+Z'd stage is never noticed and the
         // shell blocks here forever (same fix as the single-command path).
         const result = compat.posix.waitpid(pid, compat.posix.W.UNTRACED);
-        if (idx < stage_status.len) stage_status[idx] = result.status;
+        stage_status[idx] = result.status;
         var status: u8 = 0;
         if (compat.posix.W.IFSTOPPED(result.status)) {
             // Stage stopped (Ctrl+Z hits the whole foreground group). Keep
@@ -1987,7 +1979,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             // or stops too — then register the pipeline as a stopped job
             // below. bash behaves the same way.
             any_stopped = true;
-            if (idx < stage_stopped.len) stage_stopped[idx] = true;
+            stage_stopped[idx] = true;
             status = 148; // 128 + SIGTSTP(20)
         } else if (compat.posix.W.IFEXITED(result.status)) {
             status = compat.posix.W.EXITSTATUS(result.status);
@@ -1997,9 +1989,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             status = 127;
         }
         last_status = status;
-        if (idx < pstat_vals.len) {
-            pstat_vals[idx] = std.fmt.bufPrint(&pstat_bufs[idx], "{d}", .{status}) catch "0";
-        }
+        pstat_vals[idx] = std.fmt.bufPrint(&pstat_bufs[idx], "{d}", .{status}) catch "0";
         // pipefail: remember first non-zero status
         if (shell.opt_pipefail and status != 0 and pipefail_status == 0) {
             pipefail_status = status;
@@ -2011,12 +2001,12 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
     // return 148 (128+SIGTSTP) like bash. The foreground defer above reclaims
     // the terminal and restores the editor's raw mode on return.
     if (any_stopped) {
-        registerStoppedPipeline(shell, node, pids, stage_stopped[0..], stage_status[0..]);
+        registerStoppedPipeline(shell, node, pids, stage_stopped, stage_status);
         return 148;
     }
 
     // Expose the per-stage exit statuses as $PIPESTATUS.
-    shell.setArray("PIPESTATUS", pstat_vals[0..@min(pids.len, pstat_vals.len)]) catch {};
+    shell.setArray("PIPESTATUS", pstat_vals) catch {};
 
     // pipefail: return first non-zero status if any command failed
     return if (shell.opt_pipefail and pipefail_status != 0) pipefail_status else last_status;
@@ -2069,12 +2059,11 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
     // Redirect nodes nest with the LAST parsed (rightmost in source) redirect as
     // the outermost node. To match bash, redirects must be applied strictly
     // left-to-right, so unwind the chain and apply from innermost to outermost.
-    var chain: [16]*const ast.AstNode = undefined;
-    var n: usize = 0;
+    var chain: std.ArrayListUnmanaged(*const ast.AstNode) = .empty;
+    defer chain.deinit(shell.allocator);
     var cur = node;
-    while (cur.node_type == .redirect and cur.children.len == 2 and n < chain.len) {
-        chain[n] = cur;
-        n += 1;
+    while (cur.node_type == .redirect and cur.children.len == 2) {
+        try chain.append(shell.allocator, cur);
         cur = cur.children[0];
     }
     const command = cur; // the actual command at the bottom of the chain
@@ -2100,13 +2089,13 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
     }
 
     // apply in source order (innermost redirect node = leftmost in source)
-    var idx = n;
+    var idx = chain.items.len;
     while (idx > 0) {
         idx -= 1;
         // A failed redirect (bad fd like `>&9`, unwritable target, …) fails the
         // COMMAND with exit 1 and a diagnostic — it must not abort the whole
         // shell/script. The defer above restores any fds already swapped.
-        applyRedirect(shell, chain[idx], &saver) catch |err| {
+        applyRedirect(shell, chain.items[idx], &saver) catch |err| {
             shell.stderr().print("pzish: {s}\n", .{redirectErrorText(err)}) catch {};
             return 1;
         };
