@@ -30,8 +30,14 @@ const Group = struct { start: usize, end: usize };
 /// The single owner of "where is the brace group", shared by the detector and
 /// the expander so they cannot disagree.
 fn findGroup(input: []const u8) ?Group {
+    // Bound the number of literal-group restarts so pathological inputs like
+    // `{x}{x}{x}...` cannot trigger quadratic rescans.
+    const max_restarts: usize = 64;
+    var restarts: usize = 0;
     var search: usize = 0;
     while (search < input.len) {
+        if (restarts >= max_restarts) return null;
+        restarts += 1;
         var start: ?usize = null;
         var depth: u32 = 0;
         var has_sep = false;
