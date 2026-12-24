@@ -628,7 +628,7 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                 defer self.allocator.free(matches);
 
                 if (matches.len > 0) {
-                    const entry_idx = matches[0].entry_index;
+                    const entry_idx = matches[@min(self.search_index, matches.len - 1)].entry_index;
                     const entry = self.history.?.entries.items[entry_idx];
                     const cmd = self.history.?.getCommand(entry);
                     self.edit_buf.set(cmd);
