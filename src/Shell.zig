@@ -199,7 +199,7 @@ variables: std.StringHashMap([]const u8),
 // variables inherited from the environment at startup do. Without this every
 // shell variable — including secrets — leaked into every child's environment.
 exported: std.StringHashMap(void),
-arrays: std.StringHashMap(std.ArrayListUnmanaged([]const u8)), // array variables
+arrays: std.StringHashMap(Array), // array variables (nullable slots support unset holes)
 functions: std.StringHashMap(*const ast.AstNode), // name -> body AST
 traps: TrapTable = .{}, // signal handlers
 last_exit_code: u8 = 0,
@@ -360,7 +360,7 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
         .aliases = std.StringHashMap([]const u8).init(allocator),
         .variables = std.StringHashMap([]const u8).init(allocator),
         .exported = std.StringHashMap(void).init(allocator),
-        .arrays = std.StringHashMap(std.ArrayListUnmanaged([]const u8)).init(allocator),
+        .arrays = std.StringHashMap(Array).init(allocator),
         .functions = std.StringHashMap(*const ast.AstNode).init(allocator),
         // new modular editor
         .edit_buf = .{},
@@ -481,10 +481,7 @@ pub fn deinit(self: *Shell) void {
     var arr_it = self.arrays.iterator();
     while (arr_it.next()) |entry| {
         self.allocator.free(entry.key_ptr.*);
-        for (entry.value_ptr.items) |elem| {
-            self.allocator.free(elem);
-        }
-        entry.value_ptr.deinit(self.allocator);
+        entry.value_ptr.deinit();
     }
     self.arrays.deinit();
 
@@ -1641,17 +1638,65 @@ pub fn runExitTrap(self: *Shell) void {
 
 // ============ Array operations ============
 
+/// Sparse array storage. A null slot marks an unset element (holes), so
+/// `${#a[@]}` / `${a[@]}` skip it while later indices stay addressable.
+pub const Array = struct {
+    alloc: std.mem.Allocator,
+    slots: std.ArrayListUnmanaged(?[]const u8) = .empty,
+    cache: std.ArrayListUnmanaged([]const u8) = .empty,
+    dirty: bool = true,
+
+    pub fn deinit(self: *Array) void {
+        for (self.slots.items) |slot| if (slot) |v| self.alloc.free(v);
+        self.slots.deinit(self.alloc);
+        self.cache.deinit(self.alloc);
+    }
+
+    pub fn count(self: *const Array) usize {
+        var n: usize = 0;
+        for (self.slots.items) |slot| {
+            if (slot != null) n += 1;
+        }
+        return n;
+    }
+
+    pub fn rebuildCache(self: *Array) !void {
+        if (!self.dirty) return;
+        self.cache.clearRetainingCapacity();
+        for (self.slots.items) |slot| {
+            if (slot) |v| try self.cache.append(self.alloc, v);
+        }
+        self.dirty = false;
+    }
+
+    pub fn put(self: *Array, index: usize, value: []const u8) !void {
+        const copy = try self.alloc.dupe(u8, value);
+        errdefer self.alloc.free(copy);
+        while (self.slots.items.len <= index) {
+            try self.slots.append(self.alloc, null);
+        }
+        if (self.slots.items[index]) |old| self.alloc.free(old);
+        self.slots.items[index] = copy;
+        self.dirty = true;
+    }
+
+    pub fn remove(self: *Array, index: usize) void {
+        if (index >= self.slots.items.len) return;
+        if (self.slots.items[index]) |old| {
+            self.alloc.free(old);
+            self.slots.items[index] = null;
+            self.dirty = true;
+        }
+    }
+};
+
 /// Set array variable (replaces existing)
 pub fn setArray(self: *Shell, name: []const u8, values: []const []const u8) !void {
     // remove existing array if present
     if (self.arrays.fetchRemove(name)) |old| {
         self.allocator.free(old.key);
-        for (old.value.items) |elem| {
-            self.allocator.free(elem);
-        }
-        // need mutable copy to call deinit
         var arr_copy = old.value;
-        arr_copy.deinit(self.allocator);
+        arr_copy.deinit();
     }
 
     // also remove from scalar variables (array shadows scalar)
@@ -1663,15 +1708,9 @@ pub fn setArray(self: *Shell, name: []const u8, values: []const []const u8) !voi
     const name_copy = try self.allocator.dupe(u8, name);
     errdefer self.allocator.free(name_copy);
 
-    var arr: std.ArrayListUnmanaged([]const u8) = .empty;
-    errdefer {
-        for (arr.items) |elem| self.allocator.free(elem);
-        arr.deinit(self.allocator);
-    }
-
-    for (values) |val| {
-        try arr.append(self.allocator, try self.allocator.dupe(u8, val));
-    }
+    var arr = Array{ .alloc = self.allocator };
+    errdefer arr.deinit();
+    for (values) |val| try arr.put(arr.slots.items.len, val);
 
     try self.arrays.put(name_copy, arr);
 }
@@ -1679,26 +1718,21 @@ pub fn setArray(self: *Shell, name: []const u8, values: []const []const u8) !voi
 /// Get array element by index
 pub fn getArrayElement(self: *Shell, name: []const u8, index: usize) ?[]const u8 {
     if (self.arrays.get(name)) |arr| {
-        if (index < arr.items.len) {
-            return arr.items[index];
-        }
+        if (index < arr.slots.items.len) return arr.slots.items[index];
     }
     return null;
 }
 
-/// Get all array elements (for ${arr[@]} or ${arr[*]})
+/// Get all set array elements (for ${arr[@]} or ${arr[*]})
 pub fn getArrayAll(self: *Shell, name: []const u8) ?[]const []const u8 {
-    if (self.arrays.get(name)) |arr| {
-        return arr.items;
-    }
-    return null;
+    const arr = self.arrays.getPtr(name) orelse return null;
+    arr.rebuildCache() catch return null;
+    return arr.cache.items;
 }
 
-/// Get array length (for ${#arr[@]})
+/// Get array length (number of set elements, for ${#arr[@]})
 pub fn getArrayLen(self: *Shell, name: []const u8) ?usize {
-    if (self.arrays.get(name)) |arr| {
-        return arr.items.len;
-    }
+    if (self.arrays.get(name)) |arr| return arr.count();
     return null;
 }
 
@@ -1712,36 +1746,21 @@ pub fn setArrayElement(self: *Shell, name: []const u8, index: usize, value: []co
         self.stderr().print("pzish: {s}: bad array subscript\n", .{name}) catch {};
         return;
     }
-    const arr_ptr = self.arrays.getPtr(name) orelse {
-        // create new array with this element
-        var arr: std.ArrayListUnmanaged([]const u8) = .empty;
-        errdefer {
-            for (arr.items) |elem| self.allocator.free(elem);
-            arr.deinit(self.allocator);
-        }
-
-        // extend to index with empty strings, then set the target element
-        while (arr.items.len < index) {
-            try arr.append(self.allocator, try self.allocator.dupe(u8, ""));
-        }
-        // append the actual value at index (not overwriting)
-        try arr.append(self.allocator, try self.allocator.dupe(u8, value));
-
-        const name_copy = try self.allocator.dupe(u8, name);
-        errdefer self.allocator.free(name_copy);
-
-        try self.arrays.put(name_copy, arr);
+    if (self.arrays.getPtr(name)) |arr| {
+        try arr.put(index, value);
         return;
-    };
-
-    // extend array if needed
-    while (arr_ptr.items.len <= index) {
-        try arr_ptr.append(self.allocator, try self.allocator.dupe(u8, ""));
     }
+    const name_copy = try self.allocator.dupe(u8, name);
+    errdefer self.allocator.free(name_copy);
+    var arr = Array{ .alloc = self.allocator };
+    errdefer arr.deinit();
+    try arr.put(index, value);
+    try self.arrays.put(name_copy, arr);
+}
 
-    // free old value and set new
-    self.allocator.free(arr_ptr.items[index]);
-    arr_ptr.items[index] = try self.allocator.dupe(u8, value);
+/// Remove a single array element (hole), matching `unset 'a[i]'`.
+pub fn unsetArrayElement(self: *Shell, name: []const u8, index: usize) void {
+    if (self.arrays.getPtr(name)) |arr| arr.remove(index);
 }
 
 /// Append to array (for arr+=(values))
@@ -1750,9 +1769,8 @@ pub fn appendArray(self: *Shell, name: []const u8, values: []const []const u8) !
         // create new array
         return self.setArray(name, values);
     };
-
     for (values) |val| {
-        try arr_ptr.append(self.allocator, try self.allocator.dupe(u8, val));
+        try arr_ptr.put(arr_ptr.slots.items.len, val);
     }
 }
 

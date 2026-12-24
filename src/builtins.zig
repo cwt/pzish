@@ -1496,10 +1496,39 @@ fn isValidName(name: []const u8) bool {
 }
 
 fn unset(shell: *Shell, args: []const []const u8) !u8 {
+    const arith = @import("arith.zig");
     for (args[1..]) |arg| {
+        if (std.mem.indexOfScalar(u8, arg, '[')) |lb| {
+            if (!std.mem.endsWith(u8, arg, "]")) {
+                try shell.stderr().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
+                return 1;
+            }
+            const name = arg[0..lb];
+            const sub = std.mem.trim(u8, arg[lb + 1 .. arg.len - 1], " \t");
+            const idx = arith.evaluateArithSource(shell, sub) catch {
+                try shell.stderr().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
+                return 1;
+            };
+            const pos: usize = if (idx < 0) blk: {
+                const len = shell.getArrayLen(name) orelse 0;
+                const back = @as(usize, @intCast(@abs(idx)));
+                if (back > len) {
+                    shell.unsetArrayElement(name, std.math.maxInt(usize));
+                    break :blk 0;
+                }
+                break :blk len - back;
+            } else @intCast(idx);
+            shell.unsetArrayElement(name, pos);
+            continue;
+        }
         if (shell.variables.fetchRemove(arg)) |kv| {
             shell.allocator.free(kv.key);
             shell.allocator.free(kv.value);
+        }
+        if (shell.arrays.fetchRemove(arg)) |kv| {
+            shell.allocator.free(kv.key);
+            var arr = kv.value;
+            arr.deinit();
         }
         // Drop the export mark too, so a later same-name assignment stays local.
         if (shell.exported.fetchRemove(arg)) |kv| shell.allocator.free(kv.key);
