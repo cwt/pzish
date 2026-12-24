@@ -37,6 +37,8 @@ pub const TokenType = enum {
     Background,     // &
     Semicolon,      // ;
     DoubleSemi,     // ;;
+    SemiAnd,        // ;&  (case fallthrough)
+    SemiSemiAnd,    // ;;& (case continue-testing)
     NewLine,        // \n
 
     // redirects
@@ -577,7 +579,15 @@ pub const Lexer = struct {
                             _ = self.advance();
                             if (self.peek() == @as(u8, ';')) {
                                 _ = self.advance();
+                                if (self.peek() == @as(u8, '&')) {
+                                    _ = self.advance();
+                                    return self.makeTokenValue(.SemiSemiAnd, ";;&");
+                                }
                                 return self.makeTokenValue(.DoubleSemi, ";;");
+                            }
+                            if (self.peek() == @as(u8, '&')) {
+                                _ = self.advance();
+                                return self.makeTokenValue(.SemiAnd, ";&");
                             }
                             return self.makeTokenValue(.Semicolon, ";");
                         },

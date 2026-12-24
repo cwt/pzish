@@ -158,7 +158,8 @@ pub const Parser = struct {
 
             // stop at control structure closing keywords
             switch (self.current_token.ty) {
-                .Done, .Fi, .Else, .Elif, .Esac, .Then, .RightBrace, .RightParen, .DoubleSemi => break,
+                .Done, .Fi, .Else, .Elif, .Esac, .Then, .RightBrace, .RightParen,
+                .DoubleSemi, .SemiAnd, .SemiSemiAnd => break,
                 else => {},
             }
 
@@ -182,7 +183,8 @@ pub const Parser = struct {
             } else {
                 // no separator - must be at EOF or closing keyword
                 switch (self.current_token.ty) {
-                    .Eof, .Done, .Fi, .Else, .Elif, .Esac, .Then, .RightBrace, .RightParen, .DoubleSemi => {},
+                    .Eof, .Done, .Fi, .Else, .Elif, .Esac, .Then, .RightBrace, .RightParen,
+                    .DoubleSemi, .SemiAnd, .SemiSemiAnd => {},
                     else => return error.UnexpectedToken, // syntax error: missing separator
                 }
             }
@@ -959,7 +961,9 @@ pub const Parser = struct {
         while (self.current_token.ty == .NewLine) {
             try self.nextToken();
         }
-        if (self.current_token.ty == .DoubleSemi or self.current_token.ty == .Esac) {
+        if (self.current_token.ty == .DoubleSemi or self.current_token.ty == .SemiAnd or
+            self.current_token.ty == .SemiSemiAnd or self.current_token.ty == .Esac)
+        {
             const tok = self.current_token;
             return self.builder.createnode(.list, "", &[_]*const ast.AstNode{}, tok.line, tok.column);
         }
@@ -1015,12 +1019,15 @@ pub const Parser = struct {
         // parse body (command list until ';;' or 'esac'); may be empty
         const body = try self.parsecasebody();
 
-        // expect ';;' to terminate case item (optional before esac)
-        if (self.current_token.ty == .DoubleSemi) {
-            try self.nextToken(); // consume ';;'
-        } else if (self.current_token.ty != .Esac) {
-            return error.UnexpectedToken;
-        }
+        // expect ';;', ';&' or ';;&' to terminate case item (optional before esac)
+        const terminator: []const u8 = switch (self.current_token.ty) {
+            .DoubleSemi => ";;",
+            .SemiAnd => ";&",
+            .SemiSemiAnd => ";;&",
+            .Esac => "",
+            else => return error.UnexpectedToken,
+        };
+        if (terminator.len > 0) try self.nextToken();
 
         // children[0] = body, children[1..] = one node per alternation branch
         // (each branch keeps its own node so a literal '|' inside a quoted/word
@@ -1032,7 +1039,7 @@ pub const Parser = struct {
 
         return self.builder.createnode(
             .case_item,
-            "",
+            terminator,
             children.items,
             item_token.line,
             item_token.column,

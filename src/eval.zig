@@ -3954,30 +3954,39 @@ pub fn evaluateCase(shell: *Shell, node: *const ast.AstNode) !u8 {
     const expr_value = try shell.expandVariables(node.children[0].value);
     defer shell.allocator.free(expr_value);
 
-    // iterate through case items (children[1..])
+    // iterate through case items (children[1..]); ';&' falls through without
+    // testing later patterns, ';;&' tests later patterns too, ';;' stops.
+    var testing = true;
+    var last_status: u8 = 0;
     for (node.children[1..]) |case_item| {
         if (case_item.node_type != .case_item) continue;
         if (case_item.children.len < 1) continue;
 
-        // case_item.children[0] = body, children[1..] = one node per
-        // alternation branch. Each branch is its own node (rather than a
-        // '|'-joined string) so a literal '|' inside a quoted/word token is
-        // never mistaken for the Pipe token that separates real alternatives.
-        for (case_item.children[1..]) |branch| {
-            // the branch as a pattern: quoted parts match literally
-            const expanded_pattern = try patternFromWord(shell, branch);
-            defer shell.allocator.free(expanded_pattern);
-
-            // check if pattern matches
-            if (glob.matchGlob(expanded_pattern, expr_value)) {
-                // execute the body (case_item.children[0])
-                return evaluateAst(shell, case_item.children[0]);
+        var executed = false;
+        if (testing) {
+            // case_item.children[0] = body, children[1..] = one node per
+            // alternation branch. Each branch is its own node (rather than a
+            // '|'-joined string) so a literal '|' inside a quoted/word token is
+            // never mistaken for the Pipe token that separates real alternatives.
+            for (case_item.children[1..]) |branch| {
+                const expanded_pattern = try patternFromWord(shell, branch);
+                defer shell.allocator.free(expanded_pattern);
+                if (glob.matchGlob(expanded_pattern, expr_value)) {
+                    last_status = try evaluateAst(shell, case_item.children[0]);
+                    executed = true;
+                    break;
+                }
             }
+        } else {
+            last_status = try evaluateAst(shell, case_item.children[0]);
+            executed = true;
         }
+        if (!executed) continue;
+        if (std.mem.eql(u8, case_item.value, ";;")) return last_status;
+        if (std.mem.eql(u8, case_item.value, ";&")) testing = false;
     }
 
-    // no pattern matched
-    return 0;
+    return last_status;
 }
 
 pub fn evaluateTest(shell: *Shell, node: *const ast.AstNode) !u8 {
