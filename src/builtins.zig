@@ -2579,12 +2579,19 @@ fn parseExitStatus(s: []const u8) ?u8 {
 }
 
 fn returnCmd(shell: *Shell, args: []const []const u8) !u8 {
-    _ = shell;
-    // return value for function
-    if (args.len > 1) {
-        return std.fmt.parseInt(u8, args[1], 10) catch 0;
+    if (shell.function_depth == 0) {
+        try shell.stderr().writeAll("pzish: return: can only `return' from a function or sourced script\n");
+        return 1;
     }
-    return 0;
+    const code: u8 = if (args.len > 1)
+        parseExitStatus(args[1]) orelse blk: {
+            try shell.stderr().print("pzish: return: {s}: numeric argument required\n", .{args[1]});
+            break :blk 2;
+        }
+    else
+        0;
+    shell.return_code = code;
+    return error.FunctionReturn;
 }
 
 fn builtinCmd(shell: *Shell, args: []const []const u8) !u8 {

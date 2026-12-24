@@ -4844,12 +4844,17 @@ pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !
     }
     try savePositionals(shell, &saved);
     try installPositionals(shell, args);
+    shell.function_depth += 1;
+    defer shell.function_depth -= 1;
 
     // Give the body its own local-variable scope (restored on return).
     try pushLocalScope(shell);
     defer popLocalScope(shell);
 
-    const result = evaluateAst(shell, body);
+    const result = evaluateAst(shell, body) catch |err| switch (err) {
+        error.FunctionReturn => shell.return_code,
+        else => err,
+    };
 
     restorePositionals(shell, saved.items);
     return result;

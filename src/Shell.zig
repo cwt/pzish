@@ -208,6 +208,7 @@ traps: TrapTable = .{}, // signal handlers
 last_exit_code: u8 = 0,
 exit_code: u8 = 0, // status carried by error.ShellExit
 return_code: u8 = 0, // status carried by error.FunctionReturn
+function_depth: usize = 0, // active function calls (return outside them is an error)
 last_bg_pid: compat.posix.pid_t = 0, // PID of the most recent background command ($!)
 
 // local-variable scoping. Each active function call pushes a frame; `local x`
