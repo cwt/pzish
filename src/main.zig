@@ -235,6 +235,8 @@ pub fn main(init: std.process.Init) void {
         const args: []const []const u8 = if (rest.len > 0) rest[1..] else &.{};
         shell_instance.setPositionals(name, args);
         const exit_code = shell_instance.executeCommand(command) catch |err| {
+            // Unbound-variable / ${x:?} errors were already reported by expansion.
+            if (err == error.ParameterNotSet or err == error.UnboundVariable) std.process.exit(127);
             // Already reported, with the expression named (arith.report).
             if (!arith.reported(err)) std.debug.print("pzish: error executing command: {}\n", .{err});
             shell_instance.stdout().flush() catch {};
