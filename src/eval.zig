@@ -4520,7 +4520,8 @@ fn reClassMatches(class: []const u8, ch: glob.Utf8Char) bool {
     return glob.matchBracketBody(class[start .. class.len - 1], negate, ch);
 }
 
-fn setShellVar(shell: *Shell, name: []const u8, value: []const u8) !void {
+/// Single owner of scalar variable assignment (updates in place, errdefer on new keys).
+pub fn setShellVar(shell: *Shell, name: []const u8, value: []const u8) !void {
     const value_copy = try shell.allocator.dupe(u8, value);
     errdefer shell.allocator.free(value_copy);
 

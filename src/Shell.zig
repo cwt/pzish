@@ -1961,12 +1961,10 @@ const expansion_char_table: [256]bool = blk: {
     break :blk table;
 };
 
-pub fn expandVariablesZ(self: *Shell, input: []const u8) !ExpandResult {
-    // Fast path: if no special chars, return slice directly (no alloc!)
-    if (input.len > 0 and input[0] == '~') {
-        // Tilde needs expansion
+fn expandVars(self: *Shell, input: []const u8, tilde: bool) !ExpandResult {
+    if (tilde and input.len > 0 and input[0] == '~') {
+        // Tilde needs expansion.
     } else {
-        // Single pass check using lookup table
         var needs_expansion = false;
         for (input) |c| {
             if (expansion_char_table[c]) {
@@ -1974,50 +1972,26 @@ pub fn expandVariablesZ(self: *Shell, input: []const u8) !ExpandResult {
                 break;
             }
         }
-        if (!needs_expansion) {
-            return .{ .slice = input, .owned = false };
-        }
+        if (!needs_expansion) return .{ .slice = input, .owned = false };
     }
-
-    // Need expansion - allocate
-    const expanded = try expand.allocOpt(self, input, true);
+    const expanded = try expand.allocOpt(self, input, tilde);
     return .{ .slice = expanded, .owned = true };
+}
+
+pub fn expandVariablesZ(self: *Shell, input: []const u8) !ExpandResult {
+    return self.expandVars(input, true);
 }
 
 /// Like expandVariablesZ but never performs tilde expansion (for content
 /// inside double quotes, where bash leaves '~' literal).
 pub fn expandVariablesNoTildeZ(self: *Shell, input: []const u8) !ExpandResult {
-    var needs_expansion = false;
-    for (input) |c| {
-        if (expansion_char_table[c]) {
-            needs_expansion = true;
-            break;
-        }
-    }
-    if (!needs_expansion) {
-        return .{ .slice = input, .owned = false };
-    }
-    const expanded = try expand.allocOpt(self, input, false);
-    return .{ .slice = expanded, .owned = true };
+    return self.expandVars(input, false);
 }
 
 pub fn expandVariables(self: *Shell, input: []const u8) ![]const u8 {
-    // Legacy API - always returns owned slice for compatibility
-    // Use lookup table for fast check
-    if (input.len == 0 or input[0] != '~') {
-        var needs_expansion = false;
-        for (input) |c| {
-            if (expansion_char_table[c]) {
-                needs_expansion = true;
-                break;
-            }
-        }
-        if (!needs_expansion) {
-            return try self.allocator.dupe(u8, input);
-        }
-    }
-
-    return expand.allocOpt(self, input, true);
+    const r = try self.expandVars(input, true);
+    if (r.owned) return r.slice;
+    return try self.allocator.dupe(u8, r.slice);
 }
 
 pub fn evaluateArithmetic(self: *Shell, expr: []const u8) arith.SourceError!i64 {

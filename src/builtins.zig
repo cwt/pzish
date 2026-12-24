@@ -3572,19 +3572,10 @@ fn setVar(shell: *Shell, name: []const u8, value: []const u8) !void {
         try shell.stderr().print("pzish: {s}: readonly variable\n", .{name});
         return error.ReadonlyVariable;
     }
-    // Update existing entries in place so an allocation failure cannot delete
-    // the old variable or leak the new key/value copies.
-    if (shell.variables.getPtr(name)) |ptr| {
-        const value_copy = try shell.applyVarAttrs(name, value);
-        shell.allocator.free(ptr.*);
-        ptr.* = value_copy;
-        return;
-    }
-    const name_copy = try shell.allocator.dupe(u8, name);
-    errdefer shell.allocator.free(name_copy);
-    const value_copy = try shell.applyVarAttrs(name, value);
-    errdefer shell.allocator.free(value_copy);
-    try shell.variables.put(name_copy, value_copy);
+    // Apply declare attributes, then delegate to the single assignment owner.
+    const owned = try shell.applyVarAttrs(name, value);
+    defer shell.allocator.free(owned);
+    try @import("eval.zig").setShellVar(shell, name, owned);
 }
 
 fn setOptind(shell: *Shell, optind: usize) !void {

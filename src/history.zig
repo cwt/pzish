@@ -365,22 +365,24 @@ pub const History = struct {
         return try matches.toOwnedSlice(allocator);
     }
 
+    fn toLogData(self: *Self, entry: HistoryEntry) log_mod.EntryData {
+        return .{
+            .command_hash = entry.command_hash,
+            .command = self.getCommand(entry),
+            .exit_code = entry.exit_code,
+            .flags = entry.flags,
+            .frequency = entry.frequency,
+            .timestamp = entry.timestamp,
+        };
+    }
+
     /// save all entries to encrypted log
     pub fn save(self: *Self) !void {
         if (!self.dirty) return; // nothing to save
 
         // write all current entries
         for (self.entries.items) |entry| {
-            const command = self.getCommand(entry);
-
-            const log_entry = log_mod.EntryData{
-                .command_hash = entry.command_hash,
-                .command = command,
-                .exit_code = entry.exit_code,
-                .flags = entry.flags,
-                .frequency = entry.frequency,
-                .timestamp = entry.timestamp,
-            };
+            const log_entry = self.toLogData(entry);
 
             try self.log_writer.append(log_entry);
         }
@@ -467,16 +469,7 @@ pub const History = struct {
 
         var seq: u64 = 0;
         for (self.entries.items) |entry| {
-            const command = self.getCommand(entry);
-
-            const log_entry = log_mod.EntryData{
-                .command_hash = entry.command_hash,
-                .command = command,
-                .exit_code = entry.exit_code,
-                .flags = entry.flags,
-                .frequency = entry.frequency,
-                .timestamp = entry.timestamp,
-            };
+            const log_entry = self.toLogData(entry);
 
             const plaintext = try log_entry.serialize(self.allocator);
             defer self.allocator.free(plaintext);

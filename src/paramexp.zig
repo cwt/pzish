@@ -211,11 +211,8 @@ pub fn patternReplaceAnchored(allocator: std.mem.Allocator, str: []const u8, pat
 /// still decodes 4-byte >U+10FFFF sequences as a single character).
 pub fn utf8CharLenAt(s: []const u8, pos: usize) usize {
     if (pos >= s.len) return 0;
-    if (s[pos] < 0x80) return 1;
-    const len = std.unicode.utf8ByteSequenceLength(s[pos]) catch return 1;
-    if (pos + len > s.len) return 1;
-    _ = std.unicode.utf8Decode(s[pos .. pos + len]) catch return 1;
-    return len;
+    // Single UTF-8 boundary decoder shared with glob matching.
+    return glob.decodeUtf8At(s, pos).len;
 }
 
 /// Count UTF-8 characters in `s` (invalid bytes count as 1 each).
