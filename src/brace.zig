@@ -269,8 +269,9 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
         }
     }
 
-    // clear expansions without freeing (we already transferred ownership conceptually,
-    // but the errdefer above handles cleanup, and we've moved strings to results)
+    // Each expansion was duped for the recursive sub-expansion; release them
+    // before clearing (the defer above only sees an empty list otherwise).
+    for (expansions.items) |exp| allocator.free(exp);
     expansions.clearRetainingCapacity();
 
     return try results.toOwnedSlice(allocator);
