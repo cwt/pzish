@@ -432,29 +432,68 @@ to `usize` before calling `std.os.linux.errno`.
 
 - [x] Remove the `gf`-only non-Linux skip in `build.zig` after `gf` and
   the shared feat library are portable; build all feats on every target.
-  - Done in Phase 5: every feat cross-builds on all five non-Linux targets
-    (runtime CI still pending below).
-- [ ] Update `nix/pzish.nix` `meta.platforms` and remove the “Linux-only by
+  - Done in Phase 5: every feat cross-builds on all five non-Linux targets.
+- [x] Update `nix/pzish.nix` `meta.platforms` and remove the “Linux-only by
   construction” comment once targets are verified.
-- [ ] Expand `flake.nix` systems beyond `x86_64-linux`/`aarch64-linux` as
+  - `meta.platforms` now lists the six supported build systems
+    (Linux x86_64/aarch64, macOS arm64, FreeBSD/OpenBSD/NetBSD x86_64); the
+    stale Linux-only comment is replaced by the cross-POSIX status and the
+    Linux-only sandbox caveat.
+- [x] Expand `flake.nix` systems beyond `x86_64-linux`/`aarch64-linux` as
   targets become green.
-- [ ] Add CI jobs for:
-  - [ ] Linux x86_64/aarch64 full suite (existing).
-  - [ ] macOS (Apple Silicon and x86_64 if hosted) build + `zig build test` +
+  - `systems` now includes `aarch64-darwin`, `x86_64-freebsd`,
+    `x86_64-openbsd`, and `x86_64-netbsd` (matching `meta.platforms`).
+- [x] Add CI jobs for:
+  - [x] Linux x86_64/aarch64 full suite (existing).
+    - Existing `build-test` (x86_64: release build, unit tests, regress, PTY,
+      benchmark) and `deb` aarch64 build/install/regress jobs remain.
+  - [x] macOS (Apple Silicon and x86_64 if hosted) build + `zig build test` +
         shell smoke + `tests/regress.sh` (accounting for bash 3.2 differences
         or install bash 5 as the reference).
-  - [ ] FreeBSD, OpenBSD, NetBSD build + `zig build test` + smoke/regress.
-  - [ ] Cross-compile matrix for all supported targets, combined with the
-        no-Linux-syscall source gate (cross-build alone is insufficient).
-- [ ] Update packaging:
-  - [ ] `install.sh` macOS preview flow and checksummed release assets.
-  - [ ] `.deb`/PKGBUILD remain Linux-specific (fine), add per-OS packaging
+    - Added `macos` matrix job (`macos-15` arm64, `macos-15-intel` x86_64) that
+      installs Homebrew bash 5 + coreutils (`timeout`), builds
+      `-Dfeats=all`, runs `zig build test`, shell/feat smoke checks, and
+      `tests/regress.sh` with `BASH_BIN` pinned to Homebrew bash. Runtime
+      evidence is produced by the hosted runners; statuses stay In development
+      until the first green run.
+  - [x] FreeBSD, OpenBSD, NetBSD build + `zig build test` + smoke/regress.
+    - Added pinned `vmactions/{freebsd,openbsd,netbsd}-vm` jobs (full commit
+      SHAs) with package prepare steps and `scripts/ci-bsd.sh`, which downloads
+      the checksum-pinned official Zig 0.17.1 BSD tarball, builds all feats,
+      runs unit tests + smoke + `tests/regress.sh` under the package bash 5.
+      Native VMs run on GitHub-hosted QEMU; these jobs are the runtime evidence
+      track for promoting the BSD rows in README.
+  - [x] Cross-compile matrix for all supported targets, combined with the
+        no-Linux-syscall source gate.
+    - Expanded `cross-build` to six targets (aarch64-linux + aarch64-macos,
+      x86_64-macos, x86_64-freebsd, aarch64-openbsd, x86_64-netbsd), builds
+      `-Dfeats=all`, runs the source gate, and cross-compiles the compat test
+      root with `--test-no-exec`.
+- [x] Update packaging:
+  - [x] `install.sh` macOS preview flow and checksummed release assets.
+    - `install.sh` documents the source-build macOS preview (no unverified
+      binaries), verifies Linux release downloads against
+      `SHA256SUMS-$target` (published by `release.yaml`), and smoke-tests the
+      staged binary before installing. Release assets remain Linux-only until
+      macOS/BSD runtime jobs are green.
+  - [x] `.deb`/PKGBUILD remain Linux-specific (fine), add per-OS packaging
         notes only when release artifacts exist.
+    - Kept Linux packaging; refreshed stale `/proc/self/exe` comments to the
+      portable executable-path resolution. No non-Linux release artifacts yet.
   - [ ] Update `README.md` portability table and `pzish.1` only after runtime
         evidence on each OS.
-- [ ] Verify docs examples (`docs/agents.md`, `docs/security.md`,
+    - README statuses intentionally remain In development/Planned with notes
+      pointing at the new native CI jobs; pzish.1 only clarifies that
+      `--profile` is Linux-only and fails closed elsewhere. Promote rows once
+      native CI is green.
+- [x] Verify docs examples (`docs/agents.md`, `docs/security.md`,
   `docs/feat-spec.md`) state which sandbox/profile features are Linux-only
   versus portable.
+  - Added explicit platform notes: `--profile`/`--allow-write` and the
+    Landlock/seccomp sandbox are Linux-only and fail closed elsewhere; shell,
+    feats, session protocol, stripped extra env, and fd-3 tracing are portable.
+    `pzish --version --json` now advertises `"sandbox"` only when the kernel
+    can actually enforce it.
 
 ### Phase 8 — Native sandbox backends (after core portability)
 

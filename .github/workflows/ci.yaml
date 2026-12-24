@@ -107,8 +107,10 @@ jobs:
 
   # ── Portability ────────────────────────────────────────────────────────────
   #
-  # The Linux target must build for non-x86 Linux too. This cross-build stops
-  # a raw std.os.linux call that only compiles on x86_64 from slipping in.
+  # Cross-build every POSIX target with all feats and compile the compat test
+  # root for each target. Cross-build alone is not runtime proof (Phase 7 adds
+  # the macOS/BSD VM jobs below), but it catches target-specific compile/link
+  # regressions and keeps the no-Linux-syscall gate in front of every target.
   cross-build:
     runs-on: ubuntu-latest
     strategy:
@@ -116,6 +118,11 @@ jobs:
       matrix:
         target:
           - aarch64-linux
+          - aarch64-macos
+          - x86_64-macos
+          - x86_64-freebsd
+          - aarch64-openbsd
+          - x86_64-netbsd
     steps:
       - name: checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -125,10 +132,113 @@ jobs:
         with:
           version: 0.17.1
 
+      - name: Linux API source gate (core + feats)
+        run: ./scripts/check-linux-apis.sh --fail
+
       # --prefix keeps the cross output away from zig-out (a foreign binary there
       # once broke bench.sh with "Exec format error").
-      - name: cross-build ${{ matrix.target }}
-        run: zig build -Dtarget=${{ matrix.target }} -Dlto=false --prefix /tmp/out-${{ matrix.target }}
+      - name: cross-build ${{ matrix.target }} (shell + all feats)
+        run: zig build -Dtarget=${{ matrix.target }} -Dfeats=all -Dlto=false --prefix /tmp/out-${{ matrix.target }}
+
+      - name: compile compat tests for ${{ matrix.target }}
+        run: zig test src/compat.zig -target ${{ matrix.target }} -lc --test-no-exec
+
+  # ── macOS native build + tests ──────────────────────────────────────────────
+  #
+  # Apple Silicon and x86_64 runners (macOS 15 arm64 + macOS 15 Intel). macOS
+  # ships bash 3.2, which predates constructs in regress.sh; install Homebrew
+  # bash 5 and coreutils (for `timeout`) and use them explicitly.
+  macos:
+    name: macOS (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    steps:
+      - name: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: setup zig 0.17.1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: install test tools (bash 5, GNU timeout)
+        run: brew install bash coreutils
+
+      - name: build (release)
+        run: zig build --release=safe -Dlto=false -Dfeats=all
+
+      - name: test
+        run: zig build test -Dfeats=all
+
+      - name: shell smoke
+        run: |
+          ./zig-out/bin/pzish -c 'echo macos_smoke_$((6 * 7))' | grep -qx 'macos_smoke_42'
+          ./zig-out/bin/pzish -c 'calc 2+3' | grep -qx '5'
+          ./zig-out/bin/pzish -c 'para echo {} ::: a b c' | tr '\n' ' ' | grep -qx 'a b c '
+
+      - name: regression suite (Homebrew bash 5)
+        run: |
+          export PATH="$(brew --prefix bash)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          export BASH_BIN="$(brew --prefix bash)/bin/bash"
+          ./tests/regress.sh
+
+  # ── BSD native VM jobs ──────────────────────────────────────────────────────
+  #
+  # GitHub has no native FreeBSD/OpenBSD/NetBSD runners; vmactions boots each
+  # OS in QEMU on an Ubuntu runner, syncs the tree, and runs scripts/ci-bsd.sh.
+  # The workflow pins each action to a full commit SHA.
+  bsd:
+    name: ${{ matrix.os }} VM
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: freebsd
+            release: "15.2"
+          - os: openbsd
+            release: "7.8"
+          - os: netbsd
+            release: "10.0"
+    steps:
+      - name: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: build + test in FreeBSD VM
+        if: matrix.os == 'freebsd'
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: ${{ matrix.release }}
+          arch: x86_64
+          mem: 4096
+          cpu: 2
+          prepare: pkg install -y bash coreutils curl git python3 xz ca_root_nss
+          run: sh scripts/ci-bsd.sh
+
+      - name: build + test in OpenBSD VM
+        if: matrix.os == 'openbsd'
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
+        with:
+          release: ${{ matrix.release }}
+          arch: x86_64
+          mem: 4096
+          cpu: 2
+          prepare: pkg_add bash coreutils curl git xz python%3.12
+          run: sh scripts/ci-bsd.sh
+
+      - name: build + test in NetBSD VM
+        if: matrix.os == 'netbsd'
+        uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d # v1.5.3
+        with:
+          release: ${{ matrix.release }}
+          arch: x86_64
+          mem: 4096
+          cpu: 2
+          prepare: /usr/sbin/pkg_add -u bash coreutils curl git-base python312 xz ca-certificates
+          run: sh scripts/ci-bsd.sh
 
   # ── Zig 0.16 compatibility ──────────────────────────────────────────────────
   #

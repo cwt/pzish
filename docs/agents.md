@@ -8,6 +8,15 @@ pzish --profile workdir --allow-write "$HOME/.claude:/tmp" -c 'claude'
 
 You do not swap the agent's shell. You wrap the agent.
 
+> **Platform note:** `--profile`, `--allow-write`, and the Landlock/seccomp
+> sandbox described below are **Linux-only today**. On macOS, FreeBSD, OpenBSD,
+> and NetBSD the shell and its feats are portable, but a restrictive
+> `--profile` fails closed with an "Unsupported"/"cannot enforce" error instead
+> of silently running unsandboxed. Native backends (`Seatbelt`, `pledge` +
+> `unveil`, `Capsicum`, `kauth`/fail-closed) are Phase 8 in
+> [portable-plan.md](portable-plan.md). Everything else in this guide — the
+> feat protocol, session hosting, triage output, and tracing — is portable.
+
 ## Why wrapping, not swapping
 
 The obvious idea — "make the agent run its commands through pzish" — does not
@@ -106,7 +115,8 @@ sandboxed and read the denials.
 
 **Does**
 
-- Bounds the whole process tree to a directory, enforced by the kernel.
+- Bounds the whole process tree to a directory, enforced by the kernel (on
+  Linux; other platforms fail closed until a native backend exists).
 - Needs no root, no container, no image, no `LD_PRELOAD`.
 - Bounds pzish itself, so a bug in the shell is contained by the same limit.
 - Denies `ptrace`/`process_vm_*` (and `kexec`) via a seccomp filter, so a

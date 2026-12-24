@@ -6,10 +6,15 @@
   outputs =
     { self, nixpkgs }:
     let
-      # Linux only, matching meta.platforms in nix/pzish.nix.
+      # Matches meta.platforms in nix/pzish.nix: Linux (reference runtime)
+      # plus the cross-POSIX targets the shell and all feats build for.
       systems = [
         "x86_64-linux"
         "aarch64-linux"
+        "aarch64-darwin"
+        "x86_64-freebsd"
+        "x86_64-openbsd"
+        "x86_64-netbsd"
       ];
       forAllSystems =
         f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});

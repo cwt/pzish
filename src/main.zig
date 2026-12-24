@@ -157,12 +157,24 @@ pub fn main(init: std.process.Init) void {
         // Without that, a stale binary looks exactly like a broken feature.
         if (res.isSet("json")) {
             var jbuf: [256]u8 = undefined;
-            const json = std.fmt.bufPrint(
-                &jbuf,
-                "{{\"version\":\"{s}\",\"build\":\"{s}\",\"protocol\":{d}," ++
-                    "\"features\":[\"feats\",\"sessions\",\"usage\",\"sandbox\",\"trace\"]}}\n",
-                .{ build.version, compat.optimize_mode_name, session.PROTO },
-            ) catch "{\"version\":\"unknown\"}\n";
+            // Advertise sandbox only when this build/target can actually
+            // enforce a profile (Landlock available). On macOS/BSD the profile
+            // fails closed until a native backend lands, so claiming the
+            // feature here would make the capability probe lie.
+            const json = if (sandbox.available())
+                std.fmt.bufPrint(
+                    &jbuf,
+                    "{{\"version\":\"{s}\",\"build\":\"{s}\",\"protocol\":{d}," ++
+                        "\"features\":[\"feats\",\"sessions\",\"usage\",\"sandbox\",\"trace\"]}}\n",
+                    .{ build.version, compat.optimize_mode_name, session.PROTO },
+                ) catch "{\"version\":\"unknown\"}\n"
+            else
+                std.fmt.bufPrint(
+                    &jbuf,
+                    "{{\"version\":\"{s}\",\"build\":\"{s}\",\"protocol\":{d}," ++
+                        "\"features\":[\"feats\",\"sessions\",\"usage\",\"trace\"]}}\n",
+                    .{ build.version, compat.optimize_mode_name, session.PROTO },
+                ) catch "{\"version\":\"unknown\"}\n";
             compat.writeAll(.stdout(), json) catch {};
             return;
         }

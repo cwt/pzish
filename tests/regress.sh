@@ -276,6 +276,22 @@ else
     SKIP=$((SKIP + 7))
 fi
 
+# The --version --json capability probe must not advertise "sandbox" when this
+# target/kernel cannot enforce a profile (macOS/BSD fail closed until Phase 8).
+if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
+    if "$ZISH" --version --json | grep -q '"sandbox"'; then
+        report_pass "version --json advertises sandbox when enforceable"
+    else
+        report_fail "version --json advertises sandbox when enforceable" '"sandbox" present' "missing" "capability probe"
+    fi
+else
+    if "$ZISH" --version --json | grep -q '"sandbox"'; then
+        report_fail "version --json omits sandbox when unsupported" '"sandbox" absent' "present" "capability probe lies"
+    else
+        report_pass "version --json omits sandbox when unsupported"
+    fi
+fi
+
 # --allow-write without a restrictive profile promises a grant that nothing
 # enforces. Refuse rather than imply it was honoured. Needs no kernel support.
 if selected "allow-write requires a profile"; then

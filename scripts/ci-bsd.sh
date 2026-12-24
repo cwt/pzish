@@ -1,0 +1,88 @@
+#!/bin/sh
+# Run inside a FreeBSD/OpenBSD/NetBSD CI VM (see .github/workflows/ci.yaml).
+# Installs a pinned Zig 0.17.1 toolchain into /tmp, then builds the shell and
+# all feats, runs the unit tests, smoke-tests the binary, and runs regress.sh
+# against the VM's bash 5.
+set -eu
+
+os=$(uname -s)
+case "$os" in
+    FreeBSD)
+        zig_url=https://ziglang.org/download/0.17.1/zig-x86_64-freebsd-0.17.1.tar.xz
+        zig_sha=fd8b9728f05db2a9942fc1f18087c0e0d6dfccb7a51557b06cf026d3e4c78542
+        ;;
+    OpenBSD)
+        zig_url=https://ziglang.org/download/0.17.1/zig-x86_64-openbsd-0.17.1.tar.xz
+        zig_sha=282bd7041d25c4280d66626461c7e946d5553b5b31719de68aa1b27ddb39ed9f
+        ;;
+    NetBSD)
+        zig_url=https://ziglang.org/download/0.17.1/zig-x86_64-netbsd-0.17.1.tar.xz
+        zig_sha=ab96eafda31fab8525f37d5ec66ffab53b40ce542388ac0aaa8924a7df2acb47
+        ;;
+    *)
+        echo "ci-bsd: unsupported OS '$os'" >&2
+        exit 2
+        ;;
+esac
+
+# Packages live under /usr/local on FreeBSD/OpenBSD and /usr/pkg on NetBSD.
+PATH="/usr/local/bin:/usr/local/sbin:/usr/pkg/bin:/usr/pkg/sbin:/usr/bin:/bin:/sbin:/usr/sbin"
+CIBIN=/tmp/pzish-ci-bin
+mkdir -p "$CIBIN"
+export PATH="$CIBIN:$PATH"
+
+# tests/regress.sh uses `timeout`; coreutils ships it as gtimeout on the BSDs.
+if ! command -v timeout >/dev/null 2>&1; then
+    if command -v gtimeout >/dev/null 2>&1; then
+        ln -sf "$(command -v gtimeout)" "$CIBIN/timeout"
+    fi
+fi
+
+# tests/regress.sh calls python3 for the trace checks. OpenBSD/NetBSD package
+# names are versioned (python-3.12 / python312); make the generic name exist.
+if ! command -v python3 >/dev/null 2>&1; then
+    for py in python3.14 python3.13 python3.12 python3.11 python3.10; do
+        if command -v "$py" >/dev/null 2>&1; then
+            ln -sf "$(command -v "$py")" "$CIBIN/python3"
+            break
+        fi
+    done
+fi
+
+curl -fsSL --retry 3 -o /tmp/zig.tar.xz "$zig_url"
+if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum /tmp/zig.tar.xz | awk '{print $1}')
+elif command -v gsha256sum >/dev/null 2>&1; then
+    actual=$(gsha256sum /tmp/zig.tar.xz | awk '{print $1}')
+else
+    actual=$(sha256 -q /tmp/zig.tar.xz)
+fi
+if [ "$actual" != "$zig_sha" ]; then
+    echo "ci-bsd: zig tarball checksum mismatch: expected $zig_sha, got $actual" >&2
+    exit 1
+fi
+
+rm -rf /tmp/zig
+mkdir -p /tmp/zig
+xz -dc /tmp/zig.tar.xz | tar -xf - -C /tmp/zig --strip-components=1
+export PATH="/tmp/zig:$PATH"
+zig version
+
+zig build --release=safe -Dlto=false -Dfeats=all
+zig build test -Dfeats=all
+
+suffix=$(printf '%s' "$os" | tr 'A-Z' 'a-z')
+got=$(./zig-out/bin/pzish -c "echo ${suffix}_smoke_\$((6 * 7))")
+if [ "$got" != "${suffix}_smoke_42" ]; then
+    echo "ci-bsd: smoke test failed: got '$got'" >&2
+    exit 1
+fi
+[ "$(./zig-out/bin/pzish -c 'calc 2+3')" = "5" ] || { echo "ci-bsd: shipped calc feat failed" >&2; exit 1; }
+
+BASH_BIN=$(command -v bash)
+if [ -z "$BASH_BIN" ]; then
+    echo "ci-bsd: bash not installed" >&2
+    exit 1
+fi
+export BASH_BIN
+./tests/regress.sh

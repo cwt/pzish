@@ -60,10 +60,16 @@ pzish --profile readonly -c 'make test'
 pzish --profile workdir  -c 'make build'
 ```
 
-Implemented with [Landlock](https://docs.kernel.org/userspace-api/landlock.html),
-which needs no root, no container and no `LD_PRELOAD`. Applied once at startup;
-Landlock restrictions are inherited and cannot be lifted, so the limit binds
-every descendant process and pzish itself.
+Implemented on **Linux** with
+[Landlock](https://docs.kernel.org/userspace-api/landlock.html), which needs no
+root, no container and no `LD_PRELOAD`. Applied once at startup; Landlock
+restrictions are inherited and cannot be lifted, so the limit binds every
+descendant process and pzish itself. The shell core and feats are portable to
+macOS and the BSDs, but the kernel sandbox backend is Linux-only today:
+`--profile readonly|workdir` fails closed there (exit 1, `Unsupported`) rather
+than running unrestricted, and `pzish --version --json` omits `"sandbox"` from
+its feature list until a native backend exists. `--profile none` works
+everywhere.
 
 That last part is the reason it is session-scoped rather than per-command. A
 per-command sandbox would be more flexible, but it would leave pzish's own
@@ -81,8 +87,10 @@ sandbox that silently turns itself off is worse than no sandbox — you stop
 watching.
 
 Write-only device sinks (`/dev/null`, `/dev/zero`, `/dev/tty`, ...) stay
-writable under every profile. `cat x >/dev/null` is a write, and the first
-version of this broke it; that case is now in the regression suite.
+writable under every profile on Linux. `cat x >/dev/null` is a write, and the
+first version of this broke it; that case is now in the regression suite.
+Non-Linux targets have no profile implementation yet, so even `workdir` fails
+closed rather than claiming a weaker guarantee.
 
 ### Syscall restriction (the "pledge" half)
 
@@ -197,6 +205,12 @@ python3 tests/pty_test.py   # interactive: line editor, job control, signals
 zig build test              # unit tests + randomized sweeps
 zig build fuzz              # parser, lexer, arithmetic, glob
 ```
+
+On non-Linux targets the Linux-only sandbox regression block is skipped (the
+profile probe returns nonzero), while the rest of the suite runs under the
+platform's bash 5. CI defines native macOS and FreeBSD/OpenBSD/NetBSD VM jobs
+alongside the five-target cross-build matrix; see
+[portable-plan.md](portable-plan.md).
 
 Every case in `tests/regress.sh` is a bug that was once real, including the
 completion RCE. The pty suite exists because `pzish -c` never enters the

@@ -92,8 +92,17 @@ stdenv.mkDerivation {
     homepage = "https://github.com/cwt/pzish";
     license = lib.licenses.mit;
     mainProgram = "pzish";
-    # Linux-only by construction: the shell talks to the kernel directly for
-    # job control and terminal handling (std.os.linux, TIOCSPGRP, and friends).
-    platforms = lib.platforms.linux;
+    # Cross-POSIX build: Linux is the reference runtime and has the native
+    # Landlock/seccomp sandbox; macOS and the BSDs cross-build and are covered
+    # by native CI jobs, while the kernel sandbox fails closed until a backend
+    # for that OS lands (see docs/portable-plan.md).
+    platforms = [
+      "x86_64-linux"
+      "aarch64-linux"
+      "aarch64-darwin"
+      "x86_64-freebsd"
+      "x86_64-openbsd"
+      "x86_64-netbsd"
+    ];
   };
 }

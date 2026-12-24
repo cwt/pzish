@@ -39,20 +39,19 @@ macos_preview=0
 case "$os" in
     Linux) ;;
     Darwin)
-        # macOS builds and passes a 16-case smoke test in CI (basic execution,
-        # subshells, arithmetic, pipelines, functions, globs, background jobs,
-        # redirects, heredocs). Interactive job control is NOT exercised there,
-        # and a few file-test operators are still Linux-only. So: buildable,
-        # not supported. There are no prebuilt macOS binaries for that reason —
-        # shipping one would imply a promise we cannot keep yet.
+        # macOS is a source-build preview: the shell and all feats cross-build,
+        # and CI runs build + unit tests + regress.sh with Homebrew bash. There
+        # are no prebuilt macOS binaries yet — shipping one would imply a
+        # runtime-support promise we only make after the native CI matrix is
+        # green. Interactive job control is checked by the target CI track.
         macos_preview=1
         if ! have zig; then
             die "macOS support is a preview and needs to be built from source.
 
-There are no prebuilt macOS binaries yet: pzish builds and passes a basic smoke
-test on macOS, but interactive job control is untested there.
+There are no prebuilt macOS binaries yet: pzish builds from source and is
+validated by the macOS CI job before binaries are published.
 
-Install Zig 0.17 and re-run:
+Install Zig 0.16.0 or 0.17.x and re-run:
   brew install zig
   sh install.sh"
         fi
@@ -165,6 +164,10 @@ fi
 # ---------------------------------------------------------------------------
 # Install
 # ---------------------------------------------------------------------------
+
+# Smoke-test the staged binary before replacing anything on the user's PATH.
+"$tmp/pzish" -c 'test $((6 * 7)) -eq 42' >/dev/null 2>&1 \
+    || die "downloaded/built binary failed its smoke test"
 
 mkdir -p "$BINDIR"
 install -m 755 "$tmp/pzish" "$BINDIR/pzish"

@@ -18,10 +18,16 @@ compile-only targets remain in development or planned (see
 | Platform | Status | Milestone / notes |
 | --- | --- | --- |
 | Linux (`x86_64`, `aarch64`) | Supported | Full suite on Zig 0.16.0 and 0.17.x; Landlock + seccomp sandbox |
-| macOS (`aarch64`, `x86_64`) | In development | Compile-only today; Phase 1–6 core/feat/process portability complete (all feats cross-build), non-Linux runtime CI pending; Seatbelt backend planned |
-| FreeBSD | Planned | Phase 1–6 core/feat/process portability complete (all feats cross-build); Phase 7 runtime CI pending; Capsicum sandbox backend (Phase 8) |
-| OpenBSD | Planned | Phase 1–6 core/feat/process portability complete (all feats cross-build); Phase 7 runtime CI pending; `pledge` + `unveil` sandbox backend (Phase 8) |
-| NetBSD | Planned | Phase 1–6 core/feat/process portability complete (all feats cross-build); Phase 7 runtime CI pending; native or fail-closed sandbox backend (Phase 8) |
+| macOS (`aarch64`, `x86_64`) | In development | Phase 1–6 core/feat/process portability complete (all feats cross-build); native macOS CI job added, status moves to Supported after its first green run; Seatbelt backend planned |
+| FreeBSD | Planned | Phase 1–6 core/feat/process portability complete (all feats cross-build); native FreeBSD VM CI job added, pending green run; Capsicum sandbox backend (Phase 8) |
+| OpenBSD | Planned | Phase 1–6 core/feat/process portability complete (all feats cross-build); native OpenBSD VM CI job added, pending green run; `pledge` + `unveil` sandbox backend (Phase 8) |
+| NetBSD | Planned | Phase 1–6 core/feat/process portability complete (all feats cross-build); native NetBSD VM CI job added, pending green run; native or fail-closed sandbox backend (Phase 8) |
+
+CI runs a native macOS build/unit/smoke/regress job on Apple Silicon and Intel
+runners and FreeBSD/OpenBSD/NetBSD VM jobs, plus a six-target cross-build
+matrix. A target is promoted to **Supported** here only after its runtime job
+is green. Kernel `--profile` sandboxing remains Linux-only (fail-closed on
+other targets) until the Phase 8 backends land.
 
 Native UTF-8 highlights (built on the UTF-8 PR stack submitted to `rotkonetworks/zish`):
 
@@ -84,7 +90,7 @@ pzish --profile readonly -c 'make test'   # can't write anything
 pzish --profile workdir  -c 'make build'  # can only write in this directory
 ```
 
-On Linux, the kernel enforces `--profile` via Landlock + seccomp so child programs cannot bypass it. Native fail-closed sandbox backends for other POSIX platforms (`pledge`/`unveil` on OpenBSD, Capsicum on FreeBSD, Seatbelt on macOS) are planned. See [docs/security.md](docs/security.md) and [docs/agents.md](docs/agents.md).
+On Linux, the kernel enforces `--profile` via Landlock + seccomp so child programs cannot bypass it. On non-Linux targets, a restrictive `--profile` currently fails closed with `Unsupported` instead of running unrestricted; native backends (`pledge`/`unveil` on OpenBSD, Capsicum on FreeBSD, Seatbelt on macOS) are planned. The rest of the shell and feats are portable and cross-build for macOS, FreeBSD, OpenBSD, and NetBSD. See [docs/security.md](docs/security.md) and [docs/agents.md](docs/agents.md).
 
 ## Testing & Contributing
 

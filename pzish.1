@@ -55,10 +55,16 @@ below.
 Additional directories the restricted session may write to, separated by
 colons as in \fBPATH\fR. Requires a restrictive \fB\-\-profile\fR.
 .SH SANDBOXING
+On Linux,
 .B \-\-profile
 applies a Landlock restriction to the shell process at startup. Landlock
 restrictions are inherited by children and cannot be lifted, so the limit
 applies to every command the session runs, and to pzish itself.
+On other POSIX targets the shell and feats are portable, but no kernel sandbox
+backend is available yet: a restrictive profile fails closed with exit status 1
+and an \fBUnsupported\fR diagnostic rather than running unrestricted.
+.B \-\-profile none
+needs no kernel support and works everywhere.
 .TP
 .B none
 No restriction. This is the default.
@@ -109,6 +115,15 @@ Only writes are restricted on the filesystem. Every profile can still read the
 whole filesystem, including credentials, so this bounds damage rather than
 disclosure. Network access, process creation and signals are not restricted.
 It is a blast radius, not a jail.
+.PP
+The sandbox feature is Linux-only today. On macOS and the BSDs the shell and
+feats run, but
+.B \-\-profile readonly
+and
+.B workdir
+refuse to start until a native backend is implemented; use
+.B none
+explicitly if you do not need kernel enforcement.
 .SH TRACING
 When file descriptor 3 is open, pzish writes one JSON record per submitted
 command to it, so a program driving pzish does not have to parse prompts or

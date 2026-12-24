@@ -120,6 +120,18 @@ Resolution order: `standard` before `extra` on name collision; an explicit
 - **exit codes**: 0 success; non-zero failure. Feats should follow the regular
   convention (1 general error, 2 usage error) but pzish does not interpret them.
 
+### 5.1 Platform portability
+
+The invocation contract above is the same on every supported POSIX target
+(Linux x86_64/aarch64, macOS arm64/x86_64, FreeBSD x86_64, OpenBSD
+x86_64/aarch64, NetBSD x86_64). Feats are standalone binaries built from the
+same source tree; they must not depend on Linux-only `/proc` or raw syscalls.
+The **kernel sandbox/profile** (`--profile readonly|workdir` and the inherited
+Landlock/seccomp restriction) is Linux-only today and fails closed elsewhere;
+the shell/feat process boundary, stripped extra-tier environment, session
+protocol, and fd-3 tracing are portable. Native sandbox backends are Phase 8
+in [portable-plan.md](portable-plan.md).
+
 ## 6. Completion protocol
 
 The `completion.hints` array supplies per-feat Tab-completion to `completion.zig`.
