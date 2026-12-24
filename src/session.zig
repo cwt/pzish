@@ -344,7 +344,7 @@ fn handleSyncFrame(shell: *Shell, line: []const u8, w: compat.posix.fd_t, caps: 
     if (std.mem.eql(u8, t, "say") or std.mem.eql(u8, t, "stream")) {
         const text = frameStr(parsed.value, "text");
         try sanitize.writeSanitized(shell.stdout(), text);
-        if (t[1] == 'a') try shell.stdout().writeAll("\n"); // say implies newline
+        if (std.mem.eql(u8, t, "say")) try shell.stdout().writeAll("\n"); // say implies newline
         shell.stdout().flush() catch {};
         return false;
     }

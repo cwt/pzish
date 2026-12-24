@@ -240,7 +240,9 @@ pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
 
     var path_buf: [256]u8 = undefined;
     const display_path = if (home) |h| blk: {
-        if (std.mem.startsWith(u8, cwd, h)) {
+        if (std.mem.startsWith(u8, cwd, h) and
+            (cwd.len == h.len or cwd[h.len] == '/'))
+        {
             if (std.mem.eql(u8, cwd, h)) {
                 break :blk "~";
             } else {

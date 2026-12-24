@@ -346,5 +346,5 @@ pub fn resumeJobForeground(shell: *Shell, job: *jobs.Job, cont: bool) u8 {
         return 148;
     }
 
-    return @truncate(@as(u32, @bitCast(status)));
+    return @intCast(@max(0, status));
 }

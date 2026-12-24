@@ -99,6 +99,10 @@ const StringOrder = struct {
     }
 };
 
+fn isWordBoundary(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n';
+}
+
 /// Extract word at cursor position from command string.
 /// Recognizes redirect operators (>, >>, <, 2>, 2>>, &>, &>>) at word boundaries
 /// and strips them so the word contains only the filename part.
@@ -108,8 +112,8 @@ pub fn extractWordAtCursor(cmd: []const u8, cursor: usize) ?WordResult {
     var start = cursor;
     var end = cursor;
 
-    while (start > 0 and cmd[start - 1] != ' ') start -= 1;
-    while (end < cmd.len and cmd[end] != ' ') end += 1;
+    while (start > 0 and !isWordBoundary(cmd[start - 1])) start -= 1;
+    while (end < cmd.len and !isWordBoundary(cmd[end])) end += 1;
 
     // Strip leading redirect operators: &>>, &>, 2>>, 2>, >>, >
     var s = start;
@@ -1943,7 +1947,6 @@ fn tryFlagCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
         }
         break :blk base_cmd;
     };
-    if (command.len > full_cmd_buf.len) return false;
 
     const pattern = word_result.word;
 

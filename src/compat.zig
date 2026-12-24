@@ -362,8 +362,8 @@ pub const posix = struct {
 
     pub fn close(fd: fd_t) void {
         switch (errno(system.close(fd))) {
-            .BADF => unreachable, // always a race condition
-            .INTR => return, // still a success, see ziglang/zig#2425
+            // EBADF can occur from a racing close; never abort the shell on it.
+            .BADF, .INTR => return,
             else => return,
         }
     }
@@ -536,6 +536,9 @@ pub const posix = struct {
     }
 
     pub const FcntlError = error{
+        BadFileDescriptor,
+        InvalidArgument,
+        NotDirectory,
         Locked,
         FileBusy,
         PermissionDenied,
@@ -552,12 +555,12 @@ pub const posix = struct {
                 .SUCCESS => return @intCast(rc),
                 .INTR => continue,
                 .AGAIN, .ACCES => return error.Locked,
-                .BADF => unreachable,
+                .BADF => return error.BadFileDescriptor,
                 .BUSY => return error.FileBusy,
-                .INVAL => unreachable,
+                .INVAL => return error.InvalidArgument,
                 .PERM => return error.PermissionDenied,
                 .MFILE => return error.ProcessFdQuotaExceeded,
-                .NOTDIR => unreachable,
+                .NOTDIR => return error.NotDirectory,
                 .DEADLK => return error.DeadLock,
                 .NOLCK => return error.LockedRegionLimitExceeded,
                 else => |err| return unexpectedErrno(err),

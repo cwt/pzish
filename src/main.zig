@@ -193,7 +193,11 @@ pub fn main(init: std.process.Init) void {
     // (`pzish -c '"$@"' _ aws --profile prod` must pass through).
     if (command_mode and res.positionals.len > 1) {
         const p = res.positionals[1];
-        if (std.mem.startsWith(u8, p, "--profile") or std.mem.startsWith(u8, p, "--allow-write")) {
+        const is_sandbox_flag = std.mem.eql(u8, p, "--profile") or
+            std.mem.eql(u8, p, "--allow-write") or
+            std.mem.startsWith(u8, p, "--profile=") or
+            std.mem.startsWith(u8, p, "--allow-write=");
+        if (is_sandbox_flag) {
             var eb: [160]u8 = undefined;
             const m = std.fmt.bufPrint(&eb, "pzish: {s} after the -c command would be an operand, not an option; put it before -c\n", .{p}) catch "pzish: sandbox flag after the -c command\n";
             compat.writeAll(.stderr(), m) catch {};
