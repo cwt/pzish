@@ -4168,32 +4168,7 @@ fn patternFromWord(shell: *Shell, node: *const ast.AstNode) ![]u8 {
 }
 
 fn appendGlobEscaped(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
-    var i: usize = 0;
-    while (i < text.len) {
-        // Preserve bash extglob groups (@(...), ?(...), *(...), +(...), !(...)).
-        if (i + 1 < text.len and text[i + 1] == '(' and
-            (text[i] == '@' or text[i] == '?' or text[i] == '*' or text[i] == '+' or text[i] == '!'))
-        {
-            var depth: usize = 1;
-            var j = i + 2;
-            while (j < text.len and depth > 0) : (j += 1) {
-                if (text[j] == '\\' and j + 1 < text.len) {
-                    j += 1;
-                    continue;
-                }
-                if (text[j] == '(') depth += 1 else if (text[j] == ')') depth -= 1;
-            }
-            if (depth == 0) {
-                try out.appendSlice(alloc, text[i..j]);
-                i = j;
-                continue;
-            }
-        }
-        const c = text[i];
-        if (c == '*' or c == '?' or c == '[' or c == ']' or c == '\\') try out.append(alloc, '\\');
-        try out.append(alloc, c);
-        i += 1;
-    }
+    try glob.appendGlobEscaped(alloc, out, text);
 }
 
 fn evaluateTestPrimary(shell: *Shell, args: []const []const u8, op_nodes: []const *const ast.AstNode) !bool {
@@ -5759,7 +5734,8 @@ fn featList(shell: *Shell, alloc: std.mem.Allocator, format: FeatListFormat) !u8
 
     // dedup by "tier/name": a feat in an earlier (user) root shadows the shipped
     // system one, so it lists once — matching what featResolve would dispatch.
-    var seen: std.ArrayListUnmanaged([]u8) = .empty;
+    var seen = std.StringHashMap(void).init(aa);
+    defer seen.deinit();
     var entries: std.ArrayListUnmanaged(FeatEntry) = .empty;
 
     var ri: usize = 0;
@@ -5778,12 +5754,8 @@ fn featList(shell: *Shell, alloc: std.mem.Allocator, format: FeatListFormat) !u8
 
                 var key_buf: [std.fs.max_path_bytes]u8 = undefined;
                 const key = std.fmt.bufPrint(&key_buf, "{s}/{s}", .{ tier_name, entry.name }) catch continue;
-                var dup = false;
-                for (seen.items) |s| if (std.mem.eql(u8, s, key)) {
-                    dup = true;
-                    break;
-                };
-                if (dup) continue;
+                if (seen.contains(key)) continue;
+                try seen.put(try aa.dupe(u8, key), {});
 
                 var mf_path_buf: [std.fs.max_path_bytes]u8 = undefined;
                 const mf_path = std.fmt.bufPrint(&mf_path_buf, "{s}/{s}/feat.toml", .{ tier_dir, entry.name }) catch continue;
@@ -5809,7 +5781,6 @@ fn featList(shell: *Shell, alloc: std.mem.Allocator, format: FeatListFormat) !u8
                     .summary = if (summary.len > 0) summary else help,
                     .help = help,
                 }) catch continue;
-                seen.append(aa, aa.dupe(u8, key) catch continue) catch {};
             }
         }
     }

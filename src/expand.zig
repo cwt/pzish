@@ -257,10 +257,8 @@ fn parseSubscriptArith(sh: *Shell, input: []const u8, i: *usize) arith.SourceErr
 }
 
 fn appendLit(sh: *Shell, out: *std.ArrayList(u8), text: []const u8, escape: bool) !void {
-    for (text) |c| {
-        if (escape and (c == '*' or c == '?' or c == '[' or c == ']' or c == '\\')) try out.append(sh.allocator, '\\');
-        try out.append(sh.allocator, c);
-    }
+    if (escape) try glob.appendGlobEscaped(sh.allocator, out, text)
+    else try out.appendSlice(sh.allocator, text);
 }
 
 // ${@:offset} / ${@:offset:len} — positional params starting at `offset`

@@ -66,6 +66,35 @@ const glob_char_table: [256]bool = blk: {
     break :blk table;
 };
 
+/// Backslash-escape glob metacharacters in `text` (preserving extglob groups).
+pub fn appendGlobEscaped(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+    var i: usize = 0;
+    while (i < text.len) {
+        if (i + 1 < text.len and text[i + 1] == '(' and
+            (text[i] == '@' or text[i] == '?' or text[i] == '*' or text[i] == '+' or text[i] == '!'))
+        {
+            var depth: usize = 1;
+            var j = i + 2;
+            while (j < text.len and depth > 0) : (j += 1) {
+                if (text[j] == '\\' and j + 1 < text.len) {
+                    j += 1;
+                    continue;
+                }
+                if (text[j] == '(') depth += 1 else if (text[j] == ')') depth -= 1;
+            }
+            if (depth == 0) {
+                try out.appendSlice(alloc, text[i..j]);
+                i = j;
+                continue;
+            }
+        }
+        const c = text[i];
+        if (c == '*' or c == '?' or c == '[' or c == ']' or c == '\\') try out.append(alloc, '\\');
+        try out.append(alloc, c);
+        i += 1;
+    }
+}
+
 pub inline fn hasGlobChars(pattern: []const u8) bool {
     for (pattern) |c| {
         if (glob_char_table[c]) return true;
