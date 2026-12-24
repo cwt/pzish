@@ -2763,7 +2763,7 @@ fn timeCmd(shell: *Shell, args: []const []const u8) !u8 {
             );
             return 0;
         } else if (std.mem.eql(u8, arg, "--")) {
-            i += 1;
+            cmd_start = i + 1;
             break;
         } else {
             break;
