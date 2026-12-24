@@ -250,12 +250,24 @@ fn appendLit(sh: *Shell, out: *std.ArrayList(u8), text: []const u8, escape: bool
 }
 
 // ${@:offset} / ${@:offset:len} — positional params starting at `offset`
-// (1-based, like bash: offset 1 is $1), space-joined. `length` limits count.
-fn appendPositionalSlice(sh: *Shell, result: *std.ArrayList(u8), offset: usize, length: ?usize) !void {
+// (1-based like bash; negative counts back from $#), space-joined.
+fn appendPositionalSlice(sh: *Shell, result: *std.ArrayList(u8), offset: i64, length: ?i64) !void {
     const count_str = sh.variables.get("#") orelse return;
     const count = std.fmt.parseInt(usize, count_str, 10) catch return;
-    const start = if (offset == 0) 1 else offset;
-    const end = if (length) |l| @min(start +| l, count + 1) else count + 1;
+    const count_i: i64 = @intCast(@min(count, std.math.maxInt(i64)));
+    const start_i: i64 = if (offset < 0)
+        count_i + offset + 1
+    else if (offset == 0)
+        1
+    else
+        offset;
+    if (start_i < 1) return;
+    const start: usize = @intCast(start_i);
+    const end: usize = if (length) |l| blk: {
+        if (l <= 0) return;
+        const len_u: usize = @intCast(@min(l, std.math.maxInt(i64)));
+        break :blk @min(start +| len_u, count + 1);
+    } else count + 1;
     var idx: usize = start;
     var emitted: usize = 0;
     while (idx < end and idx <= count) : (idx += 1) {
@@ -587,18 +599,13 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     // ${@:offset} / ${@:offset:len} - positional-parameter slice.
                     if (i < input.len and input[i] == ':') {
                         i += 1;
-                        const off_start = i;
-                        while (i < input.len and input[i] != '}' and input[i] != ':') i += 1;
-                        const off_str = std.mem.trim(u8, input[off_start..i], " ");
-                        var length: ?usize = null;
+                        const offset = parseSubscriptArith(sh, input, &i) catch 0;
+                        var length: ?i64 = null;
                         if (i < input.len and input[i] == ':') {
                             i += 1;
-                            const len_start = i;
-                            while (i < input.len and input[i] != '}') i += 1;
-                            length = std.fmt.parseInt(usize, std.mem.trim(u8, input[len_start..i], " "), 10) catch null;
+                            length = parseSubscriptArith(sh, input, &i) catch 0;
                         }
                         if (i < input.len and input[i] == '}') i += 1;
-                        const offset = std.fmt.parseInt(usize, off_str, 10) catch 0;
                         try appendPositionalSlice(sh, &result, offset, length);
                         continue;
                     }
@@ -791,25 +798,25 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     i += 1;
                     const all = i < input.len and input[i] == op;
                     if (all) i += 1;
-                    // Optional pattern (only the pattern's matching chars are converted); we
-                    // support the common no-pattern form and treat any pattern as "match all".
+                    // Optional pattern: only characters matching it are converted.
+                    const pat_body = if (i < input.len and input[i] != '}') input[i .. std.mem.indexOfScalarPos(u8, input, i, '}') orelse input.len] else "";
+                    const pat = if (pat_body.len > 0) try operandWord(sh, pat_body, true) else null;
+                    defer if (pat) |p| sh.allocator.free(p);
                     while (i < input.len and input[i] != '}') i += 1;
                     if (i < input.len and input[i] == '}') i += 1;
 
                     if (var_value) |v| {
                         const upper = op == '^';
-                        if (all) {
-                            for (v) |ch| {
-                                try result.append(sh.allocator, if (upper) std.ascii.toUpper(ch) else std.ascii.toLower(ch));
-                            }
-                        } else {
-                            for (v, 0..) |ch, idx| {
-                                if (idx == 0) {
-                                    try result.append(sh.allocator, if (upper) std.ascii.toUpper(ch) else std.ascii.toLower(ch));
-                                } else {
-                                    try result.append(sh.allocator, ch);
-                                }
-                            }
+                        for (v, 0..) |ch, idx| {
+                            const candidate = all or (idx == 0);
+                            const selected = if (candidate)
+                                (if (pat) |p| glob.matchGlob(p, &[_]u8{ch}) else true)
+                            else
+                                false;
+                            try result.append(sh.allocator, if (selected)
+                                (if (upper) std.ascii.toUpper(ch) else std.ascii.toLower(ch))
+                            else
+                                ch);
                         }
                     }
                 } else {

@@ -93,6 +93,26 @@ pub fn stripSuffix(str: []const u8, pattern: []const u8, greedy: bool) []const u
     return str;
 }
 
+/// Bash 5.2+ patsub_replacement: '&' in the replacement expands to the matched
+/// text, and '\&' produces a literal '&'.
+fn appendReplacement(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), replacement: []const u8, matched: []const u8) !void {
+    var i: usize = 0;
+    while (i < replacement.len) {
+        if (replacement[i] == '\\' and i + 1 < replacement.len and replacement[i + 1] == '&') {
+            try out.append(allocator, '&');
+            i += 2;
+            continue;
+        }
+        if (replacement[i] == '&') {
+            try out.appendSlice(allocator, matched);
+            i += 1;
+            continue;
+        }
+        try out.append(allocator, replacement[i]);
+        i += 1;
+    }
+}
+
 /// Replace pattern in string with replacement
 /// If replace_all is true, replaces all occurrences; otherwise only first
 pub fn patternReplace(allocator: std.mem.Allocator, str: []const u8, pattern: []const u8, replacement: []const u8, replace_all: bool) ![]const u8 {
@@ -111,7 +131,7 @@ pub fn patternReplace(allocator: std.mem.Allocator, str: []const u8, pattern: []
             var match_end = str.len;
             while (match_end > i) {
                 if (glob.matchGlob(pattern, str[i..match_end])) {
-                    try result.appendSlice(allocator, replacement);
+                    try appendReplacement(allocator, &result, replacement, str[i..match_end]);
                     i = match_end;
                     matched = true;
                     replaced = true;
@@ -136,7 +156,18 @@ pub fn patternReplace(allocator: std.mem.Allocator, str: []const u8, pattern: []
 /// the start of the string, '%' = match only at the end.
 pub fn patternReplaceAnchored(allocator: std.mem.Allocator, str: []const u8, pattern: []const u8, replacement: []const u8, replace_all: bool, anchor: u8) ![]const u8 {
     if (anchor == 0) return patternReplace(allocator, str, pattern, replacement, replace_all);
-    if (pattern.len == 0) return allocator.dupe(u8, str);
+    if (pattern.len == 0) {
+        // Empty pattern anchored at start/end inserts the replacement there.
+        const out = try allocator.alloc(u8, str.len + replacement.len);
+        if (anchor == '#') {
+            @memcpy(out[0..replacement.len], replacement);
+            @memcpy(out[replacement.len..], str);
+        } else {
+            @memcpy(out[0..str.len], str);
+            @memcpy(out[str.len..], replacement);
+        }
+        return out;
+    }
 
     var result: std.ArrayListUnmanaged(u8) = .empty;
     defer result.deinit(allocator);
@@ -146,7 +177,7 @@ pub fn patternReplaceAnchored(allocator: std.mem.Allocator, str: []const u8, pat
         var match_len = str.len;
         while (true) {
             if (glob.matchGlob(pattern, str[0..match_len])) {
-                try result.appendSlice(allocator, replacement);
+                try appendReplacement(allocator, &result, replacement, str[0..match_len]);
                 try result.appendSlice(allocator, str[match_len..]);
                 return result.toOwnedSlice(allocator);
             }
@@ -158,7 +189,7 @@ pub fn patternReplaceAnchored(allocator: std.mem.Allocator, str: []const u8, pat
         while (true) {
             if (glob.matchGlob(pattern, str[start..])) {
                 try result.appendSlice(allocator, str[0..start]);
-                try result.appendSlice(allocator, replacement);
+                try appendReplacement(allocator, &result, replacement, str[start..]);
                 return result.toOwnedSlice(allocator);
             }
             if (start >= str.len) break;
