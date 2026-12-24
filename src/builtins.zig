@@ -56,11 +56,13 @@ fn bTrue(_: *Shell, _: []const []const u8) anyerror!?u8 {
 fn bFalse(_: *Shell, _: []const []const u8) anyerror!?u8 {
     return 1;
 }
-fn bContinue(_: *Shell, _: []const []const u8) anyerror!?u8 {
-    return 253;
+fn bContinue(shell: *Shell, args: []const []const u8) anyerror!?u8 {
+    const n: u32 = if (args.len > 1) std.fmt.parseInt(u32, args[1], 10) catch 1 else 1;
+    return shell.requestLoopControl(.continue_loop, n);
 }
-fn bBreak(_: *Shell, _: []const []const u8) anyerror!?u8 {
-    return 254;
+fn bBreak(shell: *Shell, args: []const []const u8) anyerror!?u8 {
+    const n: u32 = if (args.len > 1) std.fmt.parseInt(u32, args[1], 10) catch 1 else 1;
+    return shell.requestLoopControl(.break_loop, n);
 }
 /// Handled in eval.zig; listed here so isBuiltin agrees with reality.
 fn bElsewhere(_: *Shell, _: []const []const u8) anyerror!?u8 {

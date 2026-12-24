@@ -273,6 +273,7 @@ exec_in_place_node: ?*const ast.AstNode = null,
 // set by the break/continue builtins, consumed by loop evaluators.
 loop_break: u32 = 0,
 loop_continue: u32 = 0,
+loop_depth: usize = 0, // active enclosing loops (bounds break/continue counts)
 // process substitution tracking
 proc_subst_pids: [16]posix.pid_t = @splat(0),
 proc_subst_fds: [16]posix.fd_t = @splat(-1),
@@ -1685,6 +1686,24 @@ pub fn setVarAttrs(self: *Shell, name: []const u8, attrs: VarAttrs) !void {
     const key = try self.allocator.dupe(u8, name);
     errdefer self.allocator.free(key);
     try self.var_attrs.put(key, attrs);
+}
+
+/// Request break/continue through at most `n` enclosing loops. Outside any
+/// loop, bash prints a diagnostic and continues with status 0.
+pub fn requestLoopControl(self: *Shell, comptime kind: enum { break_loop, continue_loop }, n: u32) u8 {
+    if (self.loop_depth == 0) {
+        const word = if (kind == .break_loop) "break" else "continue";
+        self.stderr().print("pzish: {s}: only meaningful in a `for', `while', or `until' loop\n", .{word}) catch {};
+        return 0;
+    }
+    const depth: u32 = @intCast(@min(self.loop_depth, std.math.maxInt(u32)));
+    const level: u32 = @min(if (n == 0) 1 else n, depth);
+    if (kind == .break_loop) {
+        self.loop_break = level;
+        return 254;
+    }
+    self.loop_continue = level;
+    return 253;
 }
 
 /// Enter/leave an errexit-exempt context (condition of &&/||/if/while/!/negate).

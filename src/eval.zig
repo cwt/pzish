@@ -1029,25 +1029,19 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         if (std.mem.eql(u8, raw_cmd, "true") or (raw_cmd.len == 1 and raw_cmd[0] == ':')) return 0;
         if (std.mem.eql(u8, raw_cmd, "false")) return 1;
         if (std.mem.eql(u8, raw_cmd, "continue")) {
-            shell.loop_continue = 1;
-            return 253;
+            return shell.requestLoopControl(.continue_loop, 1);
         }
         if (std.mem.eql(u8, raw_cmd, "break")) {
-            shell.loop_break = 1;
-            return 254;
+            return shell.requestLoopControl(.break_loop, 1);
         }
     }
     // break N / continue N: break out of N enclosing loops
     if ((std.mem.eql(u8, raw_cmd, "break") or std.mem.eql(u8, raw_cmd, "continue")) and cmd_children.len == 2) {
         const n = std.fmt.parseInt(u32, cmd_children[1].value, 10) catch 1;
-        const level = if (n == 0) 1 else n;
-        if (raw_cmd[0] == 'b') {
-            shell.loop_break = level;
-            return 254;
-        } else {
-            shell.loop_continue = level;
-            return 253;
-        }
+        return if (raw_cmd[0] == 'b')
+            shell.requestLoopControl(.break_loop, n)
+        else
+            shell.requestLoopControl(.continue_loop, n);
     }
 
     // Fast path for test builtin - avoid allocations in tight loops
@@ -2921,6 +2915,8 @@ pub fn evaluateArithCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
 // for ((init; cond; update)); do body; done — C-style arithmetic for loop.
 pub fn evaluateCForLoop(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len != 1) return 1;
+    shell.loop_depth += 1;
+    defer shell.loop_depth -= 1;
     const body = node.children[0];
 
     // Split the header into init/cond/update on ';' (each optional).
@@ -2956,6 +2952,8 @@ pub fn evaluateCForLoop(shell: *Shell, node: *const ast.AstNode) !u8 {
 
 pub fn evaluateWhile(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len != 2) return 1;
+    shell.loop_depth += 1;
+    defer shell.loop_depth -= 1;
 
     var last_status: u8 = 0;
 
@@ -2982,6 +2980,8 @@ pub fn evaluateWhile(shell: *Shell, node: *const ast.AstNode) !u8 {
 
 pub fn evaluateUntil(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len != 2) return 1;
+    shell.loop_depth += 1;
+    defer shell.loop_depth -= 1;
 
     var last_status: u8 = 0;
 
@@ -3010,6 +3010,8 @@ pub fn evaluateFor(shell: *Shell, node: *const ast.AstNode) !u8 {
     // [variable, word0..wordN, body] — the word list may be empty
     // (`for x in; do ...; done` runs zero iterations).
     if (node.children.len < 2) return 1;
+    shell.loop_depth += 1;
+    defer shell.loop_depth -= 1;
 
     const variable = node.children[0];
     const body = node.children[node.children.len - 1];
@@ -3703,6 +3705,8 @@ fn readSelectLine(buf: []u8) ?[]const u8 {
 
 pub fn evaluateSelect(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len < 3) return 1;
+    shell.loop_depth += 1;
+    defer shell.loop_depth -= 1;
 
     const variable = node.children[0];
     const body = node.children[node.children.len - 1];
