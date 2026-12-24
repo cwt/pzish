@@ -106,7 +106,7 @@ pub fn enabled() bool {
 /// would produce invalid JSON is replaced rather than passed through: a
 /// harness parsing this must never hit a decode error because someone typed a
 /// stray 0x80.
-fn escapeJson(out: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []const u8) !void {
+pub fn escapeJson(out: anytype, alloc: std.mem.Allocator, s: []const u8) !void {
     const valid = std.unicode.utf8ValidateSlice(s);
     for (s) |c| {
         switch (c) {
@@ -129,6 +129,49 @@ fn escapeJson(out: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []const u8) 
             },
         }
     }
+}
+
+/// Fixed-buffer RFC 8259 escaping, bounded by `buf.len` (for log lines).
+pub fn escapeJsonFixed(buf: []u8, start: usize, s: []const u8) usize {
+    const valid = std.unicode.utf8ValidateSlice(s);
+    var pos = start;
+    for (s) |c| {
+        const esc: []const u8 = switch (c) {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            else => "",
+        };
+        if (esc.len > 0) {
+            if (pos + esc.len > buf.len) break;
+            @memcpy(buf[pos..][0..esc.len], esc);
+            pos += esc.len;
+            continue;
+        }
+        if (c < 0x20) {
+            if (pos + 6 > buf.len) break;
+            const hex = "0123456789abcdef";
+            buf[pos] = '\\';
+            buf[pos + 1] = 'u';
+            buf[pos + 2] = '0';
+            buf[pos + 3] = '0';
+            buf[pos + 4] = hex[c >> 4];
+            buf[pos + 5] = hex[c & 0xf];
+            pos += 6;
+        } else if (c < 0x80 or valid) {
+            if (pos + 1 > buf.len) break;
+            buf[pos] = c;
+            pos += 1;
+        } else {
+            const repl = "\u{FFFD}";
+            if (pos + repl.len > buf.len) break;
+            @memcpy(buf[pos..][0..repl.len], repl);
+            pos += repl.len;
+        }
+    }
+    return pos;
 }
 
 /// Write one record. Silently does nothing when tracing is off.

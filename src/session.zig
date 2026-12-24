@@ -1488,18 +1488,7 @@ fn writeAllFd(fd: compat.posix.fd_t, bytes: []const u8) void {
 }
 
 pub fn appendJsonEscaped(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, s: []const u8) !void {
-    for (s) |c| switch (c) {
-        '"' => try out.appendSlice(alloc, "\\\""),
-        '\\' => try out.appendSlice(alloc, "\\\\"),
-        '\n' => try out.appendSlice(alloc, "\\n"),
-        '\r' => try out.appendSlice(alloc, "\\r"),
-        '\t' => try out.appendSlice(alloc, "\\t"),
-        else => if (c < 0x20) {
-            var b: [8]u8 = undefined;
-            const e = std.fmt.bufPrint(&b, "\\u{x:0>4}", .{c}) catch continue;
-            try out.appendSlice(alloc, e);
-        } else try out.append(alloc, c),
-    };
+    try @import("trace.zig").escapeJson(out, alloc, s);
 }
 
 // A minimal writer adapter so sanitize.writeSanitized (anytype writer with

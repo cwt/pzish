@@ -1182,38 +1182,9 @@ fn logCopy(buf: *[4096]u8, pos: usize, s: []const u8) usize {
 }
 
 fn logEscape(buf: *[4096]u8, start: usize, s: []const u8) usize {
-    var pos = start;
-    for (s) |c| {
-        if (pos + 6 > buf.len) break;
-        switch (c) {
-            '"' => {
-                pos += logCopy(buf, pos, "\\\"");
-            },
-            '\\' => {
-                pos += logCopy(buf, pos, "\\\\");
-            },
-            '\n' => {
-                pos += logCopy(buf, pos, "\\n");
-            },
-            '\r' => {
-                pos += logCopy(buf, pos, "\\r");
-            },
-            '\t' => {
-                pos += logCopy(buf, pos, "\\t");
-            },
-            else => {
-                if (c < 0x20) {
-                    // control characters as \u00XX
-                    pos += (std.fmt.bufPrint(buf[pos..], "\\u00{x:0>2}", .{c}) catch break).len;
-                } else {
-                    buf[pos] = c;
-                    pos += 1;
-                }
-            },
-        }
-    }
-    return pos;
+    return trace.escapeJsonFixed(buf, start, s);
 }
+
 
 fn readNextAction(self: *Shell) !Action {
     // Wait for input with poll() before reading, and let EINTR surface: a

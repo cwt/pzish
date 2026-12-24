@@ -2932,42 +2932,9 @@ fn copySlice(buf: *[4096]u8, pos: usize, s: []const u8) usize {
 }
 
 fn writeJsonEscaped(buf: *[4096]u8, start: usize, s: []const u8) usize {
-    var pos = start;
-    for (s) |c| {
-        if (pos + 6 > buf.len) break;
-        switch (c) {
-            '"' => {
-                pos += copySlice(buf, pos, "\\\"");
-            },
-            '\\' => {
-                pos += copySlice(buf, pos, "\\\\");
-            },
-            '\n' => {
-                pos += copySlice(buf, pos, "\\n");
-            },
-            '\r' => {
-                pos += copySlice(buf, pos, "\\r");
-            },
-            '\t' => {
-                pos += copySlice(buf, pos, "\\t");
-            },
-            else => if (c < 0x20) {
-                const hex = "0123456789abcdef";
-                buf[pos] = '\\';
-                buf[pos + 1] = 'u';
-                buf[pos + 2] = '0';
-                buf[pos + 3] = '0';
-                buf[pos + 4] = hex[c >> 4];
-                buf[pos + 5] = hex[c & 0xf];
-                pos += 6;
-            } else {
-                buf[pos] = c;
-                pos += 1;
-            },
-        }
-    }
-    return pos;
+    return @import("trace.zig").escapeJsonFixed(buf, start, s);
 }
+
 
 // ============================================================
 // Ghost text autosuggestion (fish-style)
