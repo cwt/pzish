@@ -1239,7 +1239,10 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     // assign to variable(s)
-    const ifs = shell.variables.get("IFS") orelse " \t\n";
+    // Own IFS: assigning to a variable named IFS below frees the old value,
+    // which this slice would otherwise keep reading during field splitting.
+    const ifs = try shell.allocator.dupe(u8, shell.variables.get("IFS") orelse " \t\n");
+    defer shell.allocator.free(ifs);
     if (varnames_start >= args.len) {
         // no variable specified, use REPLY
         try setVar(shell, "REPLY", value);
