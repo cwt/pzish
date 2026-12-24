@@ -713,8 +713,8 @@ fn handleAsyncFrame(shell: *Shell, s: *Session, line: []const u8) !bool {
 
         logKV(shell, s.transcript_fd, "prompt", "text", clean.items);
 
-        if (s.pending_q) |old| alloc.free(old);
         const q = try clean.toOwnedSlice(alloc);
+        if (s.pending_q) |old| alloc.free(old);
         s.pending_q = q;
 
         writeMeta(shell, s); // state → awaiting; visible to `session list` cross-process
