@@ -1407,7 +1407,7 @@ fn mapfile(shell: *Shell, args: []const []const u8) !u8 {
     if (origin) |o| {
         // -O: assign starting at index origin, keeping existing elements.
         for (lines.items, 0..) |line, idx| {
-            try shell.setArrayElement(name, o + idx, line);
+            try shell.setArrayElement(name, o +| idx, line);
         }
     } else {
         try shell.setArray(name, lines.items);

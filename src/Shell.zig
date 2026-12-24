@@ -1680,8 +1680,16 @@ pub fn getArrayLen(self: *Shell, name: []const u8) ?usize {
     return null;
 }
 
+/// Upper bound on dense array materialization; larger subscripts are rejected
+/// rather than hanging/OOMing on a sparse index like `a[1000000000000]=x`.
+pub const MAX_ARRAY_INDEX: usize = 1_000_000;
+
 /// Set single array element
 pub fn setArrayElement(self: *Shell, name: []const u8, index: usize, value: []const u8) !void {
+    if (index > MAX_ARRAY_INDEX) {
+        self.stderr().print("pzish: {s}: bad array subscript\n", .{name}) catch {};
+        return;
+    }
     const arr_ptr = self.arrays.getPtr(name) orelse {
         // create new array with this element
         var arr: std.ArrayListUnmanaged([]const u8) = .empty;
