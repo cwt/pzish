@@ -93,7 +93,8 @@ fn bracePadWidth(a: []const u8, b: []const u8) usize {
 fn formatPadded(buf: []u8, n: i64, width: usize) ![]const u8 {
     if (width == 0) return std.fmt.bufPrint(buf, "{d}", .{n});
     const neg = n < 0;
-    const mag: u64 = if (neg) @intCast(-n) else @intCast(n);
+    // Avoid -minInt(i64) overflow: negate in unsigned space.
+    const mag: u64 = if (neg) 0 -% @as(u64, @bitCast(n)) else @intCast(n);
     const digits = if (neg and width > 0) width - 1 else width;
     if (neg) {
         return std.fmt.bufPrint(buf, "-{d:0>[1]}", .{ mag, digits });
@@ -155,12 +156,12 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
         // try numeric range
         if (std.fmt.parseInt(i64, range_start_str, 10)) |start_num| {
             if (std.fmt.parseInt(i64, range_end_str, 10)) |end_num| {
-                // parse step magnitude (bash: sign of step is ignored, direction
-                // is derived from the endpoints). Default step is 1.
-                var step_mag: i64 = 1;
+                // Parse step magnitude in i128 so minInt step and huge spans
+                // never overflow; direction comes from the endpoints (bash).
+                var step_mag: u128 = 1;
                 if (step_str) |ss| {
-                    if (std.fmt.parseInt(i64, ss, 10)) |sv| {
-                        step_mag = if (sv < 0) -sv else sv;
+                    if (std.fmt.parseInt(i128, ss, 10)) |sv| {
+                        step_mag = if (sv < 0) @intCast(-sv) else @intCast(sv);
                     } else |_| {}
                 }
                 if (step_mag == 0) step_mag = 1;
@@ -169,25 +170,26 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                 // either endpoint has a leading zero (after optional sign).
                 const pad_width = bracePadWidth(range_start_str, range_end_str);
 
-                const span: i64 = if (end_num >= start_num) end_num - start_num else start_num - end_num;
-                const range_size: u64 = @as(u64, @intCast(@divFloor(span, step_mag))) + 1;
-                if (range_size > BRACE_MAX_RANGE) {
+                const s128: i128 = start_num;
+                const e128: i128 = end_num;
+                const span: u128 = if (e128 >= s128) @intCast(e128 - s128) else @intCast(s128 - e128);
+                if (span / step_mag + 1 > BRACE_MAX_RANGE) {
                     const result = try allocator.alloc([]const u8, 1);
                     result[0] = try allocator.dupe(u8, input);
                     return result;
                 }
 
-                const step: i64 = if (start_num <= end_num) step_mag else -step_mag;
-                var n = start_num;
+                const step: i128 = if (s128 <= e128) @intCast(step_mag) else -@as(i128, @intCast(step_mag));
+                var n: i128 = s128;
                 while (true) {
                     var buf: [32]u8 = undefined;
-                    const num_str = formatPadded(&buf, n, pad_width) catch break;
+                    const num_str = formatPadded(&buf, @intCast(n), pad_width) catch break;
                     try expansions.append(allocator, try allocator.dupe(u8, num_str));
                     // stop once we would pass end_num (step may overshoot)
                     if (step > 0) {
-                        if (n + step > end_num) break;
+                        if (n + step > e128) break;
                     } else {
-                        if (n + step < end_num) break;
+                        if (n + step < e128) break;
                     }
                     n += step;
                 }
@@ -197,15 +199,15 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
             if (range_start_str.len == 1 and range_end_str.len == 1) {
                 const start_char = range_start_str[0];
                 const end_char = range_end_str[0];
-                var step_mag: i32 = 1;
+                var step_mag: i128 = 1;
                 if (step_str) |ss| {
-                    if (std.fmt.parseInt(i32, ss, 10)) |sv| {
+                    if (std.fmt.parseInt(i128, ss, 10)) |sv| {
                         step_mag = if (sv < 0) -sv else sv;
                     } else |_| {}
                 }
                 if (step_mag == 0) step_mag = 1;
-                const step: i32 = if (start_char <= end_char) step_mag else -step_mag;
-                var c: i32 = start_char;
+                const step: i128 = if (start_char <= end_char) step_mag else -step_mag;
+                var c: i128 = start_char;
                 while (true) {
                     try expansions.append(allocator, try allocator.dupe(u8, &[_]u8{@intCast(c)}));
                     if (step > 0) {
