@@ -731,10 +731,14 @@ pub const TermView = struct {
         return self.emit(s);
     }
 
-    /// flush to terminal
+    /// flush to terminal (retry short writes and EINTR so no frame bytes are lost)
     pub fn flush(self: *Self) !void {
-        if (self.out_len == 0) return;
-        _ = try compat.posix.write(self.fd, self.out[0..self.out_len]);
+        var sent: usize = 0;
+        while (sent < self.out_len) {
+            const n = try compat.posix.write(self.fd, self.out[sent..self.out_len]);
+            if (n == 0) return error.InputOutput;
+            sent += n;
+        }
         self.out_len = 0;
     }
 
