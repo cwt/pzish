@@ -163,15 +163,6 @@ pub const TrapTable = struct {
     }
 };
 
-// ansi color codes for zsh-like colorful prompt
-const Colors = struct {
-    const default_color = tty.Color.reset;
-    const path = tty.Color.cyan;
-    const userhost = tty.Color.green;
-    const normal_mode = tty.Color.red;
-    const insert_mode = tty.Color.yellow;
-};
-
 // One shadowed variable saved by `local` (see local_scopes field below).
 pub const SavedLocal = struct { name: []u8, existed: bool, value: []u8 };
 
@@ -681,42 +672,31 @@ fn searchPath(self: *Shell, cmd_name: []const u8) ?[]const u8 {
     while (path_iter.next()) |dir| {
         if (dir.len == 0) continue;
 
-        // build full path: dir + "/" + cmd_name
-        const full_path = std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ dir, cmd_name }) catch continue;
+        // build full path on the stack: no allocation on a PATH lookup miss
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const full_path = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ dir, cmd_name }) catch continue;
 
         // check if file exists and is executable
         const file = (if (std.fs.path.isAbsolute(full_path))
             std.Io.Dir.openFileAbsolute(compat.io(), full_path, .{})
         else
-            std.Io.Dir.cwd().openFile(compat.io(), full_path, .{})) catch {
-            self.allocator.free(full_path);
-            continue;
-        };
+            std.Io.Dir.cwd().openFile(compat.io(), full_path, .{})) catch continue;
         const stat = file.stat(compat.io()) catch {
             file.close(compat.io());
-            self.allocator.free(full_path);
             continue;
         };
         file.close(compat.io());
         // check execute bit
-        if ((stat.permissions.toMode() & 0o111) == 0) {
-            self.allocator.free(full_path);
-            continue;
-        }
+        if ((stat.permissions.toMode() & 0o111) == 0) continue;
 
         // found it - cache and return
-        const key_copy = self.allocator.dupe(u8, cmd_name) catch {
-            self.allocator.free(full_path);
-            return null;
-        };
+        const key_copy = self.allocator.dupe(u8, cmd_name) catch return null;
+        errdefer self.allocator.free(key_copy);
+        const path_copy = self.allocator.dupe(u8, full_path) catch return null;
+        errdefer self.allocator.free(path_copy);
+        self.path_cache.put(key_copy, .{ .path = path_copy, .hits = 0 }) catch return null;
 
-        self.path_cache.put(key_copy, .{ .path = full_path, .hits = 0 }) catch {
-            self.allocator.free(key_copy);
-            self.allocator.free(full_path);
-            return null;
-        };
-
-        return full_path;
+        return path_copy;
     }
 
     return null;

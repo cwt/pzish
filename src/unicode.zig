@@ -700,18 +700,6 @@ const emoji_presentation_ranges = [_]WidthRange{
 
 // ── String display width, ANSI skipping, and width-bounded truncation ──
 
-/// Display width of the UTF-8 character at `text[pos .. pos + clen]`.
-/// Invalid multibyte bytes fall back to width 1 so callers stay conservative.
-pub fn codepointWidth(text: []const u8, pos: usize, clen: usize) u2 {
-    if (clen == 0 or pos >= text.len) return 0;
-    if (clen == 1 and text[pos] < 0x80) {
-        return if (text[pos] < 0x20 or text[pos] == 0x7F) 0 else 1;
-    }
-    if (pos + clen > text.len) return 1;
-    const cp = std.unicode.utf8Decode(text[pos .. pos + clen]) catch return 1;
-    return charWidth(cp);
-}
-
 // Symbols that participate in emoji presentation, skin-tone, or ZWJ sequences.
 fn isEmojiBase(cp: u21) bool {
     return cp == 0x00A9 or

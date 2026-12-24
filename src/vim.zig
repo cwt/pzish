@@ -650,15 +650,6 @@ pub const Vim = struct {
         }
     }
 
-    /// get visual selection boundaries for rendering
-    pub fn getSelection(self: *const Self, buf: *const editor.EditBuffer) ?Range {
-        if (self.mode != .visual and self.mode != .visual_line) return null;
-        const start = @min(self.visual_start, buf.cursor);
-        var end = @max(self.visual_start, buf.cursor);
-        if (end < buf.len) end = @intCast(editor.utf8NextChar(buf.slice(), end));
-        return .{ .start = start, .end = end };
-    }
-
     fn handleMotionForOperator(self: *Self, buf: *editor.EditBuffer, key: u8) KeyResult {
         const start = buf.cursor;
         var end = start;
@@ -1350,17 +1341,6 @@ pub const Vim = struct {
         for (0..count) |_| {
             _ = buf.insertSlice(self.yank_buf[0..self.yank_len]);
         }
-    }
-
-    /// get mode indicator string for prompt
-    pub fn modeIndicator(self: *const Self) []const u8 {
-        return switch (self.mode) {
-            .normal => "[N]",
-            .insert => "[I]",
-            .replace => "[R]",
-            .visual => "[v]",
-            .visual_line => "[V]",
-        };
     }
 
     /// get mode indicator with color

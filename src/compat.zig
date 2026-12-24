@@ -16,11 +16,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const mem = std.mem;
 
-/// Debug is tag 0 of the optimize enum in both Zig 0.16 and 0.17, but the tag
-/// is spelled `.Debug` in 0.16 and `.debug` in 0.17. Ordinal comparison avoids
-/// version branches in caller code.
-pub const is_debug_build = @intFromEnum(builtin.mode) == 0;
-
 /// Canonical optimize-mode label normalized across Zig 0.16 and 0.17 by enum
 /// ordinal (`Debug`, `ReleaseSafe`, `ReleaseFast`, `ReleaseSmall`).
 pub const optimize_mode_name: []const u8 = switch (@intFromEnum(builtin.mode)) {
@@ -155,11 +150,6 @@ pub const posix = struct {
     pub const W = if (builtin.os.tag == .netbsd) struct {
         pub const NOHANG = 0x00000001;
         pub const UNTRACED = 0x00000002;
-        pub const STOPPED = UNTRACED; // wait option alias (WSTOPPED)
-        pub const CONTINUED = 0x00000010;
-        pub const NOWAIT = 0x00010000;
-        pub const EXITED = 0x00000020;
-        pub const TRAPPED = 0x00000040;
 
         pub fn EXITSTATUS(s: u32) u8 {
             return @as(u8, @intCast((s >> 8) & 0xff));
@@ -779,6 +769,20 @@ pub const posix = struct {
     /// waitpid plus resource usage. Used by the `time` builtin.
     pub fn waitRusage(pid: pid_t, status: *u32, options: u32, usage: ?*rusage) pid_t {
         return system.wait4(pid, @ptrCast(status), @intCast(options), usage);
+    }
+
+    /// waitpidRusage shares waitpid's EINTR retry policy and result shape.
+    pub fn waitpidRusage(pid: pid_t, flags: u32, usage: ?*rusage) WaitPidResult {
+        var status: u32 = 0;
+        while (true) {
+            const rc = system.wait4(pid, @ptrCast(&status), @intCast(flags), usage);
+            switch (errno(rc)) {
+                .SUCCESS => return .{ .pid = @intCast(rc), .status = status },
+                .INTR => continue,
+                .CHILD => return .{ .pid = -1, .status = 0 },
+                else => return .{ .pid = -1, .status = 0 },
+            }
+        }
     }
 
     pub fn exit(status: u8) noreturn {

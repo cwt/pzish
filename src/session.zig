@@ -903,8 +903,7 @@ fn completeTool(shell: *Shell, t: ToolChild) ToolResult {
 }
 
 fn decodeWaitStatus(status: u32) u8 {
-    if ((status & 0x7f) == 0) return @truncate((status >> 8) & 0xff); // exited
-    return @truncate(128 + (status & 0x7f)); // killed by signal, shell convention
+    return @import("jobs.zig").JobTable.decodeStatus(status).code;
 }
 
 /// Reply a captured `run` result with the child's real exit code. Returns

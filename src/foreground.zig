@@ -259,12 +259,7 @@ pub const Session = struct {
         var status: u32 = 0;
         const wait_flags: u32 = if (self.shell.job_control) compat.posix.W.UNTRACED else 0;
         if (rusage) |ru| {
-            // wait4 for rusage; retry on EINTR like compat.posix.waitpid does.
-            while (true) {
-                const rc = compat.posix.waitRusage(pid, &status, wait_flags, ru);
-                if (rc >= 0) break;
-                if (std.posix.errno(rc) != .INTR) break;
-            }
+            status = compat.posix.waitpidRusage(pid, wait_flags, ru).status;
         } else {
             const result = compat.posix.waitpid(pid, wait_flags);
             status = result.status;

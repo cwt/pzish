@@ -299,13 +299,6 @@ pub const History = struct {
         }
     }
 
-    pub fn getStats(self: *Self) struct { total: usize, unique: usize } {
-        return .{
-            .total = self.entries.items.len,
-            .unique = self.entries.items.len, // All entries are unique due to deduplication
-        };
-    }
-
     pub fn getCommand(self: *Self, entry: HistoryEntry) []const u8 {
         const start = entry.command_offset;
         const end = start + entry.command_len;

@@ -330,12 +330,6 @@ pub const EditBuffer = struct {
         return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c >= 0x80;
     }
 
-    /// put cursor at first non-blank of line (vi '^')
-    pub fn moveFirstNonBlank(self: *Self) void {
-        self.moveLineStart();
-        while (self.cursor < self.len and (self.text[self.cursor] == ' ' or self.text[self.cursor] == '\t'))
-            self.cursor += 1;
-    }
 };
 
 /// Single owner for terminal row/col/deferred-wrap tracking across cursor

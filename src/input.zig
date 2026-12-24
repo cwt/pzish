@@ -9,9 +9,6 @@ pub fn ctrlKey(comptime char_code: u8) u8 {
 
 // Control key constants
 pub const CTRL_C = ctrlKey('c');
-pub const CTRL_G = ctrlKey('g');
-pub const CTRL_L = ctrlKey('l');
-pub const CTRL_D = ctrlKey('d');
 pub const CTRL_R = ctrlKey('r');
 pub const CTRL_Z = ctrlKey('z');
 
@@ -99,9 +96,6 @@ pub const Action = union(enum) {
     transpose_chars, // Ctrl+T: swap char before cursor with char at cursor
     insert_last_arg, // Alt+.: insert last argument from previous command
 };
-
-const CTRL_W = 23;
-
 
 // ── Configurable Keybindings ──
 
@@ -191,15 +185,6 @@ pub const BindableAction = enum(u8) {
         }
         return null;
     }
-};
-
-/// Key identifier for binding lookup
-pub const KeyId = struct {
-    /// Ctrl+key index (0=a, 1=b, ..., 25=z)
-    pub fn ctrl(comptime c: u8) u8 {
-        return (c & 0x1F) - 1; // ctrl+a=0, ctrl+b=1, ..., ctrl+z=25
-    }
-    // Alt+key: use the raw ASCII byte as index into the alt table
 };
 
 /// Keybinding configuration — fixed-size tables for Ctrl and Alt bindings.

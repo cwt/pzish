@@ -55,8 +55,6 @@ pub const Result = struct {
     values: [max_flags]?[]const u8 = @splat(null),
     /// Contiguous tail of argv after option parsing stopped. Borrowed.
     positionals: []const []const u8 = &.{},
-    /// The argument that caused the error, for a useful message.
-    bad_arg: []const u8 = "",
 
     spec: []const Flag = &.{},
 
@@ -110,11 +108,9 @@ pub fn parse(spec: []const Flag, argv: []const []const u8) Error!Result {
         if (!is_long and body.len > 1) {
             for (body[0 .. body.len - 1]) |ch| {
                 const n = shortIndex(spec, ch) orelse {
-                    r.bad_arg = arg;
                     return Error.UnknownFlag;
                 };
                 if (spec[n].takes_value) {
-                    r.bad_arg = arg;
                     return Error.UnknownFlag;
                 }
                 r.set[n] = true;
@@ -140,14 +136,12 @@ pub fn parse(spec: []const Flag, argv: []const []const u8) Error!Result {
                     if (name.len == 1 and f.short == name[0]) break :blk n;
                 }
             }
-            r.bad_arg = arg;
             return Error.UnknownFlag;
         };
 
         r.set[idx] = true;
         if (!spec[idx].takes_value) {
             if (inline_value != null) {
-                r.bad_arg = arg;
                 return Error.UnknownFlag; // --boolean=x is a mistake, not a value
             }
             continue;
@@ -157,7 +151,6 @@ pub fn parse(spec: []const Flag, argv: []const []const u8) Error!Result {
             r.values[idx] = v;
         } else {
             if (i + 1 >= argv.len) {
-                r.bad_arg = arg;
                 return Error.MissingValue;
             }
             i += 1;

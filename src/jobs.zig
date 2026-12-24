@@ -274,22 +274,6 @@ pub const JobTable = struct {
         return null;
     }
 
-    pub fn getJobByPgid(self: *JobTable, pgid: posix.pid_t) ?*Job {
-        for (self.jobs.items) |*job| {
-            if (job.pgid == pgid) return job;
-        }
-        return null;
-    }
-
-    pub fn getJobByPid(self: *JobTable, pid: posix.pid_t) ?*Job {
-        for (self.jobs.items) |*job| {
-            for (job.processes.items) |proc| {
-                if (proc.pid == pid) return job;
-            }
-        }
-        return null;
-    }
-
     pub fn getCurrentJob(self: *JobTable) ?*Job {
         if (self.current_job) |id| {
             return self.getJob(id);

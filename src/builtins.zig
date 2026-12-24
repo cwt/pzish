@@ -9,7 +9,6 @@ const input_mod = @import("input.zig");
 const BindableAction = input_mod.BindableAction;
 const editor = @import("editor.zig");
 const glob = @import("glob.zig");
-const linkify = @import("linkify.zig");
 const compat = @import("compat.zig");
 const foreground = @import("foreground.zig");
 const session_mod = @import("session.zig");
