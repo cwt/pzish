@@ -3107,6 +3107,19 @@ fn expandUnquotedWordInto(shell: *Shell, raw: []const u8, out: *std.ArrayList([]
             continue;
         }
 
+        // Bare unquoted $@ / ${@}: preserve per-parameter field boundaries
+        // instead of joining with a space before IFS splitting.
+        if (isBareAtExpansion(item)) {
+            var fb = FieldBuilder{ .shell = shell, .out = out };
+            defer {
+                fb.cur.deinit(shell.allocator);
+                fb.pat.deinit(shell.allocator);
+            }
+            _ = try emitUnquotedAt(&fb, "$@");
+            try fb.finish();
+            continue;
+        }
+
         // Step 2: Variable expansion (includes command substitution and tilde;
         // no-op fast path inside when the item has nothing to expand)
         const var_expanded_result = try shell.expandVariablesZ(item);
@@ -3322,8 +3335,36 @@ fn quotedListIsEmpty(shell: *Shell, inner: []const u8) bool {
     return false;
 }
 
+fn isBareAtExpansion(item: []const u8) bool {
+    return std.mem.eql(u8, item, "$@") or std.mem.eql(u8, item, "${@}") or
+        (item.len >= 2 and item[0] == Shell.LIT_DOLLAR and
+        ((item.len == 2 and item[1] == '@') or
+        (item.len == 4 and item[1] == '{' and item[2] == '@' and item[3] == '}')));
+}
+
+/// Unquoted "$@" preserves per-parameter field boundaries: each parameter is
+/// IFS-split on its own, with a field break between parameters. Joining with a
+/// space first (the old behaviour) let IFS split across parameter boundaries.
+fn emitUnquotedAt(fb: *FieldBuilder, exp: []const u8) !bool {
+    const is_at = std.mem.eql(u8, exp, "$@") or std.mem.eql(u8, exp, "${@}") or
+        (exp.len >= 2 and exp[0] == Shell.LIT_DOLLAR and
+        ((exp.len == 2 and exp[1] == '@') or
+        (exp.len == 4 and exp[1] == '{' and exp[2] == '@' and exp[3] == '}')));
+    if (!is_at) return false;
+    const count = positionalCount(fb.shell);
+    var k: usize = 1;
+    while (k <= count) : (k += 1) {
+        if (k > 1 and fb.has) try fb.finish();
+        var nb: [16]u8 = undefined;
+        const ns = std.fmt.bufPrint(&nb, "{d}", .{k}) catch break;
+        try fb.split(fb.shell.variables.get(ns) orelse "");
+    }
+    return true;
+}
+
 fn expandOne(fb: *FieldBuilder, exp: []const u8, quoted: bool) anyerror!void {
     if (quoted and try emitQuotedList(fb, exp)) return;
+    if (!quoted and try emitUnquotedAt(fb, exp)) return;
     if (exp.len > 2 and exp[1] == '{') {
         if (try paramWithOperand(fb, exp[2 .. exp.len - 1], quoted)) return;
     }
