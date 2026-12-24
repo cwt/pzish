@@ -325,6 +325,7 @@ log_file: ?std.Io.File = null,
 
 // PATH lookup cache - maps command name -> cached path + hit count
 path_cache: std.StringHashMap(PathCacheEntry),
+cached_path_env: ?[]u8 = null, // PATH value the cache was built from
 
 pub fn init(allocator: std.mem.Allocator) !*Shell {
     return initWithOptions(allocator, true);
@@ -501,6 +502,7 @@ pub fn deinit(self: *Shell) void {
     self.completion.deinit(self.allocator);
 
     // cleanup path cache
+    if (self.cached_path_env) |p| self.allocator.free(p);
     var path_it = self.path_cache.iterator();
     while (path_it.next()) |entry| {
         self.allocator.free(entry.key_ptr.*);
@@ -594,6 +596,8 @@ pub fn lookupCommand(self: *Shell, cmd_name: []const u8) ?[]const u8 {
         return null;
     }
 
+    self.syncPathCache();
+
     // check cache first
     if (self.path_cache.get(cmd_name)) |cached| {
         const cached_path = cached.path;
@@ -616,6 +620,24 @@ pub fn lookupCommand(self: *Shell, cmd_name: []const u8) ?[]const u8 {
     }
 
     return self.searchPath(cmd_name);
+}
+
+/// Clear cached command paths whenever PATH changes so a stale directory
+/// cannot shadow a later PATH entry.
+fn syncPathCache(self: *Shell) void {
+    const cur = self.variables.get("PATH") orelse (posix.getenv("PATH") orelse "");
+    if (self.cached_path_env) |old| {
+        if (std.mem.eql(u8, old, cur)) return;
+        self.allocator.free(old);
+        self.cached_path_env = null;
+        var it = self.path_cache.iterator();
+        while (it.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            self.allocator.free(entry.value_ptr.path);
+        }
+        self.path_cache.clearRetainingCapacity();
+    }
+    self.cached_path_env = self.allocator.dupe(u8, cur) catch null;
 }
 
 /// Increment the execution hit count for a cached command (for `hash`).
