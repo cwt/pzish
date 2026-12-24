@@ -327,7 +327,33 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
 
 // Build environment array merging system env with shell variables
 // Shell variables override system environment
+/// Owned child environment: pointer array plus every duplicated NAME=value.
+/// Callers that build an environment in the parent (featExec) must deinit it;
+/// forked children that exec immediately may use buildEnvironment's convenience
+/// wrapper and intentionally leave the allocations to exec.
+pub const Envp = struct {
+    ptrs: []?[*:0]const u8,
+    owned: std.ArrayList([]u8),
+    alloc: std.mem.Allocator,
+
+    pub fn ptr(self: *const Envp) [*:null]const ?[*:0]const u8 {
+        return @ptrCast(self.ptrs.ptr);
+    }
+
+    pub fn deinit(self: *Envp) void {
+        for (self.owned.items) |s| self.alloc.free(s);
+        self.owned.deinit(self.alloc);
+        self.alloc.free(self.ptrs);
+    }
+};
+
 pub fn buildEnvironment(shell: *Shell) ![*:null]const ?[*:0]const u8 {
+    // Child-only convenience wrapper: exec replaces the process.
+    const env = try buildEnvironmentOwned(shell);
+    return env.ptr();
+}
+
+pub fn buildEnvironmentOwned(shell: *Shell) !Envp {
     // Count total entries needed
     var count: usize = 0;
 
@@ -356,6 +382,12 @@ pub fn buildEnvironment(shell: *Shell) ![*:null]const ?[*:0]const u8 {
 
     // Allocate array (count + 1 for null terminator)
     var env_ptrs = try shell.allocator.alloc(?[*:0]const u8, count + 1);
+    errdefer shell.allocator.free(env_ptrs);
+    var owned: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (owned.items) |s| shell.allocator.free(s);
+        owned.deinit(shell.allocator);
+    }
 
     var idx: usize = 0;
 
@@ -378,19 +410,21 @@ pub fn buildEnvironment(shell: *Shell) ![*:null]const ?[*:0]const u8 {
     while (var_iter.next()) |kv| {
         const name = kv.key_ptr.*;
         if (!shell.isExported(name)) continue;
-        // Build "NAME=value\0" string (leaked - child exits after exec)
+        // Build "NAME=value\0" string
         const value = kv.value_ptr.*;
         const env_str = try shell.allocator.alloc(u8, name.len + 1 + value.len + 1);
+        errdefer shell.allocator.free(env_str);
         @memcpy(env_str[0..name.len], name);
         env_str[name.len] = '=';
         @memcpy(env_str[name.len + 1 ..][0..value.len], value);
         env_str[name.len + 1 + value.len] = 0;
+        try owned.append(shell.allocator, env_str);
         env_ptrs[idx] = @ptrCast(env_str.ptr);
         idx += 1;
     }
 
     env_ptrs[idx] = null;
-    return @ptrCast(env_ptrs.ptr);
+    return .{ .ptrs = env_ptrs, .owned = owned, .alloc = shell.allocator };
 }
 
 /// True when `value` is exactly one `$(( ))` expansion covering the whole word.
@@ -5299,23 +5333,30 @@ fn featDepsPrint(shell: *Shell, content: []const u8) !u8 {
 }
 
 /// Minimal stripped envp for untrusted `extra` feats: HOME + a shrunk PATH.
-/// No other variables leak across the trust boundary.
-// NOTE: returned envp strings live for the process lifetime (like
-// buildEnvironment): they survive fork and stay valid until exec in the child.
-// envp strings + pointer array are process-lifetime (like buildEnvironment): they
-// survive fork and stay valid until exec in the child.
-fn featStrippedEnv(alloc: std.mem.Allocator, tier_dir: []const u8) ?[*:null]const ?[*:0]const u8 {
+/// No other variables leak across the trust boundary. Owned so the parent can
+/// free it after fork.
+fn featStrippedEnv(alloc: std.mem.Allocator, tier_dir: []const u8) ?Envp {
     const home = compat.getEnvVarOwned(alloc, "HOME") catch return null;
+    defer alloc.free(home);
     const home_s = std.fmt.allocPrint(alloc, "HOME={s}", .{home}) catch return null;
+    defer alloc.free(home_s);
     const home_env = alloc.dupeSentinel(u8, home_s, 0) catch return null;
+    errdefer alloc.free(home_env);
     const path_s = std.fmt.allocPrint(alloc, "PATH={s}/bin:/usr/local/bin:/usr/bin:/bin", .{tier_dir}) catch return null;
+    defer alloc.free(path_s);
     const path_env = alloc.dupeSentinel(u8, path_s, 0) catch return null;
+    errdefer alloc.free(path_env);
 
     const envp = alloc.alloc(?[*:0]const u8, 3) catch return null;
+    errdefer alloc.free(envp);
+    var owned: std.ArrayList([]u8) = .empty;
+    errdefer owned.deinit(alloc);
+    owned.append(alloc, home_env) catch return null;
+    owned.append(alloc, path_env) catch return null;
     envp[0] = home_env.ptr;
     envp[1] = path_env.ptr;
     envp[2] = null;
-    return @ptrCast(envp.ptr);
+    return .{ .ptrs = envp, .owned = owned, .alloc = alloc };
 }
 
 fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []const []const u8) !u8 {
@@ -5337,10 +5378,23 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
     }
     argv[n] = null;
 
-    const envp = if (tier == .extra)
-        featStrippedEnv(shell.allocator, "") orelse compat.posix.environ()
-    else
-        buildEnvironment(shell) catch compat.posix.environ();
+    var env: ?Envp = null;
+    defer if (env) |*e| e.deinit();
+    const envp: [*:null]const ?[*:0]const u8 = blk: {
+        if (tier == .extra) {
+            if (featStrippedEnv(shell.allocator, "")) |e| {
+                env = e;
+                break :blk e.ptr();
+            }
+            break :blk compat.posix.environ();
+        }
+        if (buildEnvironmentOwned(shell)) |e| {
+            env = e;
+            break :blk e.ptr();
+        } else |_| {
+            break :blk compat.posix.environ();
+        }
+    };
 
     const argv_ptr: [*:null]const ?[*:0]const u8 = argv[0..n :null];
 
