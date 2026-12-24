@@ -63,6 +63,7 @@ fn hasActiveDoubleStar(pattern: []const u8) bool {
 /// Remove pattern escapes from a component that has no active glob chars.
 fn unescape(allocator: std.mem.Allocator, comp: []const u8) ![]u8 {
     var out = try allocator.alloc(u8, comp.len);
+    errdefer allocator.free(out);
     var n: usize = 0;
     var i: usize = 0;
     while (i < comp.len) : (i += 1) {
@@ -215,6 +216,7 @@ fn walkRecursive(
         // check if file matches pattern
         if (file_pattern.len == 0 or matchGlob(file_pattern, entry.name)) {
             const result = try allocator.dupe(u8, full_path);
+            errdefer allocator.free(result);
             try results.append(allocator, result);
         }
     }
