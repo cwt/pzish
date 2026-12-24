@@ -517,18 +517,50 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     continue;
                 }
 
-                // ${!name} - indirect expansion: the value of `name` names the
-                // variable to expand (e.g. ref=v; ${!ref} yields $v).
+                // ${!name} - indirect expansion; ${!prefix@} / ${!prefix*} -
+                // names of variables with that prefix; ${!arr[@]} - array indices.
                 if (i < input.len and input[i] == '!') {
                     const after = if (i + 1 < input.len) input[i + 1] else 0;
-                    // Only plain ${!name} here; leave ${!} ($!) and the
-                    // ${!prefix*}/${!arr[@]} forms to fall through unchanged.
                     if (after != '}' and after != 0) {
                         i += 1; // skip !
                         const ref_start = i;
                         while (i < input.len and input[i] != '}') i += 1;
                         const ref_name = input[ref_start..i];
                         if (i < input.len and input[i] == '}') i += 1;
+
+                        if (std.mem.endsWith(u8, ref_name, "[@]") or std.mem.endsWith(u8, ref_name, "[*]")) {
+                            const arr_name = ref_name[0 .. ref_name.len - 3];
+                            const len = sh.getArrayLen(arr_name) orelse 0;
+                            var nb: [16]u8 = undefined;
+                            for (0..len) |k| {
+                                if (k > 0) try result.append(sh.allocator, ' ');
+                                const ks = std.fmt.bufPrint(&nb, "{d}", .{k}) catch continue;
+                                try result.appendSlice(sh.allocator, ks);
+                            }
+                            continue;
+                        }
+                        if (ref_name.len > 0 and (ref_name[ref_name.len - 1] == '@' or ref_name[ref_name.len - 1] == '*')) {
+                            const prefix = ref_name[0 .. ref_name.len - 1];
+                            var names: std.ArrayListUnmanaged([]const u8) = .empty;
+                            defer names.deinit(sh.allocator);
+                            var it = sh.variables.keyIterator();
+                            while (it.next()) |k| {
+                                if (prefix.len > 0 and !std.mem.startsWith(u8, k.*, prefix)) continue;
+                                if (std.mem.indexOfScalar(u8, k.*, '[') != null) continue;
+                                try names.append(sh.allocator, k.*);
+                            }
+                            const less = struct {
+                                fn f(_: void, a: []const u8, b: []const u8) bool {
+                                    return std.mem.order(u8, a, b) == .lt;
+                                }
+                            }.f;
+                            std.mem.sort([]const u8, names.items, {}, less);
+                            for (names.items, 0..) |n, idx| {
+                                if (idx > 0) try result.append(sh.allocator, ' ');
+                                try result.appendSlice(sh.allocator, n);
+                            }
+                            continue;
+                        }
 
                         const indirect = sh.variables.get(ref_name) orelse "";
                         if (indirect.len > 0) {
@@ -642,7 +674,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                 while (i < input.len and input[i] != '}' and input[i] != ':' and
                     input[i] != '-' and input[i] != '+' and input[i] != '?' and
                     input[i] != '=' and input[i] != '#' and input[i] != '%' and
-                    input[i] != '/' and input[i] != '^' and input[i] != ',')
+                    input[i] != '/' and input[i] != '^' and input[i] != ',' and input[i] != '@')
                 {
                     if (input[i] == '[') {
                         var depth: usize = 0;
@@ -831,6 +863,58 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     if (var_value) |v| {
                         try result.appendSlice(sh.allocator, paramexp.utf8Slice(v, offset, length));
                     }
+                } else if (i < input.len and input[i] == '@') {
+                    // ${VAR@Q}, ${VAR@U}, ${VAR@u}, ${VAR@L}, ${VAR@A}, ${VAR@a}
+                    i += 1;
+                    const op = if (i < input.len) input[i] else 0;
+                    i += 1;
+                    while (i < input.len and input[i] != '}') i += 1;
+                    if (i < input.len and input[i] == '}') i += 1;
+                    if (var_value) |v| {
+                        switch (op) {
+                            'Q' => {
+                                // Bash ${x@Q}: shell-quoted reusable input.
+                                var needs_quote = false;
+                                for (v) |c| {
+                                    if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '/' and c != '.' and c != '-' and c != ':') {
+                                        needs_quote = true;
+                                        break;
+                                    }
+                                }
+                                if (v.len == 0) {
+                                    try result.appendSlice(sh.allocator, "''");
+                                } else if (!needs_quote) {
+                                    try result.appendSlice(sh.allocator, v);
+                                } else {
+                                    try result.append(sh.allocator, '\'');
+                                    for (v) |c| {
+                                        if (c == '\'') try result.appendSlice(sh.allocator, "'\\''") else try result.append(sh.allocator, c);
+                                    }
+                                    try result.append(sh.allocator, '\'');
+                                }
+                            },
+                            'U' => for (v) |c| try result.append(sh.allocator, std.ascii.toUpper(c)),
+                            'L' => for (v) |c| try result.append(sh.allocator, std.ascii.toLower(c)),
+                            'u' => {
+                                if (v.len > 0) {
+                                    try result.append(sh.allocator, std.ascii.toUpper(v[0]));
+                                    try result.appendSlice(sh.allocator, v[1..]);
+                                }
+                            },
+                            'A' => {
+                                const base = if (std.mem.indexOfScalar(u8, var_name, '[')) |lb| var_name[0..lb] else var_name;
+                                try result.appendSlice(sh.allocator, base);
+                                try result.appendSlice(sh.allocator, "='");
+                                for (v) |c| {
+                                    if (c == '\'') try result.appendSlice(sh.allocator, "'\\''") else try result.append(sh.allocator, c);
+                                }
+                                try result.append(sh.allocator, '\'');
+                            },
+                            'a' => {}, // no variable attributes tracked for display
+                            else => try result.appendSlice(sh.allocator, v),
+                        }
+                    }
+                    continue;
                 } else if (i < input.len and (input[i] == '^' or input[i] == ',')) {
                     // ${VAR^} ${VAR^^} ${VAR,} ${VAR,,} - case modification (bash).
                     const op = input[i];
