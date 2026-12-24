@@ -55,10 +55,15 @@ pub const AstNode = struct {
 
         // Clone children recursively
         const children_copy = try allocator.alloc(*const AstNode, self.children.len);
-        errdefer allocator.free(children_copy);
+        var cloned: usize = 0;
+        errdefer {
+            for (children_copy[0..cloned]) |child| child.destroy(allocator);
+            allocator.free(children_copy);
+        }
 
         for (self.children, 0..) |child, i| {
             children_copy[i] = try child.clone(allocator);
+            cloned += 1;
         }
 
         // Create new node
