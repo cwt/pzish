@@ -4968,6 +4968,25 @@ pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !
     }
     try savePositionals(shell, &saved);
     try installPositionals(shell, args);
+    // FUNCNAME[0] names the active function (restored on return).
+    const saved_funcname = shell.variables.fetchRemove("FUNCNAME");
+    defer {
+        if (saved_funcname) |old| {
+            shell.allocator.free(old.key);
+            shell.allocator.free(old.value);
+        }
+    }
+    const fk = shell.allocator.dupe(u8, "FUNCNAME") catch null;
+    const fv = shell.allocator.dupe(u8, name) catch null;
+    if (fk != null and fv != null) {
+        shell.variables.put(fk.?, fv.?) catch {
+            shell.allocator.free(fk.?);
+            shell.allocator.free(fv.?);
+        };
+    } else {
+        if (fk) |k| shell.allocator.free(k);
+        if (fv) |v| shell.allocator.free(v);
+    }
     shell.function_depth += 1;
     defer shell.function_depth -= 1;
 

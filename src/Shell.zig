@@ -437,6 +437,33 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
         shell.markExported("PWD") catch {};
     }
 
+    // Bash-initialized special parameters (so ${#IFS}, $LINENO, etc. work).
+    {
+        const init_var = struct {
+            fn put(s: *Shell, k: []const u8, v: []const u8) void {
+                if (s.variables.contains(k)) return;
+                const kc = s.allocator.dupe(u8, k) catch return;
+                const vc = s.allocator.dupe(u8, v) catch {
+                    s.allocator.free(kc);
+                    return;
+                };
+                s.variables.put(kc, vc) catch {
+                    s.allocator.free(kc);
+                    s.allocator.free(vc);
+                };
+            }
+        }.put;
+        init_var(shell, "IFS", " \t\n");
+        init_var(shell, "LINENO", "1");
+        init_var(shell, "OPTIND", "1");
+        init_var(shell, "SECONDS", "0");
+        var rnd: [2]u8 = undefined;
+        compat.posix.randomBytes(&rnd);
+        var rbuf: [8]u8 = undefined;
+        const rstr = std.fmt.bufPrint(&rbuf, "{d}", .{@as(u16, @bitCast(rnd)) % 32768}) catch "0";
+        init_var(shell, "RANDOM", rstr);
+    }
+
     // don't enable raw mode here - will be enabled by run() for interactive mode
     // this prevents issues with child processes in non-interactive mode
 

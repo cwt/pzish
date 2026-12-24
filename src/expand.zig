@@ -193,6 +193,20 @@ fn operandWord(sh: *Shell, raw: []const u8, as_pattern: bool) anyerror![]u8 {
     return out.toOwnedSlice(sh.allocator);
 }
 
+/// Length of single-character special parameters for ${#?}, ${#$}, ${#-}, ${#!}.
+fn specialLength(sh: *Shell, name: []const u8) ?usize {
+    if (name.len != 1) return null;
+    var buf: [32]u8 = undefined;
+    const val: []const u8 = switch (name[0]) {
+        '?' => std.fmt.bufPrint(&buf, "{d}", .{sh.last_exit_code}) catch return null,
+        '$' => std.fmt.bufPrint(&buf, "{d}", .{sh.shell_pid}) catch return null,
+        '!' => std.fmt.bufPrint(&buf, "{d}", .{sh.last_bg_pid}) catch return null,
+        '-' => "him",
+        else => return null,
+    };
+    return paramexp.utf8CharCount(val);
+}
+
 /// Evaluate a ${VAR:offset:length} arithmetic expression up to the next
 /// top-level ':' or '}'. Oversized positive decimal literals saturate to
 /// maxInt(i64) so ${x:1:99999999999999999999} clamps to the rest of the value.
@@ -563,6 +577,8 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         const arr_name = var_name[0 .. var_name.len - 3];
                         if (sh.getArrayLen(arr_name)) |len| {
                             var_len = len;
+                        } else if (sh.variables.get(arr_name) != null) {
+                            var_len = 1; // scalar acts as a 1-element array
                         }
                     } else if (splitSubscript(var_name)) |sub| {
                         // ${#arr[n]} - length of element
@@ -571,6 +587,8 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                                 var_len = paramexp.utf8CharCount(elem);
                             }
                         }
+                    } else if (specialLength(sh, var_name)) |slen| {
+                        var_len = slen;
                     } else {
                         // regular variable length
                         if (sh.variables.get(var_name)) |value| {
@@ -677,6 +695,9 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     if (try subscriptIndex(sh, sub.name, sub.index)) |idx| {
                         if (sh.getArrayElement(sub.name, idx)) |elem| {
                             var_value = elem;
+                        } else if (idx == 0) {
+                            // A scalar is its own element 0 in bash.
+                            var_value = sh.variables.get(sub.name);
                         }
                     }
                 } else {

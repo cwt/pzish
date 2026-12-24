@@ -235,7 +235,7 @@ pub fn main(init: std.process.Init) void {
         // $1.. are the rest.
         const command = res.positionals[0];
         const rest = res.positionals[1..];
-        const name: ?[]const u8 = if (rest.len > 0) rest[0] else null;
+        const name: ?[]const u8 = if (rest.len > 0) rest[0] else "bash";
         const args: []const []const u8 = if (rest.len > 0) rest[1..] else &.{};
         shell_instance.setPositionals(name, args);
         const exit_code = shell_instance.executeCommand(command) catch |err| {
