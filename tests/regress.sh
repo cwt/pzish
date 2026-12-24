@@ -26,7 +26,14 @@ ZISH=${PZISH:-${ZISH:-./zig-out/bin/pzish}}
 # Cases cd into a scratch dir, so pin the binary to an absolute path up front
 # (ZISH=/usr/bin/pzish to test an installed package, or a relative build path).
 case $ZISH in /*) ;; *) ZISH=$PWD/$ZISH ;; esac
-BASH_BIN=${BASH_BIN:-/bin/bash}
+# Prefer bash 5 from PATH (macOS /bin/bash is 3.2 and predates many cases here).
+if [ -z "${BASH_BIN:-}" ]; then
+    if command -v bash >/dev/null 2>&1 && bash -c 'exit $((BASH_VERSINFO[0] < 5))' 2>/dev/null; then
+        BASH_BIN=$(command -v bash)
+    else
+        BASH_BIN=/bin/bash
+    fi
+fi
 
 VERBOSE=0
 FILTER=""

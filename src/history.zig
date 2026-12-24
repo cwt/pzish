@@ -312,16 +312,16 @@ pub const History = struct {
         return self.string_pool[start..end];
     }
 
-    pub fn fuzzySearch(self: *Self, query: []const u8, allocator: std.mem.Allocator) ![]FuzzyMatch {
+    pub fn substringSearch(self: *Self, query: []const u8, allocator: std.mem.Allocator) ![]SearchMatch {
         // Security: Validate query
         if (query.len == 0 or query.len > MAX_COMMAND_LENGTH) {
-            return try allocator.alloc(FuzzyMatch, 0);
+            return try allocator.alloc(SearchMatch, 0);
         }
         if (!isCommandSafe(query)) {
-            return try allocator.alloc(FuzzyMatch, 0);
+            return try allocator.alloc(SearchMatch, 0);
         }
 
-        var matches = try std.ArrayList(FuzzyMatch).initCapacity(allocator, 20);
+        var matches = try std.ArrayList(SearchMatch).initCapacity(allocator, 20);
 
         // Score-based matching with frequency and recency weighting
         for (self.entries.items, 0..) |entry, i| {
@@ -364,7 +364,7 @@ pub const History = struct {
         }
 
         // Sort by score (highest first)
-        std.sort.insertion(FuzzyMatch, matches.items, {}, FuzzyMatch.compareByScore);
+        std.sort.heap(SearchMatch, matches.items, {}, SearchMatch.compareByScore);
 
         // Limit results to top 10 for performance
         const result_count = @min(matches.items.len, 10);
@@ -612,11 +612,11 @@ pub const History = struct {
     }
 };
 
-pub const FuzzyMatch = struct {
+pub const SearchMatch = struct {
     entry_index: u32,
     score: f32,
 
-    pub fn compareByScore(_: void, a: FuzzyMatch, b: FuzzyMatch) bool {
+    pub fn compareByScore(_: void, a: SearchMatch, b: SearchMatch) bool {
         return a.score > b.score;
     }
 };

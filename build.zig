@@ -124,12 +124,10 @@ pub fn build(b: *std.Build) void {
         if (explicit.items.len == 0) std.debug.panic("-Dfeats={s} names no feat", .{feat_set});
         break :blk explicit.items;
     };
-    // No feat links libc on Linux: each uses std.Io/std.process (spawn/search)
-    // and reaches the environment through feats/lib/feat.zig, which reads the
-    // startup std.process.Init.environ_map passed by the caller (no /proc).
-    // bus_test and agent_test assert that property, so a regression fails loudly
-    // instead of quietly re-growing a libc dependency.
-    const feat_libc = [_][]const u8{};
+    // No feat links libc: each uses std.Io/std.process (spawn/search) and
+    // reaches the environment through feats/lib/feat.zig's startup environ_map
+    // (no /proc). bus_test and agent_test assert this property, so a regression
+    // fails loudly instead of quietly re-growing a libc dependency.
 
     const install_feats = b.step("install-feats", "Install the feat set (-Dfeats, -Dfeat-layout)");
     b.getInstallStep().dependOn(install_feats);
@@ -137,10 +135,6 @@ pub fn build(b: *std.Build) void {
     const test_feats = b.step("test-feats", "Run each feat's own unit tests");
 
     for (feat_names) |name| {
-        var needs_libc = false;
-        for (feat_libc) |l| {
-            if (std.mem.eql(u8, l, name)) needs_libc = true;
-        }
         const special = if (registry_layout)
             b.fmt("standard/{s}", .{name})
         else
@@ -152,7 +146,7 @@ pub fn build(b: *std.Build) void {
                 .target = target,
                 .optimize = optimize,
                 .strip = strip_symbols,
-                .link_libc = needs_libc,
+                .link_libc = false,
             }),
         });
         const bin_inst = b.addInstallArtifact(feat_exe, .{
@@ -175,7 +169,7 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path(b.fmt("feats/{s}/main.zig", .{name})),
                 .target = target,
                 .optimize = optimize,
-                .link_libc = needs_libc,
+                .link_libc = false,
             }),
         });
         test_feats.dependOn(&b.addRunArtifact(feat_tests).step);

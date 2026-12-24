@@ -753,7 +753,6 @@ pub const Vim = struct {
             '0' => {
                 buf.moveLineStart();
                 end = start;
-                buf.cursor = buf.cursor;
                 const tmp = buf.cursor;
                 buf.cursor = @min(start, tmp);
                 end = @max(start, tmp);

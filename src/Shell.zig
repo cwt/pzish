@@ -587,7 +587,7 @@ pub fn showSearchMatch(self: *Shell) !void {
 
     // find and show best match
     if (self.search_len > 0 and self.history != null) {
-        const matches = self.history.?.fuzzySearch(search_term, self.allocator) catch return;
+        const matches = self.history.?.substringSearch(search_term, self.allocator) catch return;
         defer self.allocator.free(matches);
 
         if (matches.len > 0) {

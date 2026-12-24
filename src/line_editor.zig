@@ -627,7 +627,7 @@ pub fn handleAction(self: *Shell, action: Action) !void {
 
             if (execute and self.search_len > 0 and self.history != null) {
                 const search_term = self.search_buffer[0..self.search_len];
-                const matches = self.history.?.fuzzySearch(search_term, self.allocator) catch {
+                const matches = self.history.?.substringSearch(search_term, self.allocator) catch {
                     try self.renderLine();
                     return;
                 };
