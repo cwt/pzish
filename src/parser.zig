@@ -761,147 +761,63 @@ pub const Parser = struct {
             return self.builder.createcfor(header, body, for_token.line, for_token.column);
         }
 
-        // parse variable name
+        return self.parseForOrSelect(for_token, false);
+    }
+
+    /// Shared `for name [in words...]; do ... done` and `select` parser.
+    fn parseForOrSelect(self: *Self, kw_token: lexer.Token, is_select: bool) parsererror!*const ast.AstNode {
+        const alloc = self.builder.arena.allocator();
         const variable = try self.parseword();
+        var values = try std.ArrayList(*const ast.AstNode).initCapacity(alloc, 32);
 
-        var values = try std.ArrayList(*const ast.AstNode).initCapacity(self.builder.arena.allocator(), 32);
-
-        // `for x; do ...` / `for x do ...` (no `in`) iterates over "$@"
         if (self.current_token.ty != .In) {
             if (self.current_token.ty == .Semicolon or self.current_token.ty == .NewLine or self.current_token.ty == .Do) {
-                // `for x` with no list iterates over "$@" — a QUOTED expansion,
-                // so each positional is one field and no re-splitting occurs. A
-                // plain word node holding the literal `"$@"` would expand
-                // unquoted and leak the quote characters into the fields (matches
-                // parseselect's createdoublequoted form).
-                const at = try self.builder.createdoublequoted("$@", for_token.line, for_token.column);
-                try values.append(self.builder.arena.allocator(), at);
-                // skip optional separator, then expect 'do'
-                if (self.current_token.ty == .Semicolon) {
-                    try self.nextToken();
-                }
-                while (self.current_token.ty == .NewLine) {
-                    try self.nextToken();
-                }
-                if (self.current_token.ty != .Do) {
-                    return error.UnexpectedToken;
-                }
-                try self.nextToken(); // consume 'do'
+                const at = try self.builder.createdoublequoted("$@", kw_token.line, kw_token.column);
+                try values.append(alloc, at);
+                if (self.current_token.ty == .Semicolon) try self.nextToken();
+                while (self.current_token.ty == .NewLine) try self.nextToken();
+                if (self.current_token.ty != .Do) return error.UnexpectedToken;
+                try self.nextToken();
                 const body = try self.parsecommandlist();
-                if (self.current_token.ty != .Done) {
-                    return error.UnexpectedToken;
-                }
-                try self.nextToken(); // consume 'done'
-                return self.builder.createfor(variable, values.items, body, for_token.line, for_token.column);
+                if (self.current_token.ty != .Done) return error.UnexpectedToken;
+                try self.nextToken();
+                return if (is_select)
+                    self.builder.createselect(variable, values.items, body, kw_token.line, kw_token.column)
+                else
+                    self.builder.createfor(variable, values.items, body, kw_token.line, kw_token.column);
             }
             return error.UnexpectedToken;
         }
         try self.nextToken(); // consume 'in'
 
-        // parse value list
         while (self.current_token.ty != .Semicolon and
             self.current_token.ty != .NewLine and
             self.current_token.ty != .Do and
             self.current_token.ty != .Eof)
         {
-            if (values.items.len >= self.source_len) {
-                return error.TooManyArguments;
-            }
-
-            const value = try self.parseword();
-            try values.append(self.builder.arena.allocator(), value);
+            if (values.items.len >= self.source_len) return error.TooManyArguments;
+            try values.append(alloc, try self.parseword());
         }
 
-        // skip optional separator
-        if (self.current_token.ty == .Semicolon) {
-            try self.nextToken();
-        }
-        while (self.current_token.ty == .NewLine) {
-            try self.nextToken();
-        }
-
-        if (self.current_token.ty != .Do) {
-            return error.UnexpectedToken;
-        }
-        try self.nextToken(); // consume 'do'
+        if (self.current_token.ty == .Semicolon) try self.nextToken();
+        while (self.current_token.ty == .NewLine) try self.nextToken();
+        if (self.current_token.ty != .Do) return error.UnexpectedToken;
+        try self.nextToken();
 
         const body = try self.parsecommandlist();
+        if (self.current_token.ty != .Done) return error.UnexpectedToken;
+        try self.nextToken();
 
-        if (self.current_token.ty != .Done) {
-            return error.UnexpectedToken;
-        }
-        try self.nextToken(); // consume 'done'
-
-        return self.builder.createfor(
-            variable,
-            values.items,
-            body,
-            for_token.line,
-            for_token.column,
-        );
+        return if (is_select)
+            self.builder.createselect(variable, values.items, body, kw_token.line, kw_token.column)
+        else
+            self.builder.createfor(variable, values.items, body, kw_token.line, kw_token.column);
     }
 
     fn parseselect(self: *Self) parsererror!*const ast.AstNode {
         const select_token = self.current_token;
         try self.nextToken(); // consume 'select'
-
-        // parse variable name
-        const variable = try self.parseword();
-
-        var values = try std.ArrayList(*const ast.AstNode).initCapacity(self.builder.arena.allocator(), 32);
-
-        // `select x; do ...` / `select x do ...` (no `in`) iterates over "$@"
-        if (self.current_token.ty != .In) {
-            if (self.current_token.ty == .Semicolon or self.current_token.ty == .NewLine or self.current_token.ty == .Do) {
-                const at = try self.builder.createdoublequoted("$@", select_token.line, select_token.column);
-                try values.append(self.builder.arena.allocator(), at);
-                if (self.current_token.ty == .Semicolon) {
-                    try self.nextToken();
-                }
-                while (self.current_token.ty == .NewLine) {
-                    try self.nextToken();
-                }
-                if (self.current_token.ty != .Do) return error.UnexpectedToken;
-                try self.nextToken(); // consume 'do'
-                const body = try self.parsecommandlist();
-                if (self.current_token.ty != .Done) return error.UnexpectedToken;
-                try self.nextToken(); // consume 'done'
-                return self.builder.createselect(variable, values.items, body, select_token.line, select_token.column);
-            }
-            return error.UnexpectedToken;
-        }
-        try self.nextToken(); // consume 'in'
-
-        // parse value list
-        while (self.current_token.ty != .Semicolon and
-            self.current_token.ty != .NewLine and
-            self.current_token.ty != .Do and
-            self.current_token.ty != .Eof)
-        {
-            if (values.items.len >= self.source_len) {
-                return error.TooManyArguments;
-            }
-            const value = try self.parseword();
-            try values.append(self.builder.arena.allocator(), value);
-        }
-
-        // skip optional separator
-        if (self.current_token.ty == .Semicolon) {
-            try self.nextToken();
-        }
-        while (self.current_token.ty == .NewLine) {
-            try self.nextToken();
-        }
-
-        if (self.current_token.ty != .Do) return error.UnexpectedToken;
-        try self.nextToken(); // consume 'do'
-
-        const body = try self.parsecommandlist();
-
-        if (self.current_token.ty != .Done) return error.UnexpectedToken;
-        try self.nextToken(); // consume 'done'
-
-        return self.builder.createselect(variable, values.items, body, select_token.line, select_token.column);
+        return self.parseForOrSelect(select_token, true);
     }
 
     fn parsecase(self: *Self) parsererror!*const ast.AstNode {
