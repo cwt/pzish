@@ -428,10 +428,13 @@ def _(sh):
     sh.sendline("sleep 5 &")
     sh.read(timeout=3)
     sh.sendline("kill $!")       # SIGTERM the background job
-    sh.read(timeout=3)
+    # The notice may be emitted at the prompt right after kill (if the child
+    # has already died when the shell polls) or at the next fresh prompt.
+    # Collect both reads so the assertion does not depend on that race.
+    out = sh.read(timeout=3)
     time.sleep(0.3)
-    sh.sendline("")             # fresh prompt: notice fires
-    out = sh.read(timeout=5)
+    sh.sendline("")
+    out += sh.read(timeout=5)
     assert "Terminated" in out and "Done" not in out, \
         f"signaled bg job should say Terminated not Done; got {out[-400:]!r}"
 

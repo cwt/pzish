@@ -175,99 +175,255 @@ pub fn dispatch(shell: *Shell, cmd_name: []const u8, args: []const []const u8) !
 
 // ============ directory builtins ============
 
-fn cd(shell: *Shell, args: []const []const u8) !u8 {
-    // save current directory to OLDPWD
-    var cwd_buf: [4096]u8 = undefined;
-    const cwd = compat.posix.getcwd(&cwd_buf) catch "";
+/// True when `path` is an absolute path that resolves to the same directory
+/// as "." right now. Used to validate logical $PWD before trusting it.
+fn cwdPathValid(path: []const u8) bool {
+    if (path.len == 0 or path[0] != '/' or path.len >= std.fs.max_path_bytes) return false;
+    var zbuf: [std.fs.max_path_bytes]u8 = undefined;
+    @memcpy(zbuf[0..path.len], path);
+    zbuf[path.len] = 0;
+    const pathz: [*:0]const u8 = @ptrCast(&zbuf);
+    return compat.posix.pathIsCwd(pathz);
+}
 
-    const path = if (args.len > 1) blk: {
-        const arg = args[1];
-        // handle cd -
+/// Logical current directory: $PWD when it still names ".", else physical
+/// getcwd. Copies into `buf` so callers can safely mutate variables afterwards.
+fn logicalCwd(shell: *Shell, buf: []u8) []const u8 {
+    if (shell.variables.get("PWD")) |pwd_var| {
+        if (cwdPathValid(pwd_var) and pwd_var.len <= buf.len) {
+            @memcpy(buf[0..pwd_var.len], pwd_var);
+            return buf[0..pwd_var.len];
+        }
+    }
+    return compat.posix.getcwd(buf) catch "";
+}
+
+/// Lexically normalize `base` + `path` (absolute path replaces `base`),
+/// removing "." and resolving ".." without consulting symlinks.
+fn normalizeLogicalPath(allocator: std.mem.Allocator, base: []const u8, path: []const u8) ![]u8 {
+    var combined: std.ArrayListUnmanaged(u8) = .empty;
+    defer combined.deinit(allocator);
+    if (path.len > 0 and path[0] == '/') {
+        try combined.appendSlice(allocator, path);
+    } else {
+        if (base.len > 0) {
+            try combined.appendSlice(allocator, base);
+            if (base[base.len - 1] != '/') try combined.append(allocator, '/');
+        } else {
+            try combined.append(allocator, '/');
+        }
+        try combined.appendSlice(allocator, path);
+    }
+
+    var comps: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer comps.deinit(allocator);
+    var it = std.mem.splitScalar(u8, combined.items, '/');
+    while (it.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) {
+            if (comps.items.len > 0) _ = comps.pop();
+            continue;
+        }
+        try comps.append(allocator, part);
+    }
+
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    if (comps.items.len == 0) {
+        try out.append(allocator, '/');
+    } else {
+        for (comps.items) |part| {
+            try out.append(allocator, '/');
+            try out.appendSlice(allocator, part);
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// Record OLDPWD/PWD after a successful chdir. In logical mode the candidate
+/// path is kept only if it still resolves to the new working directory;
+/// otherwise fall back to physical getcwd.
+fn updatePwdAfterChdir(shell: *Shell, old_pwd: []const u8, target: []const u8, physical: bool) !void {
+    var new_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var new_pwd: []const u8 = "";
+    if (!physical and old_pwd.len > 0) {
+        const cand = try normalizeLogicalPath(shell.allocator, old_pwd, target);
+        defer shell.allocator.free(cand);
+        if (cwdPathValid(cand) and cand.len <= new_buf.len) {
+            @memcpy(new_buf[0..cand.len], cand);
+            new_pwd = new_buf[0..cand.len];
+        }
+    }
+    if (new_pwd.len == 0) new_pwd = compat.posix.getcwd(&new_buf) catch "";
+    if (old_pwd.len > 0) try setVar(shell, "OLDPWD", old_pwd);
+    if (new_pwd.len > 0) try setVar(shell, "PWD", new_pwd);
+}
+
+fn cd(shell: *Shell, args: []const []const u8) !u8 {
+    var physical = false;
+    var arg_start: usize = 1;
+    while (arg_start < args.len) {
+        const a = args[arg_start];
+        if (std.mem.eql(u8, a, "--")) {
+            arg_start += 1;
+            break;
+        }
+        if (std.mem.eql(u8, a, "-L")) {
+            physical = false;
+            arg_start += 1;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "-P")) {
+            physical = true;
+            arg_start += 1;
+            continue;
+        }
+        if (a.len > 1 and a[0] == '-') {
+            try shell.stderr().print("cd: {s}: invalid option\n", .{a});
+            return 2;
+        }
+        break;
+    }
+
+    var old_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const old_pwd = logicalCwd(shell, &old_buf);
+
+    var target_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var target: []const u8 = "";
+    var print_target = false;
+    if (arg_start < args.len) {
+        const arg = args[arg_start];
         if (std.mem.eql(u8, arg, "-")) {
             const oldpwd = shell.variables.get("OLDPWD") orelse
                 compat.posix.getenv("OLDPWD") orelse {
                 try shell.stderr().writeAll("cd: OLDPWD not set\n");
                 return 1;
             };
-            try shell.stdout().print("{s}\n", .{oldpwd});
-            break :blk oldpwd;
+            if (oldpwd.len > target_buf.len) {
+                try shell.stderr().writeAll("cd: OLDPWD path too long\n");
+                return 1;
+            }
+            @memcpy(target_buf[0..oldpwd.len], oldpwd);
+            target = target_buf[0..oldpwd.len];
+            print_target = true;
+        } else {
+            target = arg;
         }
-        break :blk arg;
-    } else blk: {
-        break :blk compat.posix.getenv("HOME") orelse {
+    } else {
+        target = compat.posix.getenv("HOME") orelse {
             try shell.stderr().writeAll("cd: HOME not set\n");
             return 1;
         };
-    };
+    }
 
-    compat.posix.chdir(path) catch {
-        try shell.stderr().print("cd: {s}: no such file or directory\n", .{path});
+    compat.posix.chdir(target) catch {
+        try shell.stderr().print("cd: {s}: no such file or directory\n", .{target});
         return 1;
     };
 
-    // set OLDPWD after successful cd
-    if (cwd.len > 0) {
-        try setVar(shell, "OLDPWD", cwd);
-    }
+    if (print_target) try shell.stdout().print("{s}\n", .{target});
+    try updatePwdAfterChdir(shell, old_pwd, target, physical);
     return 0;
 }
 
 fn pwd(shell: *Shell, args: []const []const u8) !u8 {
-    _ = args;
-    var cwd_buf: [4096]u8 = undefined;
-    const cwd = compat.posix.getcwd(&cwd_buf) catch {
-        try shell.stderr().writeAll("pwd: cannot get current directory\n");
-        return 1;
+    var physical = false;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--")) break;
+        if (std.mem.eql(u8, a, "-P")) {
+            physical = true;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "-L")) {
+            physical = false;
+            continue;
+        }
+        if (a.len > 1 and a[0] == '-') {
+            try shell.stderr().print("pwd: {s}: invalid option\n", .{a});
+            return 2;
+        }
+        break;
+    }
+
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = if (physical)
+        compat.posix.getcwd(&cwd_buf) catch {
+            try shell.stderr().writeAll("pwd: cannot get current directory\n");
+            return 1;
+        }
+    else blk: {
+        const logical = logicalCwd(shell, &cwd_buf);
+        if (logical.len == 0) {
+            try shell.stderr().writeAll("pwd: cannot get current directory\n");
+            return 1;
+        }
+        break :blk logical;
     };
     try shell.stdout().print("{s}\n", .{cwd});
     return 0;
 }
 
 fn dotdot(shell: *Shell) !u8 {
+    var old_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const old_pwd = logicalCwd(shell, &old_buf);
     compat.posix.chdir("..") catch {
         try shell.stderr().writeAll("..: cannot go up\n");
         return 1;
     };
+    try updatePwdAfterChdir(shell, old_pwd, "..", false);
     return 0;
 }
 
 fn dotdotdot(shell: *Shell) !u8 {
+    var old_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const old_pwd = logicalCwd(shell, &old_buf);
     compat.posix.chdir("../..") catch {
         try shell.stderr().writeAll("...: cannot go up\n");
         return 1;
     };
+    try updatePwdAfterChdir(shell, old_pwd, "../..", false);
     return 0;
 }
 
 fn dash(shell: *Shell) !u8 {
-    const oldpwd = shell.variables.get("OLDPWD") orelse
+    const oldpwd_raw = shell.variables.get("OLDPWD") orelse
         compat.posix.getenv("OLDPWD") orelse {
         try shell.stderr().writeAll("-: OLDPWD not set\n");
         return 1;
     };
 
-    var cwd_buf: [4096]u8 = undefined;
-    const cwd = compat.posix.getcwd(&cwd_buf) catch "";
+    var target_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (oldpwd_raw.len > target_buf.len) {
+        try shell.stderr().writeAll("-: OLDPWD path too long\n");
+        return 1;
+    }
+    @memcpy(target_buf[0..oldpwd_raw.len], oldpwd_raw);
+    const target = target_buf[0..oldpwd_raw.len];
 
-    compat.posix.chdir(oldpwd) catch {
-        try shell.stderr().print("-: {s}: no such directory\n", .{oldpwd});
+    var old_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const old_pwd = logicalCwd(shell, &old_buf);
+
+    compat.posix.chdir(target) catch {
+        try shell.stderr().print("-: {s}: no such directory\n", .{target});
         return 1;
     };
 
-    // print before setVar: it frees the buffer oldpwd points into
-    try shell.stdout().print("{s}\n", .{oldpwd});
-    try setVar(shell, "OLDPWD", cwd);
+    try shell.stdout().print("{s}\n", .{target});
+    try updatePwdAfterChdir(shell, old_pwd, target, false);
     return 0;
 }
 
 pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
     ensureDirStack(shell.allocator) catch return 1;
 
-    var cwd_buf: [4096]u8 = undefined;
-    const cwd = compat.posix.getcwd(&cwd_buf) catch {
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = logicalCwd(shell, &cwd_buf);
+    if (cwd.len == 0) {
         try shell.stderr().writeAll("pushd: cannot get current directory\n");
         return 1;
-    };
+    }
 
     if (args.len < 2) {
         if (dir_stack.items.len == 0) {
@@ -283,6 +439,7 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
             dir_stack.append(shell.allocator, top) catch {};
             return 1;
         };
+        try updatePwdAfterChdir(shell, cwd, top, false);
         shell.allocator.free(@constCast(top)); // free the popped string after successful chdir
         try dir_stack.append(shell.allocator, try shell.allocator.dupe(u8, cwd));
         try printDirStack(shell);
@@ -294,6 +451,7 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
         try shell.stderr().print("pushd: {s}: no such directory\n", .{path});
         return 1;
     };
+    try updatePwdAfterChdir(shell, cwd, path, false);
 
     try dir_stack.append(shell.allocator, try shell.allocator.dupe(u8, cwd));
     try printDirStack(shell);
@@ -315,10 +473,14 @@ pub fn popd(shell: *Shell, args: []const []const u8) !u8 {
     };
     defer shell.allocator.free(path);
 
+    var old_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const old_pwd = logicalCwd(shell, &old_buf);
+
     compat.posix.chdir(path) catch {
         try shell.stderr().print("popd: {s}: no such directory\n", .{path});
         return 1;
     };
+    try updatePwdAfterChdir(shell, old_pwd, path, false);
 
     try printDirStack(shell);
     return 0;
@@ -332,8 +494,8 @@ pub fn dirs(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn printDirStack(shell: *Shell) !void {
-    var cwd_buf: [4096]u8 = undefined;
-    const cwd = compat.posix.getcwd(&cwd_buf) catch "";
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = logicalCwd(shell, &cwd_buf);
     try shell.stdout().print("{s}", .{cwd});
     var i: usize = dir_stack.items.len;
     while (i > 0) {
@@ -739,8 +901,7 @@ fn printfFormatArg(writer: anytype, spec: PrintfSpec, arg: []const u8) !bool {
             } else {
                 for (arg) |c| {
                     const needs_escape = switch (c) {
-                        ' ', '|', '&', ';', '<', '>', '(', ')', '$', '`',
-                        '"', '\'', '\\', '*', '?', '[', ']', '{', '}', '~', '#', '!' => true,
+                        ' ', '|', '&', ';', '<', '>', '(', ')', '$', '`', '"', '\'', '\\', '*', '?', '[', ']', '{', '}', '~', '#', '!' => true,
                         else => false,
                     };
                     if (needs_escape) try writer.writeByte('\\');

@@ -89,7 +89,7 @@ pub fn evaluateArithmetic(self: *Shell, expr: []const u8) SourceError!i64 {
     self.arith_depth += 1;
     defer self.arith_depth -= 1;
 
-    var p = ArithParser{ .shell = self, .src = expr, .pos = 0 };
+    var p = ArithParser{ .shell = self, .src = expr, .pos = 0, .depth = 0 };
     p.skipSpace();
     if (p.pos >= p.src.len) return 0;
     const v = try p.parseComma();
@@ -109,8 +109,23 @@ const ArithParser = struct {
     shell: *Shell,
     src: []const u8,
     pos: usize,
+    depth: usize,
 
     const Error = SourceError;
+
+    /// Bound recursive-descent nesting so hostile input (`((((...))))`,
+    /// `a=a=a=...`, `!!!!...`) returns a syntax error instead of exhausting
+    /// the stack (the default stack is smaller on some BSDs).
+    const max_parse_depth: usize = 256;
+
+    fn enter(self: *ArithParser) Error!void {
+        if (self.depth >= max_parse_depth) return error.ArithSyntax;
+        self.depth += 1;
+    }
+
+    fn leave(self: *ArithParser) void {
+        self.depth -= 1;
+    }
 
     fn skipSpace(self: *ArithParser) void {
         while (self.pos < self.src.len and (self.src[self.pos] == ' ' or
@@ -151,6 +166,9 @@ const ArithParser = struct {
     // level 1: assignment (right-assoc). Detect an lvalue followed by an
     // assignment operator; otherwise fall through to ternary.
     fn parseAssign(self: *ArithParser) Error!i64 {
+        try self.enter();
+        defer self.leave();
+
         const save = self.pos;
         self.skipSpace();
         const name_start = self.pos;
@@ -185,8 +203,7 @@ const ArithParser = struct {
                 self.pos += 3;
                 const rhs = try self.parseAssign();
                 const cur = try self.readVar(lv);
-                const res = if (is_left) cur << @intCast(@as(u6, @truncate(@as(u64, @bitCast(rhs)))))
-                else cur >> @intCast(@as(u6, @truncate(@as(u64, @bitCast(rhs)))));
+                const res = if (is_left) cur << @intCast(@as(u6, @truncate(@as(u64, @bitCast(rhs))))) else cur >> @intCast(@as(u6, @truncate(@as(u64, @bitCast(rhs)))));
                 try self.storeVar(lv, res);
                 return res;
             }
@@ -353,6 +370,8 @@ const ArithParser = struct {
     fn parsePower(self: *ArithParser) Error!i64 {
         const base = try self.parseUnary();
         if (self.eat("**")) {
+            try self.enter();
+            defer self.leave();
             const exp = try self.parsePower();
             return ipow(base, exp);
         }
@@ -363,18 +382,26 @@ const ArithParser = struct {
         const c = self.peek();
         if (c == '+' and self.peek2() != '+') {
             self.pos += 1;
+            try self.enter();
+            defer self.leave();
             return self.parseUnary();
         }
         if (c == '-' and self.peek2() != '-') {
             self.pos += 1;
+            try self.enter();
+            defer self.leave();
             return -%(try self.parseUnary());
         }
         if (c == '!') {
             self.pos += 1;
+            try self.enter();
+            defer self.leave();
             return if ((try self.parseUnary()) == 0) 1 else 0;
         }
         if (c == '~') {
             self.pos += 1;
+            try self.enter();
+            defer self.leave();
             return ~(try self.parseUnary());
         }
         // pre-increment / pre-decrement
@@ -606,3 +633,13 @@ fn ipow(base: i64, exp: i64) i64 {
     return result;
 }
 
+test "nested arithmetic stops at the parser depth limit" {
+    const shell = try Shell.initNonInteractive(std.testing.allocator);
+    defer shell.deinit();
+
+    var buf: [1600]u8 = undefined;
+    @memset(buf[0..600], '(');
+    buf[600] = '1';
+    @memset(buf[601..1201], ')');
+    try std.testing.expectError(error.ArithSyntax, shell.evaluateArithmetic(buf[0..1201]));
+}

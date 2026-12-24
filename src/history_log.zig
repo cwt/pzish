@@ -145,10 +145,8 @@ pub const LogWriter = struct {
         const log_dir = try getLogDir(allocator);
         errdefer allocator.free(log_dir);
 
-        // ensure directory exists
-        fs.createDirAbsolute(compat.io(), log_dir, .default_dir) catch |err| {
-            if (err != error.PathAlreadyExists) return err;
-        };
+        // ensure directory chain exists (fresh HOME may lack ~/.config)
+        try fs.cwd().createDirPath(compat.io(), log_dir);
 
         // generate instance id
         const instance_id = generateInstanceId();

@@ -910,6 +910,7 @@ same_as_bash "for continue N"             'for i in 1 2 3; do for j in a b; do c
 # It printed OLDPWD *after* setVar had freed the buffer the slice pointed into,
 # so the path came out as garbage bytes (the directory change itself was fine).
 expect "- builtin prints old dir"         "$(printf '/tmp\n/tmp')" 0 'cd /tmp; cd /usr; -; pwd'
+same_as_bash "cd keeps logical PWD through symlink" 'mkdir -p lt/real/sub; ln -s real lt/link; cd lt/link; pwd; cd ..; pwd'
 same_as_bash "for nested same variable"   'for x in 1 2; do for x in a b; do printf %s "$x"; done; printf "[%s]" "$x"; done'
 
 # Redirections applied to a COMPOUND command (while/for/if/brace/subshell).
@@ -1565,7 +1566,13 @@ same_as_bash_utf8 "utf8 match/ifs: glob ? and [...]" \
     '[[ "ก" == ? ]] && echo q1; [[ "กข" == ? ]] || echo q2n; [[ "กข" == ?? ]] && echo q2; [[ "🦀" == ? ]] && echo q4; [[ "ก" == [กขค] ]] && echo c1; [[ "ง" == [กขค] ]] || echo c1n; [[ "ข" == [ก-ฮ] ]] && echo r1; [[ "a" == [ก-ฮ] ]] || echo r1n; [[ "a" == [!ก-ฮ] ]] && echo neg; [[ "ข" == [!ก-ฮ] ]] || echo negn; [[ "🦀" == [🦀🐟] ]] && echo emo; [[ "ก" == \ก ]] && echo esc; [[ "[" == [ ]] && echo unclosed; [[ "]" == []ก] && "ก" == []ก] ]] && echo leadbr; case "ข" in [ก-ค]) echo case_ok;; esac; mkdir -p ug5; touch ug5/ก ug5/ข ug5/กข ug5/🦀; printf "%s\n" ug5/? | LC_ALL=C sort; echo ug5/[กข] ug5/[ก-ข]; rm -r ug5'
 same_as_bash_utf8 "utf8 match/ifs: paramexp # ## % %% / //" \
     'x="กขค"; echo "[${x#?}][${x##?}][${x#*}][${x##*}][${x%?}][${x%%?}][${x%*}][${x%%*}][${x#[กข]}][${x%[ขค]}]"; echo "[${x/?/X}][${x//?/X}][${x//[กค]/X}][${x/#?/X}][${x/%?/X}]"; y="aก🦀b"; echo "[${y//?/X}][${y#a?}][${y%?b}]"'
-same_as_bash_utf8 "utf8 match/ifs: regex =~" \
+# Pinned rather than bash-differential: on glibc bash treats the invalid
+# UTF-8 pattern byte as a literal match, while the BSD/macOS libc regex
+# rejects the pattern outright (status 2). pzish's matcher is always UTF-8,
+# so pin its deliberate invalid-byte semantics instead of libc's.
+expect "utf8 match/ifs: regex =~" \
+$'d3\nd4\nd2\nplus\ncls\nqplus\nqstar\nqopt\ndot_inv\nneg_inv\ncls_inv\nlit_inv' \
+    0 \
     '[[ "ก" =~ ^.$ ]] && echo d3; [[ "🦀" =~ ^.$ ]] && echo d4; [[ "กข" =~ ^..$ ]] && echo d2; [[ "กขค" =~ ^ก.+ค$ ]] && echo plus; [[ "กข" =~ ^[กข]+$ ]] && echo cls; [[ "กขขขค" =~ ^กข+ค$ ]] && echo qplus; [[ "กค" =~ ^กข*ค$ ]] && echo qstar; [[ "กค" =~ ^กข?ค$ && "กขค" =~ ^กข?ค$ ]] && echo qopt; [[ $'\''\xe0'\'' =~ . ]] || echo dot_inv; [[ $'\''\xe0'\'' =~ [^a] ]] || echo neg_inv; [[ $'\''\xe0'\'' =~ [$'\''\xe0'\''] ]] || echo cls_inv; [[ $'\''\xe0'\'' =~ $'\''\xe0'\'' ]] && echo lit_inv'
 # pzish matches non-ASCII bracket ranges in codepoint order (glibc C.UTF-8
 # rejects non-ASCII regex ranges with "Invalid collation character").

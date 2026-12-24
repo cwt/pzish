@@ -209,6 +209,14 @@ pub fn saveKeyDirect(key: [KEY_LEN]u8) !void {
     try saveKey(key);
 }
 
+/// Create the parent directory chain for an absolute file path. A fresh HOME
+/// may not have ~/.config yet, and createDir only creates one level.
+fn ensureParentDir(file_path: []const u8) !void {
+    if (std.fs.path.dirname(file_path)) |dir| {
+        try fs.cwd().createDirPath(compat.io(), dir);
+    }
+}
+
 /// save key to disk with secure permissions
 fn saveKey(key: [KEY_LEN]u8) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -218,11 +226,7 @@ fn saveKey(key: [KEY_LEN]u8) !void {
     const key_path = try getKeyPath(allocator);
 
     // ensure directory exists
-    if (std.fs.path.dirname(key_path)) |dir| {
-        fs.createDirAbsolute(compat.io(), dir, .default_dir) catch |err| {
-            if (err != error.PathAlreadyExists) return err;
-        };
-    }
+    try ensureParentDir(key_path);
 
     // create file with secure permissions
     const file = try fs.createFileAbsolute(compat.io(), key_path, .{
@@ -382,11 +386,7 @@ pub fn enablePasswordMode(allocator: std.mem.Allocator) !void {
     const path = try getPasswordModePath(allocator);
     defer allocator.free(path);
 
-    if (std.fs.path.dirname(path)) |dir| {
-        fs.createDirAbsolute(compat.io(), dir, .default_dir) catch |err| {
-            if (err != error.PathAlreadyExists) return err;
-        };
-    }
+    try ensureParentDir(path);
 
     const file = try fs.createFileAbsolute(compat.io(), path, .{ .permissions = .fromMode(0o600) });
     defer file.close(compat.io());
@@ -426,11 +426,7 @@ fn loadOrGenerateSalt(allocator: std.mem.Allocator) ![16]u8 {
     compat.io().random(&salt);
 
     // save to disk
-    if (std.fs.path.dirname(salt_path)) |dir| {
-        fs.createDirAbsolute(compat.io(), dir, .default_dir) catch |err| {
-            if (err != error.PathAlreadyExists) return err;
-        };
-    }
+    try ensureParentDir(salt_path);
 
     const file = try fs.createFileAbsolute(compat.io(), salt_path, .{
         .permissions = .fromMode(0o600),

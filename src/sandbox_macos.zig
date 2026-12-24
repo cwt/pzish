@@ -11,7 +11,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const posix = @import("compat.zig").posix;
+const compat = @import("compat.zig");
+const posix = compat.posix;
 
 const alloc = std.heap.page_allocator;
 
@@ -82,7 +83,30 @@ fn buildProfile(roots: []const [*:0]const u8) error{ OutOfMemory, BadPath }![:0]
 
 pub fn apply(write_roots: []const [*:0]const u8) error{ OutOfMemory, BadPath, ProfileFailed, Unsupported }!void {
     if (builtin.os.tag != .macos) return error.Unsupported;
-    const profile = try buildProfile(write_roots);
+
+    // Seatbelt matches canonical vnode paths. A root like /var/... or
+    // /tmp/... must be resolved before it enters the profile, or a write
+    // through the symlinked TMPDIR path never matches the grant.
+    var resolved: std.ArrayListUnmanaged([:0]u8) = .empty;
+    defer {
+        for (resolved.items) |p| alloc.free(p);
+        resolved.deinit(alloc);
+    }
+    for (write_roots) |root| {
+        const p = std.Io.Dir.realPathFileAbsoluteAlloc(compat.io(), std.mem.span(root), alloc) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.BadPath,
+        };
+        resolved.append(alloc, p) catch |err| {
+            alloc.free(p);
+            return err;
+        };
+    }
+    var paths: std.ArrayListUnmanaged([*:0]const u8) = .empty;
+    defer paths.deinit(alloc);
+    for (resolved.items) |p| try paths.append(alloc, p.ptr);
+
+    const profile = try buildProfile(paths.items);
     defer alloc.free(profile);
 
     var errbuf: ?[*:0]u8 = null;

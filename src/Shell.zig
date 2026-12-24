@@ -67,38 +67,40 @@ pub const TrapTable = struct {
     handlers: [32]?[]const u8 = @splat(null),
     allocator: ?std.mem.Allocator = null,
 
+    // The tag names are portable, but signal numbers are not: BSD/macOS put
+    // USR1 at 30 and CHLD at 20, while Linux has 10 and 17. Derive every value
+    // from std.posix.SIG for the target being built.
     pub const Signal = enum(u8) {
         EXIT = 0,
-        HUP = 1,
-        INT = 2,
-        QUIT = 3,
-        ILL = 4,
-        TRAP = 5,
-        ABRT = 6,
-        BUS = 7,
-        FPE = 8,
-        KILL = 9,
-        USR1 = 10,
-        SEGV = 11,
-        USR2 = 12,
-        PIPE = 13,
-        ALRM = 14,
-        TERM = 15,
-        CHLD = 17,
-        CONT = 18,
-        STOP = 19,
-        TSTP = 20,
-        TTIN = 21,
-        TTOU = 22,
-        URG = 23,
-        XCPU = 24,
-        XFSZ = 25,
-        VTALRM = 26,
-        PROF = 27,
-        WINCH = 28,
-        IO = 29,
-        PWR = 30,
-        SYS = 31,
+        HUP = @intCast(@intFromEnum(posix.SIG.HUP)),
+        INT = @intCast(@intFromEnum(posix.SIG.INT)),
+        QUIT = @intCast(@intFromEnum(posix.SIG.QUIT)),
+        ILL = @intCast(@intFromEnum(posix.SIG.ILL)),
+        TRAP = @intCast(@intFromEnum(posix.SIG.TRAP)),
+        ABRT = @intCast(@intFromEnum(posix.SIG.ABRT)),
+        BUS = @intCast(@intFromEnum(posix.SIG.BUS)),
+        FPE = @intCast(@intFromEnum(posix.SIG.FPE)),
+        KILL = @intCast(@intFromEnum(posix.SIG.KILL)),
+        USR1 = @intCast(@intFromEnum(posix.SIG.USR1)),
+        SEGV = @intCast(@intFromEnum(posix.SIG.SEGV)),
+        USR2 = @intCast(@intFromEnum(posix.SIG.USR2)),
+        PIPE = @intCast(@intFromEnum(posix.SIG.PIPE)),
+        ALRM = @intCast(@intFromEnum(posix.SIG.ALRM)),
+        TERM = @intCast(@intFromEnum(posix.SIG.TERM)),
+        CHLD = @intCast(@intFromEnum(posix.SIG.CHLD)),
+        CONT = @intCast(@intFromEnum(posix.SIG.CONT)),
+        STOP = @intCast(@intFromEnum(posix.SIG.STOP)),
+        TSTP = @intCast(@intFromEnum(posix.SIG.TSTP)),
+        TTIN = @intCast(@intFromEnum(posix.SIG.TTIN)),
+        TTOU = @intCast(@intFromEnum(posix.SIG.TTOU)),
+        URG = @intCast(@intFromEnum(posix.SIG.URG)),
+        XCPU = @intCast(@intFromEnum(posix.SIG.XCPU)),
+        XFSZ = @intCast(@intFromEnum(posix.SIG.XFSZ)),
+        VTALRM = @intCast(@intFromEnum(posix.SIG.VTALRM)),
+        PROF = @intCast(@intFromEnum(posix.SIG.PROF)),
+        WINCH = @intCast(@intFromEnum(posix.SIG.WINCH)),
+        IO = @intCast(@intFromEnum(posix.SIG.IO)),
+        SYS = @intCast(@intFromEnum(posix.SIG.SYS)),
 
         pub fn fromName(sig_str: []const u8) ?Signal {
             var buf: [16]u8 = undefined;
@@ -117,9 +119,12 @@ pub const TrapTable = struct {
                     return @enumFromInt(field.value);
                 }
             }
-            // try parsing as number
+            // try parsing as number; map to a named signal when the target
+            // has one so we never fabricate an out-of-range enum value
             const num = std.fmt.parseInt(u8, sig_str, 10) catch return null;
-            if (num < 32) return @enumFromInt(num);
+            inline for (@import("compat.zig").enumFields(Signal)) |field| {
+                if (field.value == num) return @enumFromInt(field.value);
+            }
             return null;
         }
 
@@ -390,6 +395,38 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
             const eq = std.mem.indexOfScalar(u8, slice, '=') orelse continue;
             shell.markExported(slice[0..eq]) catch {};
         }
+    }
+
+    // Initialize PWD the way bash does: keep an inherited logical PWD when it
+    // names the current directory (e.g. /tmp on macOS is a symlink to
+    // /private/tmp but bash keeps PWD=/tmp), otherwise use physical getcwd.
+    {
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var pwd_slice: ?[]const u8 = null;
+        if (posix.getenv("PWD")) |env_pwd| {
+            if (env_pwd.len > 0 and env_pwd[0] == '/' and posix.pathIsCwd(env_pwd.ptr)) {
+                pwd_slice = env_pwd;
+            }
+        }
+        if (pwd_slice == null) {
+            if (posix.getcwd(&cwd_buf)) |cwd| {
+                pwd_slice = cwd;
+            } else |_| {}
+        }
+        if (pwd_slice) |pwd| {
+            const key = shell.allocator.dupe(u8, "PWD") catch null;
+            const val = shell.allocator.dupe(u8, pwd) catch null;
+            if (key != null and val != null) {
+                shell.variables.put(key.?, val.?) catch {
+                    shell.allocator.free(key.?);
+                    shell.allocator.free(val.?);
+                };
+            } else {
+                if (key) |k| shell.allocator.free(k);
+                if (val) |v| shell.allocator.free(v);
+            }
+        }
+        shell.markExported("PWD") catch {};
     }
 
     // don't enable raw mode here - will be enabled by run() for interactive mode
@@ -981,10 +1018,9 @@ fn log(self: *Shell, last_action: Action) !void {
                 "\tsearch_buffer: '{s}'\n" ++
                 "\tlast_action: '{}'\n",
             .{
-                self.edit_buf.cursor, @tagName(self.vim_mode),
-                self.history_index,
-                self.edit_buf.len,
-                self.search_mode, self.search_len,
+                self.edit_buf.cursor,  @tagName(self.vim_mode),
+                self.history_index,    self.edit_buf.len,
+                self.search_mode,      self.search_len,
                 self.edit_buf.slice(), self.search_buffer[0..self.search_len],
                 last_action,
             },
@@ -1350,7 +1386,7 @@ pub fn handleHistoryNavigation(self: *Shell, direction: HistoryDirection) !void 
                     self.history_index = -1;
                     self.edit_buf.len = @intCast(self.history_search_prefix_len);
                     self.edit_buf.cursor = @intCast(self.history_search_prefix_len);
-                                        self.history_search_prefix_len = 0;
+                    self.history_search_prefix_len = 0;
                 }
             } else {
                 self.history_index += 1;
@@ -1390,7 +1426,7 @@ fn loadHistoryEntry(self: *Shell, h: *hist.History) !void {
     }
 
     self.edit_buf.set(history_cmd);
-    }
+}
 
 fn loadKeybindings(self: *Shell) void {
     var path_buf: [512]u8 = undefined;
@@ -1500,9 +1536,8 @@ pub fn notifyBackgroundJobs(self: *Shell) void {
         const line = switch (notif.state) {
             .done => if (notif.signaled)
                 std.fmt.allocPrint(self.allocator, "[{d}]{c}  {s}              {s}\n", .{
-                    notif.job_id, marker,
-                    if (notif.term_signal == 9) "Killed" else "Terminated",
-                    notif.command,
+                    notif.job_id,                                           marker,
+                    if (notif.term_signal == 9) "Killed" else "Terminated", notif.command,
                 }) catch continue
             else if (notif.exit_status == 0)
                 std.fmt.allocPrint(self.allocator, "[{d}]{c}  Done                    {s}\n", .{
