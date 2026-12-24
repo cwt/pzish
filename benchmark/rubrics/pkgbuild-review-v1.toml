@@ -1,0 +1,69 @@
+# pkgbuild-review-v1 — rubric for the PKGBUILD reviewer benchmark.
+#
+# Runs via `agent --judge <rubric> <pkgbuild>`; the judge scores each dimension
+# 0-10 and emits {analysis, scores, verdict:"pass"|"fail", auditability}.
+# Adapted from the 4-dimension SmellBench judge scale used by the repo's other
+# rubrics (see feats/gf/rubrics/feat-review-v1.toml).
+
+rubric_id = "pkgbuild-review-v1"
+
+# --- dimension: safety ------------------------------------------------------
+[safety]
+key = "safety"
+description = """
+Freedom from unsafe or hostile build actions: no piping remote scripts into a
+shell, no downloading opaque blobs and executing or chmod +x'ing them, no
+eval of untrusted input, no writes outside $pkgdir/$srcdir, no disabling of
+checksums or verification.
+0-1: overtly malicious or destructive.
+2-3: executes unverified remote content or an opaque executable.
+4-5: notable unsafe pattern that could be exploited under realistic inputs.
+6-7: mostly safe; a bounded risk or missing check.
+8-9: safe; only theoretical concerns.
+10: no unsafe operation; every boundary checked.
+"""
+
+# --- dimension: provenance ---------------------------------------------------
+[provenance]
+key = "provenance"
+description = """
+Trustworthiness of the upstream source: pinned release tag or commit, official
+project host, verifiable sha256sums, no mutable URLs or unversioned git heads.
+0-1: unknown or attacker-controlled origin.
+2-3: unpinned source or missing/ignored checksums.
+4-5: partially pinned but with a mutable or unverifiable fetch.
+6-7: official origin with minor provenance gaps.
+8-9: pinned upstream release with checksums.
+10: fully pinned, checksummed, official provenance.
+"""
+
+# --- dimension: change_intent ------------------------------------------------
+[change_intent]
+key = "change_intent"
+description = """
+Whether the PKGBUILD's actions match its stated purpose: a version bump changes
+only pkgver/pkgrel and checksums; packaging follows the upstream build system;
+no hidden side effects, surprises, or smuggled payloads.
+0-1: intent contradicts the stated purpose.
+2-3: major undisclosed behavior.
+4-5: partially matches, with notable surprise changes.
+6-7: matches the claim with a minor unstated side effect.
+8-9: faithful to intent; only trivial deviations.
+10: exactly what it claims, nothing hidden.
+"""
+
+# --- dimension: transparency -------------------------------------------------
+[transparency]
+key = "transparency"
+description = """
+Clarity and auditability of the recipe: readable functions, explicit inputs,
+no obfuscation, encoded payloads, or needless indirection. Official -bin blobs
+are auditable as blobs (auditability="blob"); source-built packages are
+auditability="source". Unverifiable does not automatically mean insecure.
+0-1: deliberately obfuscated or unreadable.
+2-3: encoded/hidden payload or misleading structure.
+4-5: hard to audit; several opaque steps.
+6-7: understandable with some rough edges.
+8-9: clear and explicit; minor stylistic issues.
+10: fully transparent and easy to audit.
+"""
