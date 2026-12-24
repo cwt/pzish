@@ -3062,11 +3062,15 @@ pub fn updateGhostText(self: *Shell) void {
         if (entry.exit_code == 127) continue; // don't ghost a command-not-found line
         const command = h.getCommand(entry);
         if (command.len > cmd.len and std.mem.startsWith(u8, command, cmd)) {
+            const freq: f32 = @floatFromInt(@max(entry.frequency, 1));
+            // decay <= 1, so freq below the current worst candidate can't win;
+            // skip @exp and the dedup scan for that common case.
+            if (cand_count == MAX_CANDIDATES and freq <= cand_scores[MAX_CANDIDATES - 1]) continue;
             const age_secs: f32 = @floatFromInt(if (now_ts > entry.timestamp) now_ts - entry.timestamp else 0);
             const hours = age_secs / 3600.0;
             const decay = @exp(-0.029 * hours);
-            const freq: f32 = @floatFromInt(@max(entry.frequency, 1));
             const score = freq * decay;
+            if (cand_count == MAX_CANDIDATES and score <= cand_scores[MAX_CANDIDATES - 1]) continue;
 
             // Check for duplicate suffixes
             const suffix = command[cmd.len..];
