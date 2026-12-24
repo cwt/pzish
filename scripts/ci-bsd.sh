@@ -62,9 +62,22 @@ if [ "$actual" != "$zig_sha" ]; then
     exit 1
 fi
 
-rm -rf /tmp/zig
-mkdir -p /tmp/zig
-xz -dc /tmp/zig.tar.xz | tar -xf - -C /tmp/zig --strip-components=1
+# Extract into a scratch directory, then move the tarball's single top-level
+# directory into /tmp/zig. This avoids GNU-only tar flags (OpenBSD tar has no
+# --strip-components) and works with base xz or the installed xz package.
+rm -rf /tmp/zig /tmp/zig-extract
+mkdir -p /tmp/zig-extract
+if command -v xz >/dev/null 2>&1; then
+    xz -dc /tmp/zig.tar.xz | (cd /tmp/zig-extract && tar -xf -)
+else
+    (cd /tmp/zig-extract && tar -xJf /tmp/zig.tar.xz)
+fi
+set -- /tmp/zig-extract/*
+if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+    echo "ci-bsd: unexpected Zig tarball layout" >&2
+    exit 1
+fi
+mv "$1" /tmp/zig
 export PATH="/tmp/zig:$PATH"
 zig version
 

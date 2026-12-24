@@ -215,7 +215,7 @@ jobs:
           arch: x86_64
           mem: 4096
           cpu: 2
-          prepare: pkg install -y bash coreutils curl git python3 xz ca_root_nss
+          prepare: pkg install -y bash coreutils curl git python3 ca_root_nss
           run: sh scripts/ci-bsd.sh
 
       - name: build + test in OpenBSD VM
@@ -226,7 +226,7 @@ jobs:
           arch: x86_64
           mem: 4096
           cpu: 2
-          prepare: pkg_add bash coreutils curl git xz python%3.12
+          prepare: pkg_add bash coreutils curl git xz python-3.12.11
           run: sh scripts/ci-bsd.sh
 
       - name: build + test in NetBSD VM

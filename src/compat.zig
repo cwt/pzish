@@ -173,7 +173,18 @@ pub const posix = struct {
 
     pub fn tcgetattr(handle: fd_t) std.posix.TermiosGetError!std.posix.termios {
         if (builtin.os.tag != .linux) {
-            return std.posix.tcgetattr(handle);
+            // libc directly: Zig std.posix maps only ENOTTY, but macOS returns
+            // ENODEV for tcgetattr(/dev/null), which std turns into Unexpected.
+            // Both mean "not a terminal" for our callers.
+            while (true) {
+                var term: termios = undefined;
+                switch (errno(system.tcgetattr(handle, &term))) {
+                    .SUCCESS => return term,
+                    .INTR => continue,
+                    .NOTTY, .NODEV, .BADF => return error.NotATerminal,
+                    else => |err| return std.posix.unexpectedErrno(err),
+                }
+            }
         }
         const linux = std.os.linux;
         while (true) {
@@ -191,7 +202,15 @@ pub const posix = struct {
 
     pub fn tcsetattr(handle: fd_t, optional_action: std.posix.TCSA, termios_p: std.posix.termios) std.posix.TermiosSetError!void {
         if (builtin.os.tag != .linux) {
-            return std.posix.tcsetattr(handle, optional_action, termios_p);
+            while (true) {
+                switch (errno(system.tcsetattr(handle, optional_action, &termios_p))) {
+                    .SUCCESS => return,
+                    .INTR => continue,
+                    .NOTTY, .NODEV, .BADF => return error.NotATerminal,
+                    .IO => return error.ProcessOrphaned,
+                    else => |err| return std.posix.unexpectedErrno(err),
+                }
+            }
         }
         const linux = std.os.linux;
         const action: linux.TCSA = @enumFromInt(@intFromEnum(optional_action));
