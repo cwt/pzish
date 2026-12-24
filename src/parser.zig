@@ -250,6 +250,9 @@ pub const Parser = struct {
         while (self.current_token.ty == .Pipe) {
             try self.nextToken(); // consume pipe token
 
+            // newlines after '|' are line continuation in bash
+            while (self.current_token.ty == .NewLine) try self.nextToken();
+
             if (pipeline_commands.items.len >= self.source_len) {
                 return error.TooManyPipelineCommands;
             }
