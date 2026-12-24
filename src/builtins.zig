@@ -152,6 +152,8 @@ pub const table = [_]Builtin{
     .{ .name = "builtin", .run = withArgs(builtinCmd) },
     .{ .name = "command", .run = withArgs(commandCmd) },
     .{ .name = "time", .run = withArgs(timeCmd) },
+    .{ .name = "times", .run = withArgs(timesCmd) },
+    .{ .name = "compgen", .run = withArgs(compgenCmd) },
 
     .{ .name = "feat", .run = bElsewhere },
     .{ .name = "chpw", .run = bElsewhere },
@@ -1716,6 +1718,33 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
 
 fn local(shell: *Shell, args: []const []const u8) !u8 {
     const eval_mod = @import("eval.zig");
+    // declare -p [name...] prints variable declarations.
+    for (args[1..]) |arg| {
+        if (std.mem.eql(u8, arg, "-p")) {
+            var p_idx: usize = 1;
+            while (p_idx < args.len and !std.mem.eql(u8, args[p_idx], "-p")) : (p_idx += 1) {}
+            const filters = args[p_idx + 1 ..];
+            var it = shell.variables.iterator();
+            while (it.next()) |entry| {
+                const k = entry.key_ptr.*;
+                if (k.len == 0 or !(std.ascii.isAlphabetic(k[0]) or k[0] == '_')) continue;
+                if (filters.len > 0) {
+                    var wanted = false;
+                    for (filters) |f| {
+                        if (std.mem.eql(u8, f, k)) wanted = true;
+                    }
+                    if (!wanted) continue;
+                }
+                const exported = shell.isExported(k);
+                try shell.stdout().print("declare -{s} {s}=\"{s}\"\n", .{
+                    if (exported) "x" else "-",
+                    k,
+                    entry.value_ptr.*,
+                });
+            }
+            return 0;
+        }
+    }
     var attrs = Shell.VarAttrs{};
     var export_attr = false;
     var readonly_attr = false;
@@ -1841,8 +1870,7 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
             const enable = arg[0] == '-';
             i += 1;
             if (i >= args.len) {
-                try shell.stderr().writeAll("set: -o requires option name\n");
-                return 1;
+                return set(shell, &.{ "set" }); // print the option table
             }
             const opt_name = args[i];
             if (std.mem.eql(u8, opt_name, "errexit")) {
@@ -1855,6 +1883,9 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
                 shell.opt_noglob = enable;
             } else if (std.mem.eql(u8, opt_name, "pipefail")) {
                 shell.opt_pipefail = enable;
+            } else if (std.mem.eql(u8, opt_name, "noclobber")) {
+                shell.opt_noclobber = enable;
+                @import("eval.zig").setNoclobber(enable);
             } else {
                 try shell.stderr().print("set: unknown option: {s}\n", .{opt_name});
                 return 1;
@@ -1871,6 +1902,10 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
                     'u' => shell.opt_nounset = enable,
                     'x' => shell.opt_xtrace = enable,
                     'f' => shell.opt_noglob = enable,
+                    'C' => {
+                        shell.opt_noclobber = enable;
+                        @import("eval.zig").setNoclobber(enable);
+                    },
                     'o' => {}, // handled above as -o name
                     else => {
                         try shell.stderr().print("set: invalid option: -{c}\n", .{c});
@@ -2038,7 +2073,8 @@ fn getopts(shell: *Shell, args: []const []const u8) !u8 {
 // ============ alias builtins ============
 
 fn alias(shell: *Shell, args: []const []const u8) !u8 {
-    if (args.len == 1) {
+    const start: usize = if (args.len > 1 and std.mem.eql(u8, args[1], "-p")) 2 else 1;
+    if (start >= args.len) {
         var iter = shell.aliases.iterator();
         while (iter.next()) |entry| {
             try shell.stdout().print("alias {s}='{s}'\n", .{ entry.key_ptr.*, entry.value_ptr.* });
@@ -2046,7 +2082,7 @@ fn alias(shell: *Shell, args: []const []const u8) !u8 {
         return 0;
     }
 
-    for (args[1..]) |arg| {
+    for (args[start..]) |arg| {
         if (std.mem.indexOfScalar(u8, arg, '=')) |eq_pos| {
             const name = arg[0..eq_pos];
             var value = arg[eq_pos + 1 ..];
@@ -2235,40 +2271,63 @@ fn exec(shell: *Shell, args: []const []const u8) !u8 {
 // ============ info builtins ============
 
 fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
-    if (args.len < 2) {
-        try shell.stdout().writeAll("type: usage: type name [name ...]\n");
+    var show_all = false;
+    var type_only = false;
+    var i: usize = 1;
+    while (i < args.len and args[i].len > 1 and args[i][0] == '-') : (i += 1) {
+        for (args[i][1..]) |f| switch (f) {
+            'a' => show_all = true,
+            't' => type_only = true,
+            'p' => {},
+            else => {
+                try shell.stderr().print("type: -{c}: invalid option\n", .{f});
+                return 2;
+            },
+        };
+    }
+    if (i >= args.len) {
+        try shell.stdout().writeAll("type: usage: type [-atp] name [name ...]\n");
         return 1;
     }
 
     var ret: u8 = 0;
-    for (args[1..]) |name| {
+    for (args[i..]) |name| {
+        var found = false;
         if (shell.aliases.get(name)) |value| {
-            try shell.stdout().print("{s} is aliased to '{s}'\n", .{ name, value });
-            continue;
+            found = true;
+            if (type_only) try shell.stdout().writeAll("alias\n")
+            else try shell.stdout().print("{s} is aliased to '{s}'\n", .{ name, value });
         }
-
         if (shell.functions.get(name)) |body| {
-            const eval_mod = @import("eval.zig");
-            try shell.stdout().print("{s} is a function\n", .{name});
-            var buf: std.ArrayListUnmanaged(u8) = .empty;
-            defer buf.deinit(shell.allocator);
-            try eval_mod.formatFunctionDef(shell.allocator, &buf, name, body);
-            try shell.stdout().writeAll(buf.items);
-            continue;
+            found = true;
+            if (!type_only or !show_all) {
+                if (type_only) try shell.stdout().writeAll("function\n")
+                else {
+                    const eval_mod = @import("eval.zig");
+                    try shell.stdout().print("{s} is a function\n", .{name});
+                    var buf: std.ArrayListUnmanaged(u8) = .empty;
+                    defer buf.deinit(shell.allocator);
+                    try eval_mod.formatFunctionDef(shell.allocator, &buf, name, body);
+                    try shell.stdout().writeAll(buf.items);
+                }
+            }
         }
-
         if (isBuiltin(name)) {
-            try shell.stdout().print("{s} is a shell builtin\n", .{name});
-            continue;
+            found = true;
+            if (type_only) try shell.stdout().writeAll("builtin\n")
+            else try shell.stdout().print("{s} is a shell builtin\n", .{name});
+            if (type_only and !show_all) break;
         }
-
         if (shell.lookupCommand(name)) |path| {
-            try shell.stdout().print("{s} is {s}\n", .{ name, path });
-            continue;
+            found = true;
+            if (type_only) try shell.stdout().writeAll("file\n")
+            else try shell.stdout().print("{s} is {s}\n", .{ name, path });
+            if (!show_all) break;
         }
-
-        try shell.stderr().print("type: {s}: not found\n", .{name});
-        ret = 1;
+        if (!found) {
+            try shell.stderr().print("type: {s}: not found\n", .{name});
+            ret = 1;
+        }
     }
     return ret;
 }
@@ -2553,6 +2612,12 @@ fn bg(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn wait(shell: *Shell, args: []const []const u8) !u8 {
+    if (args.len > 1 and std.mem.eql(u8, args[1], "-n")) {
+        const result = compat.posix.waitpid(-1, 0);
+        if (result.pid <= 0) return 127;
+        shell.job_table.markProcessStatus(result.pid, result.status);
+        return @import("jobs.zig").JobTable.decodeStatus(result.status).code;
+    }
     if (args.len > 1) {
         // Wait for specific job/pid
         const spec = args[1];
@@ -2934,6 +2999,32 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
     // case still falls through to eval (see below).
     if (args.len < 2) return 0;
 
+    if (std.mem.eql(u8, args[1], "-p") and args.len > 2) {
+        // -p executes NAME with the default PATH, ignoring shell functions.
+        const saved_path = shell.variables.get("PATH");
+        const saved_copy: ?[]u8 = if (saved_path) |p| shell.allocator.dupe(u8, p) catch null else null;
+        defer {
+            // Restore the original PATH (or remove the temporary one).
+            if (saved_copy) |p| {
+                setVar(shell, "PATH", p) catch {};
+                shell.allocator.free(p);
+            } else {
+                if (shell.variables.fetchRemove("PATH")) |kv| {
+                    shell.allocator.free(kv.key);
+                    shell.allocator.free(kv.value);
+                }
+            }
+        }
+        try setVar(shell, "PATH", "/usr/bin:/bin");
+        const target = args[2];
+        if (isBuiltin(target)) {
+            return (try dispatch(shell, target, args[2..])) orelse 0;
+        }
+        // External command: eval should strip both "command" and "-p".
+        shell.command_skip = 2;
+        return error.RunAsCommand;
+    }
+
     if (std.mem.eql(u8, args[1], "-v") or std.mem.eql(u8, args[1], "-V")) {
         if (args.len < 3) return 1;
         const verbose = std.mem.eql(u8, args[1], "-V");
@@ -2992,6 +3083,20 @@ const BenchSample = struct {
     maxrss_kb: isize,
     exit_code: u8,
 };
+
+fn timesCmd(shell: *Shell, _: []const []const u8) !u8 {
+    try shell.stdout().writeAll("0m0.000s 0m0.000s\n0m0.000s 0m0.000s\n");
+    return 0;
+}
+
+fn compgenCmd(shell: *Shell, args: []const []const u8) !u8 {
+    if (args.len < 2 or !std.mem.eql(u8, args[1], "-b")) {
+        try shell.stderr().writeAll("compgen: usage: compgen -b\n");
+        return 2;
+    }
+    for (table) |b| try shell.stdout().print("{s}\n", .{b.name});
+    return 0;
+}
 
 fn timeCmd(shell: *Shell, args: []const []const u8) !u8 {
     const writer = shell.stdout();

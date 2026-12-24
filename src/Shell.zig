@@ -225,6 +225,7 @@ aliases: std.StringHashMap([]const u8),
 alias_lines: std.StringHashMap(AliasOrigin), // where each alias was defined
 current_cmd_line: u32 = 0,
 current_cmd_seq: u32 = 0,
+command_skip: usize = 1, // how many leading args eval strips for `command`
 variables: std.StringHashMap([]const u8),
 // Names that are EXPORTED to child processes. A plain assignment (`x=1`) sets a
 // shell-local variable that must NOT reach children; only `export`ed names and
@@ -259,6 +260,7 @@ opt_failglob: bool = false, // shopt -s failglob
 opt_globstar: bool = true, // shopt globstar (pzish enables recursive ** by default)
 opt_dotglob: bool = false, // shopt -s dotglob
 opt_nocaseglob: bool = false, // shopt -s nocaseglob
+opt_noclobber: bool = false, // set -C: > refuses to overwrite existing files
 opt_extglob: bool = true, // shopt extglob (on by default in bash 5)
 errexit_suppressed: usize = 0, // >0 inside errexit-exempt contexts
 errexit_exempt_last: bool = false, // last command status came from an exempt && LHS

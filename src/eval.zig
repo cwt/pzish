@@ -1309,9 +1309,13 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         // resolve NAME as an external command below, with functions/aliases
         // bypassed (so `ls() { command ls; }` doesn't recurse).
         error.RunAsCommand => {
-            if (expanded_args.items.len >= 2) {
-                shell.allocator.free(expanded_args.items[0]);
-                _ = expanded_args.orderedRemove(0);
+            const skip = @min(shell.command_skip, expanded_args.items.len);
+            shell.command_skip = 1;
+            if (skip < expanded_args.items.len) {
+                for (0..skip) |_| {
+                    shell.allocator.free(expanded_args.items[0]);
+                    _ = expanded_args.orderedRemove(0);
+                }
                 cmd_name = expanded_args.items[0];
                 skip_functions = true;
             } else return 0;
@@ -2294,14 +2298,27 @@ const RedirectOpenMode = enum { trunc, append, read };
 /// not create permission on its directory. This also keeps OpenBSD's unveil
 /// `"rw"` allowance for /dev/null sufficient (the kernel maps O_CREAT to the
 /// create permission even when the path already exists).
+var noclobber_enabled: bool = false;
+
+pub fn setNoclobber(enabled: bool) void {
+    noclobber_enabled = enabled;
+}
+
 fn openRedirectTarget(target: []const u8, mode: RedirectOpenMode) !std.Io.File {
     switch (mode) {
         .read => return std.Io.Dir.cwd().openFile(compat.io(), target, .{ .mode = .read_only }),
         .trunc, .append => {
             const pathz = compat.posix.toPosixPath(target) catch return error.NameTooLong;
             var flags: compat.posix.O = .{ .ACCMODE = .WRONLY, .CLOEXEC = true };
-            if (mode == .trunc) flags.TRUNC = true;
-            if (compat.posix.openZ(&pathz, flags, 0)) |fd| {
+            if (mode == .trunc) {
+                if (noclobber_enabled) {
+                    flags.CREAT = true;
+                    flags.EXCL = true;
+                } else {
+                    flags.TRUNC = true;
+                }
+            }
+            if (compat.posix.openZ(&pathz, flags, if (flags.CREAT) 0o666 else 0)) |fd| {
                 return .{ .handle = fd, .flags = .{ .nonblocking = false } };
             } else |err| switch (err) {
                 error.FileNotFound => return std.Io.Dir.cwd().createFile(compat.io(), target, .{ .truncate = mode == .trunc }),
