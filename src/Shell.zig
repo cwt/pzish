@@ -221,6 +221,11 @@ heredoc_temps: std.ArrayList([]const u8) = .empty,
 
 // shell options (set -e, -u, -x, -o pipefail, -f/noglob)
 opt_errexit: bool = false, // -e: exit on error
+opt_failglob: bool = false, // shopt -s failglob
+opt_globstar: bool = true, // shopt globstar (pzish enables recursive ** by default)
+opt_dotglob: bool = false, // shopt -s dotglob
+opt_nocaseglob: bool = false, // shopt -s nocaseglob
+opt_extglob: bool = true, // shopt extglob (on by default in bash 5)
 errexit_suppressed: usize = 0, // >0 inside errexit-exempt contexts
 errexit_exempt_last: bool = false, // last command status came from an exempt && LHS
 opt_nounset: bool = false, // -u: error on undefined variable
@@ -1971,6 +1976,7 @@ pub fn executeCommandInternal(self: *Shell, command: []const u8) !u8 {
     };
 
     return eval.evaluateAst(self, ast_root) catch |err| switch (err) {
+        error.GlobNoMatch => 1,
         error.ShellExit => self.exit_code,
         else => err,
     };

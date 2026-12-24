@@ -2279,12 +2279,17 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
     const Opt = struct { name: []const u8, ptr: ?*bool };
     const opts = [_]Opt{
         .{ .name = "expand_aliases", .ptr = &shell.expand_aliases },
-        .{ .name = "extglob", .ptr = null },
+        .{ .name = "extglob", .ptr = &shell.opt_extglob },
         .{ .name = "nullglob", .ptr = &shell.opt_nullglob },
+        .{ .name = "failglob", .ptr = &shell.opt_failglob },
+        .{ .name = "globstar", .ptr = &shell.opt_globstar },
+        .{ .name = "dotglob", .ptr = &shell.opt_dotglob },
+        .{ .name = "nocaseglob", .ptr = &shell.opt_nocaseglob },
     };
     var set_mode: ?bool = null;
     var quiet = false;
     var print_cmd = false;
+    var o_mode = false;
     var i: usize = 1;
     while (i < args.len and args[i].len > 1 and args[i][0] == '-') : (i += 1) {
         if (std.mem.eql(u8, args[i], "--")) {
@@ -2296,6 +2301,7 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
             'u' => set_mode = false,
             'q' => quiet = true,
             'p' => print_cmd = true,
+            'o' => o_mode = true,
             else => {
                 try shell.stderr().print("shopt: -{c}: invalid option\nshopt: usage: shopt [-pqsu] [optname ...]\n", .{f});
                 return 2;
@@ -2303,6 +2309,33 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
         };
     }
     const names = args[i..];
+
+    if (o_mode) {
+        if (set_mode == null and names.len == 0) return set(shell, &.{ "set" });
+        for (names) |n| {
+            const canonical: ?[]const u8 = if (std.mem.eql(u8, n, "noglob")) "noglob"
+                else if (std.mem.eql(u8, n, "errexit")) "errexit"
+                else if (std.mem.eql(u8, n, "nounset")) "nounset"
+                else if (std.mem.eql(u8, n, "xtrace")) "xtrace"
+                else if (std.mem.eql(u8, n, "pipefail")) "pipefail"
+                else null;
+            if (canonical) |flag| {
+                if (set_mode) |want| {
+                    const arg = if (want) try std.fmt.allocPrint(shell.allocator, "-{s}", .{flag}) else try std.fmt.allocPrint(shell.allocator, "+{s}", .{flag});
+                    defer shell.allocator.free(arg);
+                    const rc = try set(shell, &.{ "set", arg });
+                    if (rc != 0) return rc;
+                } else if (!quiet) {
+                    const on = @import("eval.zig").isShellOption(shell, flag);
+                    try shell.stdout().print("{s:<20}\t{s}\n", .{ flag, if (on) "on" else "off" });
+                }
+            } else {
+                try shell.stderr().print("shopt: {s}: invalid shell option name\n", .{n});
+                return 1;
+            }
+        }
+        return 0;
+    }
 
     var status: u8 = 0;
     for (opts) |o| {

@@ -3307,12 +3307,20 @@ const FieldBuilder = struct {
         // never lists the directory; `"app/[id]"/*` lists that directory).
         // No match keeps the field as written.
         if (self.unquoted_glob and !self.shell.opt_noglob) {
-            const matches = try glob.expandGlob(self.shell.allocator, self.pat.items);
+            const matches = try glob.expandGlob(self.shell.allocator, self.pat.items, .{
+                .dotglob = self.shell.opt_dotglob,
+                .nocaseglob = self.shell.opt_nocaseglob,
+                .globstar = self.shell.opt_globstar,
+                .failglob = self.shell.opt_failglob,
+            });
             defer glob.freeGlobResults(self.shell.allocator, matches);
             if (matches.len > 0 and !(matches.len == 1 and std.mem.eql(u8, matches[0], self.pat.items))) {
                 for (matches) |m| try self.out.append(self.shell.allocator, try self.shell.allocator.dupe(u8, m));
             } else if (self.shell.opt_nullglob) {
                 // no match, no field
+            } else if (self.shell.opt_failglob) {
+                try self.shell.stderr().print("pzish: no match: {s}\n", .{self.pat.items});
+                return error.GlobNoMatch;
             } else {
                 try self.out.append(self.shell.allocator, try self.shell.allocator.dupe(u8, self.cur.items));
             }
@@ -3577,13 +3585,22 @@ fn aliasFor(shell: *Shell, name: []const u8) ?[]const u8 {
 // the command verbatim, which is the whole point of the option.
 fn appendGlobbedField(shell: *Shell, word: []const u8, out: *std.ArrayList([]const u8)) !void {
     if (!shell.opt_noglob and glob.hasGlobChars(word)) {
-        const glob_results = try glob.expandGlob(shell.allocator, word);
+        const glob_results = try glob.expandGlob(shell.allocator, word, .{
+            .dotglob = shell.opt_dotglob,
+            .nocaseglob = shell.opt_nocaseglob,
+            .globstar = shell.opt_globstar,
+            .failglob = shell.opt_failglob,
+        });
         defer glob.freeGlobResults(shell.allocator, glob_results);
         if (glob_results.len != 0) {
             for (glob_results) |m| try out.append(shell.allocator, try shell.allocator.dupe(u8, m));
             return;
         }
         if (shell.opt_nullglob) return;
+        if (shell.opt_failglob) {
+            try shell.stderr().print("pzish: no match: {s}\n", .{word});
+            return error.GlobNoMatch;
+        }
     }
     try out.append(shell.allocator, try shell.allocator.dupe(u8, word));
 }
@@ -4289,7 +4306,7 @@ fn statPosix(path: []const u8) ?compat.posix.FileStat {
     return compat.posix.statPath(pathz, true);
 }
 
-fn isShellOption(shell: *Shell, name: []const u8) bool {
+pub fn isShellOption(shell: *Shell, name: []const u8) bool {
     if (std.mem.eql(u8, name, "errexit")) return shell.opt_errexit;
     if (std.mem.eql(u8, name, "nounset")) return shell.opt_nounset;
     if (std.mem.eql(u8, name, "xtrace")) return shell.opt_xtrace;

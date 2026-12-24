@@ -3,21 +3,58 @@
 const std = @import("std");
 const compat = @import("compat.zig");
 
-pub fn expandGlob(allocator: std.mem.Allocator, pattern: []const u8) ![][]const u8 {
+pub const GlobOptions = struct {
+    dotglob: bool = false,
+    nocaseglob: bool = false,
+    globstar: bool = false,
+    failglob: bool = false,
+};
+
+pub fn expandGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: GlobOptions) ![][]const u8 {
+    // With globstar off (bash default), '**' behaves like '*' (no recursive walk).
+    var collapsed: ?[]u8 = null;
+    defer if (collapsed) |c| allocator.free(c);
+    var effective = pattern;
+    if (!opts.globstar and hasActiveDoubleStar(pattern)) {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer out.deinit(allocator);
+        var i: usize = 0;
+        while (i < pattern.len) {
+            if (pattern[i] == '\\' and i + 1 < pattern.len) {
+                try out.appendSlice(allocator, pattern[i .. i + 2]);
+                i += 2;
+                continue;
+            }
+            if (pattern[i] == '*') {
+                try out.append(allocator, '*');
+                while (i < pattern.len and pattern[i] == '*') i += 1;
+                continue;
+            }
+            try out.append(allocator, pattern[i]);
+            i += 1;
+        }
+        collapsed = try out.toOwnedSlice(allocator);
+        effective = collapsed.?;
+    }
+
     // check if pattern contains glob characters
-    if (!hasActiveGlobChars(pattern)) {
+    if (!hasActiveGlobChars(effective)) {
         // no (unescaped) glob chars, return as-is
         const result = try allocator.alloc([]const u8, 1);
-        result[0] = try allocator.dupe(u8, pattern);
+        result[0] = try allocator.dupe(u8, effective);
         return result;
     }
 
-    // handle different glob types
-    if (hasActiveDoubleStar(pattern)) {
-        return expandRecursiveGlob(allocator, pattern);
-    } else {
-        return expandSimpleGlob(allocator, pattern);
+    if (hasActiveDoubleStar(effective)) {
+        return expandRecursiveGlob(allocator, effective, opts);
     }
+    return expandSimpleGlob(allocator, effective, opts);
+}
+
+fn lowerAsciiBuf(buf: []u8, s: []const u8) []const u8 {
+    const n = @min(buf.len, s.len);
+    for (s[0..n], 0..) |c, i| buf[i] = std.ascii.toLower(c);
+    return buf[0..n];
 }
 
 // Glob character check using lookup table
@@ -93,7 +130,7 @@ fn freeList(allocator: std.mem.Allocator, list: *std.ArrayList([]const u8)) void
 // Expands one path component at a time. Splitting at the last '/' and opening
 // the directory half literally can't do `*/main.zig`: there is no directory
 // called `*`, so the pattern silently came back unexpanded.
-fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8) ![][]const u8 {
+fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: GlobOptions) ![][]const u8 {
     // leading slashes are kept verbatim (`//x` stays `//x`, as in bash)
     var lead: usize = 0;
     while (lead < pattern.len and pattern[lead] == '/') lead += 1;
@@ -129,13 +166,16 @@ fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8) ![][]cons
                 var dir = std.Io.Dir.cwd().openDir(compat.io(), dir_path, .{ .iterate = true }) catch continue;
                 defer dir.close(compat.io());
 
-                // A leading '.' is only matched by a literal '.' in the pattern
-                // (POSIX: hidden files hidden from wildcards).
-                const matches_dot = comp[0] == '.';
+                // A leading '.' is only matched by a literal '.' or dotglob.
+                const matches_dot = comp[0] == '.' or opts.dotglob;
+                var pbuf: [512]u8 = undefined;
+                var nbuf: [512]u8 = undefined;
+                const pat_cmp = if (opts.nocaseglob) lowerAsciiBuf(&pbuf, comp) else comp;
                 var iter = dir.iterate();
                 while (try iter.next(compat.io())) |entry| {
                     if (entry.name.len > 0 and entry.name[0] == '.' and !matches_dot) continue;
-                    if (!matchGlob(comp, entry.name)) continue;
+                    const name_cmp = if (opts.nocaseglob) lowerAsciiBuf(&nbuf, entry.name) else entry.name;
+                    if (!matchGlob(pat_cmp, name_cmp)) continue;
                     // an intermediate component has to be enterable
                     if (!is_last and entry.kind != .directory and entry.kind != .sym_link) continue;
                     try next.append(allocator, try joinPath(allocator, prefix, entry.name));
@@ -151,33 +191,61 @@ fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8) ![][]cons
     return try prefixes.toOwnedSlice(allocator);
 }
 
-fn expandRecursiveGlob(allocator: std.mem.Allocator, pattern: []const u8) ![][]const u8 {
+fn expandRecursiveGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: GlobOptions) ![][]const u8 {
     var results = try std.ArrayList([]const u8).initCapacity(allocator, 16);
     errdefer {
         for (results.items) |item| allocator.free(item);
         results.deinit(allocator);
     }
 
-    // split on **
-    const star_star_idx = std.mem.indexOf(u8, pattern, "**") orelse return error.InvalidPattern;
-    const prefix = pattern[0..star_star_idx];
+    // split on the first unescaped **
+    var star_star_idx: ?usize = null;
+    var i: usize = 0;
+    while (i + 1 < pattern.len) : (i += 1) {
+        if (pattern[i] == '\\') {
+            i += 1;
+            continue;
+        }
+        if (pattern[i] == '*' and pattern[i + 1] == '*') {
+            star_star_idx = i;
+            break;
+        }
+    }
+    const sp = star_star_idx orelse return error.InvalidPattern;
+    const prefix = pattern[0..sp];
     // `**/x`: the suffix is a filename, so it must not keep the '/'
-    const suffix = std.mem.trimStart(u8, pattern[star_star_idx + 2 ..], "/");
+    const suffix = std.mem.trimStart(u8, pattern[sp + 2 ..], "/");
 
-    // start directory
-    const start_dir = if (prefix.len > 0 and prefix[prefix.len - 1] == '/')
-        prefix[0 .. prefix.len - 1]
-    else if (prefix.len > 0)
-        prefix
-    else
-        ".";
+    // Expand wildcard components in the prefix as directories.
+    const starts = if (hasActiveGlobChars(prefix)) blk: {
+        const pe = try std.fmt.allocPrint(allocator, "{s}/", .{prefix});
+        defer allocator.free(pe);
+        break :blk try expandSimpleGlob(allocator, pe, opts);
+    } else blk: {
+        const arr = try allocator.alloc([]const u8, 1);
+        const start_dir = if (prefix.len > 0 and prefix[prefix.len - 1] == '/')
+            prefix[0 .. prefix.len - 1]
+        else if (prefix.len > 0)
+            prefix
+        else
+            ".";
+        arr[0] = try allocator.dupe(u8, start_dir);
+        break :blk arr;
+    };
+    defer {
+        for (starts) |s| allocator.free(s);
+        allocator.free(starts);
+    }
 
-    // recursively walk directories (start at depth 0)
-    try walkRecursive(allocator, &results, start_dir, suffix, 0);
+    for (starts) |start_dir| {
+        const dir_path = if (start_dir.len > 0 and start_dir[start_dir.len - 1] == '/')
+            start_dir[0 .. start_dir.len - 1]
+        else
+            start_dir;
+        try walkRecursive(allocator, &results, dir_path, suffix, 0, opts);
+    }
 
-    // sort results
     std.mem.sort([]const u8, results.items, {}, stringLessThan);
-
     return try results.toOwnedSlice(allocator);
 }
 
@@ -189,6 +257,7 @@ fn walkRecursive(
     dir_path: []const u8,
     file_pattern: []const u8,
     depth: u8,
+    opts: GlobOptions,
 ) !void {
     // depth limit to prevent stack overflow on deep/cyclic trees
     if (depth >= MAX_GLOB_DEPTH) return;
@@ -204,17 +273,23 @@ fn walkRecursive(
         // skip hidden files unless explicitly in pattern
         // (length-guarded like the same check in expandGlob — indexing [0] on an
         // empty name is an out-of-bounds read)
-        if (entry.name.len > 0 and entry.name[0] == '.' and file_pattern.len > 0 and file_pattern[0] != '.') {
+        if (entry.name.len > 0 and entry.name[0] == '.' and
+            file_pattern.len > 0 and file_pattern[0] != '.' and !opts.dotglob)
+        {
             continue;
         }
 
         // only recurse into real directories, skip symlinks to avoid loops
         if (entry.kind == .directory) {
-            try walkRecursive(allocator, results, full_path, file_pattern, depth + 1);
+            try walkRecursive(allocator, results, full_path, file_pattern, depth + 1, opts);
         }
 
         // check if file matches pattern
-        if (file_pattern.len == 0 or matchGlob(file_pattern, entry.name)) {
+        var pbuf: [512]u8 = undefined;
+        var nbuf: [512]u8 = undefined;
+        const pat_cmp = if (opts.nocaseglob) lowerAsciiBuf(&pbuf, file_pattern) else file_pattern;
+        const name_cmp = if (opts.nocaseglob) lowerAsciiBuf(&nbuf, entry.name) else entry.name;
+        if (file_pattern.len == 0 or matchGlob(pat_cmp, name_cmp)) {
             const result = try allocator.dupe(u8, full_path);
             errdefer allocator.free(result);
             try results.append(allocator, result);
