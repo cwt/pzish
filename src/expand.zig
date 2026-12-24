@@ -175,7 +175,7 @@ fn appendPositionalSlice(sh: *Shell, result: *std.ArrayList(u8), offset: usize, 
     const count_str = sh.variables.get("#") orelse return;
     const count = std.fmt.parseInt(usize, count_str, 10) catch return;
     const start = if (offset == 0) 1 else offset;
-    const end = if (length) |l| @min(start + l, count + 1) else count + 1;
+    const end = if (length) |l| @min(start +| l, count + 1) else count + 1;
     var idx: usize = start;
     var emitted: usize = 0;
     while (idx < end and idx <= count) : (idx += 1) {
