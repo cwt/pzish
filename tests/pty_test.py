@@ -654,6 +654,18 @@ def _(sh):
     expect_soon(sh, "timed_stop_66")
 
 
+@test("time reports rusage and preserves the child's exit status")
+def _(sh):
+    # The time builtin's wait goes through foreground.Session.reap with
+    # rusage: a real wait4 with the child's memory/user/sys counters, and the
+    # timed child's status still becomes $?.
+    sh.sendline("time -v sh -c 'exit 7'; echo timed_rc_$?")
+    out = expect_soon(sh, "timed_rc_7", timeout=8)
+    b = clean(out)
+    for field in ("real", "user", "sys"):
+        assert field in b, f"time -v missing {field} rusage field: {b[-400:]!r}"
+
+
 @test("ctrl-c interrupts a command reading a process substitution")
 def _(sh):
     # <(sleep 30): cat blocks on the pipe until the substitution child exits.
@@ -1562,6 +1574,28 @@ case "$reply" in
 esac
 printf '%s\\n' '{"t":"done"}'
 """
+
+
+@test("session tool child falls back cleanly when pidfd is unavailable")
+def _(sh):
+    # macOS/BSD have no pidfd_open. The async host must degrade to an inline
+    # wait instead of parking the run forever; ZISH_NO_PIDFD forces that path
+    # on Linux so the fallback is covered here too.
+    featroot = make_session_featroot("toolfallback", TOOLWAIT_SCRIPT)
+    small = Shell(env_extra={"ZISH_FEAT_PATH": featroot, "ZISH_NO_PIDFD": "1"})
+    try:
+        small.read()
+        small.sendline("toolfallback")
+        expect_soon(small, "started")
+        expect_soon(small, "ended", timeout=8)
+        b = clean(small.buf)
+        assert "tool-completed" in b, f"fallback lost the tool result: {b[-400:]!r}"
+        assert "tool-output-missing" not in b, f"fallback lost tool output: {b[-400:]!r}"
+        small.sendline("echo after_fallback_$((7 + 8))")
+        expect_soon(small, "after_fallback_15")
+    finally:
+        small.close()
+        shutil.rmtree(featroot, ignore_errors=True)
 
 
 @test("run result carries the real exit code")

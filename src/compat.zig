@@ -98,7 +98,10 @@ pub fn sleep(ns: u64) void {
 pub fn readAll(file: std.Io.File, buf: []u8) !usize {
     var n: usize = 0;
     while (n < buf.len) {
-        const r = try file.readStreaming(io(), &.{buf[n..]});
+        const r = file.readStreaming(io(), &.{buf[n..]}) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
         if (r == 0) break;
         n += r;
     }
@@ -637,6 +640,12 @@ pub const posix = struct {
     /// callers fall back to waitpid without issuing a Linux-only syscall.
     pub fn pidfdOpen(pid: pid_t) fd_t {
         if (builtin.os.tag != .linux) return -1;
+        // Test seam: force the non-pidfd fallback on Linux so the async
+        // session host's degraded path is exercised in CI without a macOS/BSD
+        // runner. Disabling an optimization never weakens isolation.
+        if (getenv("ZISH_NO_PIDFD")) |v| {
+            if (mem.eql(u8, v, "1")) return -1;
+        }
         const rc = std.os.linux.pidfd_open(pid, 0);
         const signed: isize = @bitCast(rc);
         if (signed < 0) return -1;
@@ -1032,6 +1041,229 @@ test "compat terminal helpers reject non-ttys and work on /dev/tty when present"
     const original = try posix.tcgetattr(tty_fd);
     try posix.tcsetattr(tty_fd, .NOW, original);
     try std.testing.expect(posix.ioctlWinsize(tty_fd) != null);
+}
+
+// ---------------------------------------------------------------------------
+// std.process.spawn probe — the SpawnOptions surface Phase 6 relies on:
+// .stdin/.stdout/.stderr pipe/ignore/file/inherit, .environ_map, .cwd
+// (.path/.dir), .pgid, request_resource_usage_statistics, Child.wait/kill.
+// Runs natively wherever this test suite runs; cross-compiles for non-Linux.
+// ---------------------------------------------------------------------------
+
+test "compat spawn probe: pipe, ignore, file and inherit stdio" {
+    const io_ = io();
+
+    // All three stdio pipes, with a round-trip through stdin/stdout/stderr.
+    var c1 = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "cat; printf err >&2" },
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .pipe,
+    });
+    const in1 = c1.stdin orelse return error.TestUnexpectedResult;
+    try writeAll(in1, "hello");
+    in1.close(io_);
+    c1.stdin = null;
+
+    var out1: [64]u8 = undefined;
+    const nout1 = try readAll(c1.stdout.?, &out1);
+    const stdout1 = c1.stdout.?;
+    stdout1.close(io_);
+    c1.stdout = null;
+    var err1: [64]u8 = undefined;
+    const nerr1 = try readAll(c1.stderr.?, &err1);
+    const stderr1 = c1.stderr.?;
+    stderr1.close(io_);
+    c1.stderr = null;
+    const term1 = try c1.wait(io_);
+    try std.testing.expect(term1 == .exited);
+    try std.testing.expectEqual(@as(u8, 0), term1.exited);
+    try std.testing.expectEqualStrings("hello", out1[0..nout1]);
+    try std.testing.expectEqualStrings("err", err1[0..nerr1]);
+
+    // stdin .ignore is /dev/null: cat sees EOF immediately and writes nothing.
+    var c2 = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "cat" },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    var out2: [16]u8 = undefined;
+    const nout2 = try readAll(c2.stdout.?, &out2);
+    const stdout2 = c2.stdout.?;
+    stdout2.close(io_);
+    c2.stdout = null;
+    const term2 = try c2.wait(io_);
+    try std.testing.expect(term2 == .exited);
+    try std.testing.expectEqual(@as(u8, 0), term2.exited);
+    try std.testing.expectEqual(@as(usize, 0), nout2);
+
+    // stdout .file lands in the supplied handle.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const out_file = try tmp.dir.createFile(io_, "spawn-file.out", .{ .read = true, .truncate = true });
+    defer out_file.close(io_);
+    var c3 = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "printf filed" },
+        .stdin = .ignore,
+        .stdout = .{ .file = out_file },
+        .stderr = .ignore,
+    });
+    const term3 = try c3.wait(io_);
+    try std.testing.expect(term3 == .exited);
+    try std.testing.expectEqual(@as(u8, 0), term3.exited);
+    _ = try posix.lseek(out_file.handle, 0, 0);
+    var file_buf: [16]u8 = undefined;
+    const nfile = try readAll(out_file, &file_buf);
+    try std.testing.expectEqualStrings("filed", file_buf[0..nfile]);
+
+    // .inherit on all three is accepted and preserves the exit status.
+    var c4 = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "exit 0" },
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    });
+    const term4 = try c4.wait(io_);
+    try std.testing.expect(term4 == .exited);
+    try std.testing.expectEqual(@as(u8, 0), term4.exited);
+}
+
+test "compat spawn probe: environ_map replaces the child environment" {
+    const io_ = io();
+    var map = std.process.Environ.Map.init(std.testing.allocator);
+    defer map.deinit();
+    try map.put("SPAWN_PROBE_ENV", "from-map");
+    var child = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "printf '%s|%s' \"$SPAWN_PROBE_ENV\" \"${HOME-unset}\"" },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .ignore,
+        .environ_map = &map,
+    });
+    var buf: [64]u8 = undefined;
+    const n = try readAll(child.stdout.?, &buf);
+    const stdout = child.stdout.?;
+    stdout.close(io_);
+    child.stdout = null;
+    const term = try child.wait(io_);
+    try std.testing.expect(term == .exited);
+    try std.testing.expectEqual(@as(u8, 0), term.exited);
+    try std.testing.expectEqualStrings("from-map|unset", buf[0..n]);
+}
+
+test "compat spawn probe: cwd accepts both path and directory handle" {
+    const io_ = io();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const marker = try tmp.dir.createFile(io_, "marker", .{ .truncate = true });
+    marker.close(io_);
+
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_path = try std.fmt.bufPrint(&pbuf, ".zig-cache/tmp/{s}", .{tmp.sub_path[0..]});
+
+    var by_path = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "test -f marker && printf path-ok" },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .ignore,
+        .cwd = .{ .path = dir_path },
+    });
+    var pout: [32]u8 = undefined;
+    const pn = try readAll(by_path.stdout.?, &pout);
+    const pfile = by_path.stdout.?;
+    pfile.close(io_);
+    by_path.stdout = null;
+    const pterm = try by_path.wait(io_);
+    try std.testing.expect(pterm == .exited);
+    try std.testing.expectEqual(@as(u8, 0), pterm.exited);
+    try std.testing.expectEqualStrings("path-ok", pout[0..pn]);
+
+    var by_dir = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "test -f marker && printf dir-ok" },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .ignore,
+        .cwd = .{ .dir = tmp.dir },
+    });
+    var dout: [32]u8 = undefined;
+    const dn = try readAll(by_dir.stdout.?, &dout);
+    const dfile = by_dir.stdout.?;
+    dfile.close(io_);
+    by_dir.stdout = null;
+    const dterm = try by_dir.wait(io_);
+    try std.testing.expect(dterm == .exited);
+    try std.testing.expectEqual(@as(u8, 0), dterm.exited);
+    try std.testing.expectEqualStrings("dir-ok", dout[0..dn]);
+}
+
+test "compat spawn probe: pgid, request_resource_usage_statistics and kill" {
+    const io_ = io();
+
+    // .pgid = 0 puts the child in its own process group (leader = pid).
+    var grouped = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "read x || true" },
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .pgid = 0,
+    });
+    const gpid = grouped.id orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(gpid, posix.getProcessGroup(gpid));
+    if (grouped.stdin) |s| {
+        s.close(io_);
+        grouped.stdin = null;
+    }
+    const gterm = try grouped.wait(io_);
+    try std.testing.expect(gterm == .exited);
+    try std.testing.expectEqual(@as(u8, 0), gterm.exited);
+
+    // rusage is populated when requested.
+    var measured = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "exit 0" },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .request_resource_usage_statistics = true,
+    });
+    const mterm = try measured.wait(io_);
+    try std.testing.expect(mterm == .exited);
+    try std.testing.expectEqual(@as(u8, 0), mterm.exited);
+    const rss = measured.resource_usage_statistics.getMaxRss() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(rss > 0);
+
+    // Child.kill terminates a blocked child, reaps it, and cleans its pipes.
+    var killer = try std.process.spawn(io_, .{
+        .argv = &.{ "/bin/sh", "-c", "read x" },
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    killer.kill(io_);
+    try std.testing.expect(killer.id == null);
+    try std.testing.expect(killer.stdin == null);
+    try std.testing.expect(killer.stdout == null);
+    try std.testing.expect(killer.stderr == null);
+}
+
+test "compat waitRusage reaps a child with rusage (time builtin path)" {
+    var status: u32 = 0;
+    var ru: posix.rusage = std.mem.zeroes(posix.rusage);
+    const pid = try posix.fork();
+    if (pid == 0) {
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "exit 7", null };
+        posix.execveZ("/bin/sh", &argv, posix.environ()) catch {};
+        posix.exit(127);
+    }
+    while (true) {
+        const rc = posix.waitRusage(pid, &status, 0, &ru);
+        if (rc == pid) break;
+        if (rc < 0 and posix.errno(rc) == .INTR) continue;
+        return error.TestUnexpectedResult;
+    }
+    try std.testing.expect(posix.W.IFEXITED(status));
+    try std.testing.expectEqual(@as(u8, 7), posix.W.EXITSTATUS(status));
+    try std.testing.expect(ru.maxrss >= 0);
 }
 
 /// One enum member. Zig 0.16 stores enums as `@typeInfo(T).@"enum".fields`

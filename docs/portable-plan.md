@@ -389,18 +389,44 @@ to `usize` before calling `std.os.linux.errno`.
 
 ### Phase 6 — Portable process execution and shell integration
 
-- [ ] Keep the shell evaluator's `fork` (state snapshot) and
+- [x] Keep the shell evaluator's `fork` (state snapshot) and
   `foreground.zig` job-control sequence; do not replace them with
   `std.process.spawn`.
-- [ ] Replace helper children spawned by feats (`curl`, `env`, compilers,
+  - Audited: the evaluator's command substitution/pipeline/background forks,
+    `time`'s timed foreground child, session feat/tool-child forks, and the
+    single `foreground.Session` terminal/pgroup/wait sequence remain intact;
+    `std.process.spawn` is used only for helper children.
+- [x] Replace helper children spawned by feats (`curl`, `env`, compilers,
   reporters) with `std.process.spawn`/`run` and `Child.wait`/`kill`.
-- [ ] Probe `std.process.spawn` `SpawnOptions` on macOS/BSD for:
+  - Completed with Phase 5: all feat helper children go through
+    `std.process.spawn`/`run` (plus the shared `feat.runCapture` wrapper) with
+    `Child.wait`/`Child.kill`; no raw fork/exec/wait/pipe calls remain under
+    `feats/` (enforced by `scripts/check-linux-apis.sh --fail`). Core helper
+    probes (`completion.zig`, `git.zig`, `expand.zig`) also use std.process.
+- [x] Probe `std.process.spawn` `SpawnOptions` on macOS/BSD for:
   `.stdin/.stdout/.stderr` `.pipe`/`.ignore`/`.inherit`, `.environ_map`,
   `.cwd`, `.pgid`, `request_resource_usage_statistics`; verify `time` builtin
   rusage path with a libc-backed `wait4` fallback where needed.
-- [ ] Verify `src/session.zig` async host falls back cleanly when pidfd is
+  - Added `src/compat.zig` probe tests covering pipe/ignore/file/inherit
+    stdio, `environ_map` replacement/isolation, `cwd` by path and dir handle,
+    `pgid = 0`, `request_resource_usage_statistics` (`getMaxRss`), `Child.kill`
+    cleanup, and the libc-backed `compat.posix.waitRusage` path used by `time`.
+    `time -v` rusage/exit-status coverage added to `tests/pty_test.py`. Tests
+    pass natively on Linux (Zig 0.16.0/0.17.x) and compile with
+    `--test-no-exec` for all five non-Linux targets; macOS/BSD runtime
+    execution runs in Phase 7 CI.
+  - `compat.posix.waitRusage` uses `std.c.wait4`/target `rusage` layout with
+    `foreground.Session.reap`'s EINTR retry; no raw Linux `wait4` syscall is
+    used off Linux.
+- [x] Verify `src/session.zig` async host falls back cleanly when pidfd is
   unavailable (no pidfd on macOS/BSD) and that sync host mode remains
   identical to Linux behavior.
+  - Added `ZISH_NO_PIDFD=1` test seam in `compat.posix.pidfdOpen` and a PTY
+    test that forces the pidfd-less path: the async host completes the tool
+    inline, returns the real result, and the prompt stays usable after the
+    session ends. The sync host path is unchanged and covered by the existing
+    redirected-stdout session-feat test; `docs/frames.md` documents the
+    non-pidfd fallback. Non-Linux runtime remains Phase 7 CI.
 
 ### Phase 7 — Build, packaging, CI, and platform targets
 

@@ -96,10 +96,13 @@ mutations do **not** propagate back. The child:
 - has its stdout captured to an unlinked temp file (returned in `result.out`).
 
 Execution is **lockstep**: one `run` in flight per session. A second `run`
-before the first's `result` is refused `busy`. In the async host the child's
-`pidfd` joins the input poll set, so the prompt stays live while a tool runs;
-`Ctrl-C` at the prompt edits the line and does **not** kill the tool child
-(`session kill` is the kill switch).
+before the first's `result` is refused `busy`. In the async host on Linux the
+child's `pidfd` joins the input poll set, so the prompt stays live while a tool
+runs; `Ctrl-C` at the prompt edits the line and does **not** kill the tool
+child (`session kill` is the kill switch). Where `pidfd_open` is unavailable
+(macOS/BSD, or an old kernel), the host completes the tool inline via a
+blocking wait — the same behavior as the sync host — rather than parking the
+run forever. `ZISH_NO_PIDFD=1` forces this fallback on Linux for testing.
 
 ## 4. Lifecycle
 
