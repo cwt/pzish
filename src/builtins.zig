@@ -1698,13 +1698,20 @@ fn getopts(shell: *Shell, args: []const []const u8) !u8 {
 
     const optstring = args[1];
     const varname = args[2];
+    if (!isValidIdentifier(varname)) {
+        try shell.stderr().print("getopts: `{s}': not a valid identifier\n", .{varname});
+        return 1;
+    }
 
     const optind_str = shell.variables.get("OPTIND") orelse "1";
     var optind = std.fmt.parseInt(usize, optind_str, 10) catch 1;
 
     var idx_buf: [16]u8 = undefined;
     const idx_str = std.fmt.bufPrint(&idx_buf, "{d}", .{optind}) catch return 1;
-    const arg = shell.variables.get(idx_str) orelse return 1;
+    // Own the positional argument: setVar(varname, ...) below can free the
+    // borrowed value from shell.variables, and arg[2..] is still needed after it.
+    const arg = try shell.allocator.dupe(u8, shell.variables.get(idx_str) orelse return 1);
+    defer shell.allocator.free(arg);
 
     if (arg.len < 2 or arg[0] != '-') return 1;
 
@@ -2570,6 +2577,15 @@ fn exit(shell: *Shell, args: []const []const u8) !u8 {
     shell.running = false;
     shell.exit_code = code;
     return error.ShellExit;
+}
+
+fn isValidIdentifier(s: []const u8) bool {
+    if (s.len == 0) return false;
+    if (!std.ascii.isAlphabetic(s[0]) and s[0] != '_') return false;
+    for (s[1..]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    }
+    return true;
 }
 
 /// Bash exit/return statuses are taken modulo 256 (negative values wrap too).
