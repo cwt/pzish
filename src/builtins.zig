@@ -1183,6 +1183,9 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     var prompt: ?[]const u8 = null;
     var timeout_secs: ?u32 = null;
     var nchars: ?usize = null;
+    var exact_chars: ?usize = null; // -N: read exactly N chars, keeping delimiters
+    var delim: u8 = '\n';
+    var array_var: ?[]const u8 = null; // -a NAME
     var silent = false;
     var raw = false;
     var varnames_start: usize = 1;
@@ -1219,6 +1222,30 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                 try shell.stderr().writeAll("read: invalid count\n");
                 return 1;
             };
+        } else if (std.mem.eql(u8, arg, "-N")) {
+            i += 1;
+            if (i >= args.len) {
+                try shell.stderr().writeAll("read: -N requires count\n");
+                return 1;
+            }
+            exact_chars = std.fmt.parseInt(usize, args[i], 10) catch {
+                try shell.stderr().writeAll("read: invalid count\n");
+                return 1;
+            };
+        } else if (std.mem.eql(u8, arg, "-d")) {
+            i += 1;
+            if (i >= args.len) {
+                try shell.stderr().writeAll("read: -d requires delimiter\n");
+                return 1;
+            }
+            delim = if (args[i].len == 0) 0 else args[i][0];
+        } else if (std.mem.eql(u8, arg, "-a")) {
+            i += 1;
+            if (i >= args.len) {
+                try shell.stderr().writeAll("read: -a requires array name\n");
+                return 1;
+            }
+            array_var = args[i];
         } else if (std.mem.eql(u8, arg, "-s")) {
             silent = true;
         } else if (std.mem.eql(u8, arg, "-r")) {
@@ -1262,7 +1289,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
         orig_termios = compat.posix.tcgetattr(stdin_fd) catch null;
         if (orig_termios) |ot| {
             var nt = ot;
-            nt.lflag.ICANON = (nchars == null); // line mode unless -n
+            nt.lflag.ICANON = (nchars == null and exact_chars == null); // line mode unless -n/-N
             nt.lflag.ECHO = !silent;
             nt.lflag.ISIG = true; // Ctrl+C can abort the read
             nt.iflag.ICRNL = true; // Enter (CR) arrives as LF
@@ -1301,9 +1328,9 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     // past the line. -n (char count), -t (timeout), and non-raw (backslash
     // processing) change the stop condition, so they keep the byte path below.
     var used_fast = false;
-    if (raw and nchars == null and timeout_secs == null) {
+    if (raw and nchars == null and exact_chars == null and timeout_secs == null) {
         var lr = LineReader.init(stdin_fd);
-        const had_delim = lr.nextLine(shell.allocator, &line_buf, '\n') catch return 1;
+        const had_delim = lr.nextLine(shell.allocator, &line_buf, delim) catch return 1;
         lr.pushback();
         var v = line_buf.items;
         if (had_delim and v.len > 0 and v[v.len - 1] == '\n') v = v[0 .. v.len - 1];
@@ -1313,7 +1340,20 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     if (!used_fast) {
-        if (nchars) |limit| {
+        if (exact_chars) |limit| {
+            // -N reads exactly `limit` characters, preserving delimiters.
+            var count: usize = 0;
+            while (count < limit) {
+                var b: [1]u8 = undefined;
+                const n = readOneByte(stdin_fd, timeout_secs, timeout_ms, &b) catch return 1;
+                if (n == 0) {
+                    hit_eof = true;
+                    break;
+                }
+                try line_buf.append(shell.allocator, b[0]);
+                count += 1;
+            }
+        } else if (nchars) |limit| {
             var chars_read: usize = 0;
             while (chars_read < limit) {
                 var ch: [4]u8 = undefined;
@@ -1348,7 +1388,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                     hit_eof = true;
                     break;
                 }
-                if (c[0] == '\n') break;
+                if (c[0] == delim) break;
                 if (!raw and c[0] == '\\') {
                     const n2 = readOneByte(stdin_fd, timeout_secs, timeout_ms, &c) catch return 1;
                     if (n2 == 0) {
@@ -1368,6 +1408,21 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     // which this slice would otherwise keep reading during field splitting.
     const ifs = try shell.allocator.dupe(u8, shell.variables.get("IFS") orelse " \t\n");
     defer shell.allocator.free(ifs);
+
+    if (array_var) |name| {
+        var fields: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer {
+            for (fields.items) |f| shell.allocator.free(f);
+            fields.deinit(shell.allocator);
+        }
+        var it = glob.IfsSplitter.init(value, ifs);
+        while (it.next()) |field| {
+            try fields.append(shell.allocator, try shell.allocator.dupe(u8, field));
+        }
+        try shell.setArray(name, fields.items);
+        return if (hit_eof and exact_chars == null) 1 else 0;
+    }
+
     if (varnames_start >= args.len) {
         // no variable specified, use REPLY
         try setVar(shell, "REPLY", value);
@@ -1376,7 +1431,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
         if (varnames.len == 1) {
             // single variable gets the whole line with leading/trailing IFS
             // whitespace stripped (bash behaviour)
-            try setVar(shell, varnames[0], stripIfsWs(value, ifs));
+            try setVar(shell, varnames[0], if (exact_chars != null) value else stripIfsWs(value, ifs));
         } else if (ifs.len == 0) {
             // Empty IFS disables splitting: first var gets the whole line.
             try setVar(shell, varnames[0], value);
@@ -1435,7 +1490,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     // breaks/returns before EOF is seen), so a partial final line without a
     // trailing newline still reports failure — its data is assigned, but a
     // `while read` loop correctly skips the body for it, matching bash.
-    return if (hit_eof) 1 else 0;
+    return if (hit_eof and exact_chars == null) 1 else 0;
 }
 
 // mapfile / readarray — read lines of stdin into an array variable.
