@@ -5049,12 +5049,18 @@ fn featResolve(alloc: std.mem.Allocator, raw: []const u8) ?struct { tier: FeatTi
             var mf_path_buf: [std.fs.max_path_bytes]u8 = undefined;
             const mf_path = std.fmt.bufPrint(&mf_path_buf, "{s}/{s}/feat.toml", .{ tier_dir, parsed.name }) catch continue;
             var kind: FeatKind = .oneshot;
+            var resolved = bin_path;
             if (std.Io.Dir.cwd().readFileAlloc(compat.io(), mf_path, alloc, .limited(16 * 1024))) |content| {
                 defer alloc.free(content);
                 if (featManifestField(content, "bin")) |b| {
                     if (b.len > 0 and std.mem.indexOfScalar(u8, b, '/') == null and std.mem.indexOf(u8, b, "..") == null) {
-                        const w = std.fmt.bufPrint(&bin_buf, "{s}/{s}/bin/{s}", .{ tier_dir, parsed.name, b }) catch bin_path;
-                        _ = w;
+                        // Print into a separate buffer: bufPrint writes a partial
+                        // prefix before NoSpaceLeft, so writing into bin_buf would
+                        // corrupt the default path on an over-long `bin` value.
+                        var override_buf: [std.fs.max_path_bytes]u8 = undefined;
+                        if (std.fmt.bufPrint(&override_buf, "{s}/{s}/bin/{s}", .{ tier_dir, parsed.name, b })) |o| {
+                            resolved = o;
+                        } else |_| {}
                     }
                 }
                 if (featManifestField(content, "kind")) |kv| {
@@ -5063,9 +5069,9 @@ fn featResolve(alloc: std.mem.Allocator, raw: []const u8) ?struct { tier: FeatTi
             } else |_| {}
 
             // must exist and be a regular file
-            const f = std.Io.Dir.cwd().openFile(compat.io(), bin_path, .{}) catch continue;
+            const f = std.Io.Dir.cwd().openFile(compat.io(), resolved, .{}) catch continue;
             f.close(compat.io());
-            return .{ .tier = tier, .bin = alloc.dupe(u8, bin_path) catch return null, .kind = kind };
+            return .{ .tier = tier, .bin = alloc.dupe(u8, resolved) catch return null, .kind = kind };
         }
     }
     return null;
