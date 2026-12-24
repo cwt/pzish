@@ -55,14 +55,19 @@ below.
 Additional directories the restricted session may write to, separated by
 colons as in \fBPATH\fR. Requires a restrictive \fB\-\-profile\fR.
 .SH SANDBOXING
-On Linux,
 .B \-\-profile
-applies a Landlock restriction to the shell process at startup. Landlock
-restrictions are inherited by children and cannot be lifted, so the limit
-applies to every command the session runs, and to pzish itself.
-On other POSIX targets the shell and feats are portable, but no kernel sandbox
-backend is available yet: a restrictive profile fails closed with exit status 1
-and an \fBUnsupported\fR diagnostic rather than running unrestricted.
+applies the platform sandbox backend at startup, inherited by children and
+not liftable by them:
+on Linux, Landlock plus a seccomp syscall denylist;
+on macOS, a Seatbelt profile (normal reads, exec and network; writes only
+beneath granted roots and non\-persistent device sinks);
+on OpenBSD, unveil plus pledge for
+.B readonly
+(workdir and \-\-allow\-write fail closed because unveil resets on exec).
+On FreeBSD and NetBSD, and wherever a backend cannot enforce the requested
+profile, a restrictive profile fails closed with exit status 1 and an
+\fBUnsupported\fR (or other backend error) diagnostic rather than running
+unrestricted.
 .B \-\-profile none
 needs no kernel support and works everywhere.
 .TP
@@ -116,12 +121,13 @@ whole filesystem, including credentials, so this bounds damage rather than
 disclosure. Network access, process creation and signals are not restricted.
 It is a blast radius, not a jail.
 .PP
-The sandbox feature is Linux-only today. On macOS and the BSDs the shell and
-feats run, but
-.B \-\-profile readonly
-and
+Backend support is per\-target. OpenBSD's
 .B workdir
-refuse to start until a native backend is implemented; use
+and
+.BR \-\-allow\-write " "
+fail closed because unveil does not survive exec and pledge cannot express
+path\-scoped writes; FreeBSD and NetBSD currently have no faithful backend
+and fail closed for every restrictive profile. Use
 .B none
 explicitly if you do not need kernel enforcement.
 .SH TRACING

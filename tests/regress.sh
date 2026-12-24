@@ -203,7 +203,7 @@ if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
     else
         report_pass "readonly blocks writes"
     fi
-    if "$ZISH" --profile readonly -c 'cat /etc/hostname >/dev/null' >/dev/null 2>&1; then
+    if "$ZISH" --profile readonly -c 'cat /etc/hosts >/dev/null' >/dev/null 2>&1; then
         report_pass "readonly still allows reads"
     else
         report_fail "readonly still allows reads" "read allowed" "read refused" "over-restricted"
@@ -248,20 +248,27 @@ if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
     # --allow-write is what makes wrapping an agent harness possible: the
     # harness needs its own state directory writable or it fails in ways that
     # look like harness bugs. The grant must be exactly the named root.
+    # Some backends (OpenBSD unveil+pledge, where unveil resets on exec) can
+    # only enforce pure read-only; they fail closed for path-scoped writes, so
+    # the success-path subtests are skipped when the backend refuses the grant.
     sbx_root=$(mktemp -d)
-    if "$ZISH" --profile readonly --allow-write "$sbx_root" -c "echo x > $sbx_root/f" >/dev/null 2>&1 && [ -e "$sbx_root/f" ]; then
-        report_pass "allow-write grants the named root"
+    if "$ZISH" --profile readonly --allow-write "$sbx_root" -c 'true' >/dev/null 2>&1; then
+        if "$ZISH" --profile readonly --allow-write "$sbx_root" -c "echo x > $sbx_root/f" >/dev/null 2>&1 && [ -e "$sbx_root/f" ]; then
+            report_pass "allow-write grants the named root"
+        else
+            report_fail "allow-write grants the named root" "write allowed" "write refused" "grant not applied"
+        fi
+        # A sibling of the granted root must stay denied — a rule that leaked to
+        # the parent directory would silently widen every recipe using this flag.
+        if "$ZISH" --profile readonly --allow-write "$sbx_root" -c "echo x > $sbx_root/../zish_sbx_sibling" >/dev/null 2>&1 \
+           && [ -e "$(dirname "$sbx_root")/zish_sbx_sibling" ]; then
+            rm -f "$(dirname "$sbx_root")/zish_sbx_sibling"
+            report_fail "allow-write does not leak to the parent" "sibling refused" "sibling written" "grant too wide"
+        else
+            report_pass "allow-write does not leak to the parent"
+        fi
     else
-        report_fail "allow-write grants the named root" "write allowed" "write refused" "grant not applied"
-    fi
-    # A sibling of the granted root must stay denied — a rule that leaked to
-    # the parent directory would silently widen every recipe using this flag.
-    if "$ZISH" --profile readonly --allow-write "$sbx_root" -c "echo x > $sbx_root/../zish_sbx_sibling" >/dev/null 2>&1 \
-       && [ -e "$(dirname "$sbx_root")/zish_sbx_sibling" ]; then
-        rm -f "$(dirname "$sbx_root")/zish_sbx_sibling"
-        report_fail "allow-write does not leak to the parent" "sibling refused" "sibling written" "grant too wide"
-    else
-        report_pass "allow-write does not leak to the parent"
+        SKIP=$((SKIP + 2))
     fi
     rm -rf "$sbx_root"
 
@@ -273,11 +280,32 @@ if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
         report_pass "allow-write rejects a missing path"
     fi
 else
-    SKIP=$((SKIP + 7))
+    SKIP=$((SKIP + 8))
 fi
 
+# workdir profiles need path-scoped writes across exec. Backends that can only
+# enforce read-only (OpenBSD) fail closed, so skip these two where unsupported.
+sbx_wd=$(mktemp -d)
+if (cd "$sbx_wd" && "$ZISH" --profile workdir -c 'true' >/dev/null 2>&1); then
+    if (cd "$sbx_wd" && "$ZISH" --profile workdir -c 'echo x > inside' >/dev/null 2>&1) && [ -e "$sbx_wd/inside" ]; then
+        report_pass "workdir allows writes beneath cwd"
+    else
+        report_fail "workdir allows writes beneath cwd" "write allowed" "write refused" "workdir root not granted"
+    fi
+    rm -f /tmp/zish_sbx_wd_probe
+    if (cd "$sbx_wd" && "$ZISH" --profile workdir -c 'echo x > /tmp/zish_sbx_wd_probe' >/dev/null 2>&1) && [ -e /tmp/zish_sbx_wd_probe ]; then
+        rm -f /tmp/zish_sbx_wd_probe
+        report_fail "workdir blocks writes outside cwd" "write refused" "write succeeded" "workdir escape"
+    else
+        report_pass "workdir blocks writes outside cwd"
+    fi
+else
+    SKIP=$((SKIP + 2))
+fi
+rm -rf "$sbx_wd"
+
 # The --version --json capability probe must not advertise "sandbox" when this
-# target/kernel cannot enforce a profile (macOS/BSD fail closed until Phase 8).
+# target/kernel cannot enforce a profile (unsupported backends fail closed).
 if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
     if "$ZISH" --version --json | grep -q '"sandbox"'; then
         report_pass "version --json advertises sandbox when enforceable"

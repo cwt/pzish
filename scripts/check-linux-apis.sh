@@ -21,7 +21,7 @@ fi
 
 # Audited platform layer and already-guarded Linux branches. Linux-specific
 # backends are allowed; everything else must use portable std.Io/std.posix.
-linux_allow='^src/(compat|eval|completion|sandbox|seccomp)\.zig:'
+linux_allow='^src/(compat|eval|completion|sandbox|sandbox_linux|seccomp)\.zig:'
 
 findings=0
 

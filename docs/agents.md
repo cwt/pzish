@@ -8,14 +8,22 @@ pzish --profile workdir --allow-write "$HOME/.claude:/tmp" -c 'claude'
 
 You do not swap the agent's shell. You wrap the agent.
 
-> **Platform note:** `--profile`, `--allow-write`, and the Landlock/seccomp
-> sandbox described below are **Linux-only today**. On macOS, FreeBSD, OpenBSD,
-> and NetBSD the shell and its feats are portable, but a restrictive
-> `--profile` fails closed with an "Unsupported"/"cannot enforce" error instead
-> of silently running unsandboxed. Native backends (`Seatbelt`, `pledge` +
-> `unveil`, `Capsicum`, `kauth`/fail-closed) are Phase 8 in
-> [portable-plan.md](portable-plan.md). Everything else in this guide — the
-> feat protocol, session hosting, triage output, and tracing — is portable.
+> **Platform note:** sandbox backend support is per-target:
+> - **Linux:** `--profile readonly|workdir` and `--allow-write` are enforced by
+>   Landlock + a seccomp syscall filter.
+> - **macOS:** enforced by a Seatbelt profile (reads/exec/network allowed,
+>   filesystem writes denied except the granted roots and device sinks).
+> - **OpenBSD:** `readonly` is enforced by unveil + pledge exec-promises.
+>   `workdir` and `--allow-write` fail closed (`Unsupported`) because OpenBSD
+>   resets unveils across `execve` and pledge cannot express path-scoped writes
+>   for arbitrary child binaries.
+> - **FreeBSD / NetBSD:** restrictive profiles fail closed (`Unsupported`)
+>   until faithful path-write backends exist.
+>
+> A refused profile exits nonzero with an "Unsupported"/"cannot enforce" error
+> instead of silently running unsandboxed. Everything else in this guide —
+> the feat protocol, session hosting, tracing, and the shell itself — is
+> portable across all targets.
 
 ## Why wrapping, not swapping
 
@@ -115,8 +123,9 @@ sandboxed and read the denials.
 
 **Does**
 
-- Bounds the whole process tree to a directory, enforced by the kernel (on
-  Linux; other platforms fail closed until a native backend exists).
+- Bounds the whole process tree to a directory, enforced by the kernel on
+  Linux, macOS, and OpenBSD `readonly` (other profiles/targets fail closed
+  rather than weakening the guarantee).
 - Needs no root, no container, no image, no `LD_PRELOAD`.
 - Bounds pzish itself, so a bug in the shell is contained by the same limit.
 - Denies `ptrace`/`process_vm_*` (and `kexec`) via a seccomp filter, so a

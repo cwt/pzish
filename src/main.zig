@@ -4,7 +4,6 @@ const std = @import("std");
 const build = @import("build.zig.zon");
 const cli = @import("cli.zig");
 const sandbox = @import("sandbox.zig");
-const seccomp = @import("seccomp.zig");
 const Shell = @import("Shell.zig");
 const arith = @import("arith.zig");
 const compat = @import("compat.zig");
@@ -43,9 +42,10 @@ pub fn main(init: std.process.Init) void {
 
     // Capability restriction, applied before anything runs.
     //
-    // Session-scoped rather than per-command, because Landlock is inherited
-    // across exec and cannot be relaxed: restricting the shell restricts
-    // everything it will ever spawn, with no way for a child to opt out. That
+    // Session-scoped rather than per-command, because platform sandboxes are
+    // inherited across exec and cannot be relaxed: restricting the shell
+    // restricts everything it will ever spawn, with no way for a child to opt
+    // out. That
     // is the property an agent actually wants — "this whole session may not
     // write outside here" — and it is stronger than anything a per-command
     // flag could offer.
@@ -119,27 +119,16 @@ pub fn main(init: std.process.Init) void {
             }
         }
 
+        // One entry point: each platform backend applies both halves of the
+        // restriction it can enforce (Linux Landlock + seccomp, macOS Seatbelt,
+        // OpenBSD unveil + pledge) and fails closed with Unsupported where no
+        // faithful backend exists.
         sandbox.apply(profile, roots[0..n]) catch |err| {
             var eb: [160]u8 = undefined;
             const m = std.fmt.bufPrint(&eb, "pzish: cannot enforce --profile {s}: {s}\n", .{ pname, @errorName(err) }) catch "pzish: cannot enforce profile\n";
             compat.writeAll(.stderr(), m) catch {};
             std.process.exit(1);
         };
-
-        // The "pledge" half: a seccomp syscall denylist, applied after Landlock
-        // (so the filter need not permit the landlock syscalls) and while still
-        // single-threaded. It rides along on every restrictive profile with no
-        // flag of its own — it denies only syscalls a shell's children have no
-        // legitimate need for (ptrace and friends), so there is nothing to
-        // opt into. Fail closed, exactly like Landlock.
-        if (profile != .unrestricted) {
-            seccomp.apply() catch |err| {
-                var eb: [160]u8 = undefined;
-                const m = std.fmt.bufPrint(&eb, "pzish: cannot enforce syscall restriction for --profile {s}: {s}\n", .{ pname, @errorName(err) }) catch "pzish: cannot enforce syscall restriction\n";
-                compat.writeAll(.stderr(), m) catch {};
-                std.process.exit(1);
-            };
-        }
 
         // Stamp the enforced profile into the trace only after apply()
         // returned, so the label attests what the kernel accepted, not what

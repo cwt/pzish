@@ -256,7 +256,7 @@ jobs:
           version: 0.16.0
 
       - name: format gate (Zig 0.16.0)
-        run: zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig feats/lib/feat.zig feats/verify/main.zig feats/jevx/build.zig
+        run: zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig src/sandbox.zig src/sandbox_linux.zig src/sandbox_macos.zig src/sandbox_openbsd.zig src/sandbox_freebsd.zig src/sandbox_netbsd.zig feats/lib/feat.zig feats/verify/main.zig feats/jevx/build.zig
 
       # Phase 1/5 removed raw Linux calls and hardcoded Linux constants from
       # the shell core and feats; the gate fails on regressions anywhere.

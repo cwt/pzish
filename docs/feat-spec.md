@@ -126,11 +126,14 @@ The invocation contract above is the same on every supported POSIX target
 (Linux x86_64/aarch64, macOS arm64/x86_64, FreeBSD x86_64, OpenBSD
 x86_64/aarch64, NetBSD x86_64). Feats are standalone binaries built from the
 same source tree; they must not depend on Linux-only `/proc` or raw syscalls.
-The **kernel sandbox/profile** (`--profile readonly|workdir` and the inherited
-Landlock/seccomp restriction) is Linux-only today and fails closed elsewhere;
-the shell/feat process boundary, stripped extra-tier environment, session
-protocol, and fd-3 tracing are portable. Native sandbox backends are Phase 8
-in [portable-plan.md](portable-plan.md).
+The shell/feat process boundary, stripped extra-tier environment, session
+protocol, and fd-3 tracing are portable.
+The **kernel sandbox/profile** depends on the target backend: Linux enforces
+`readonly`/`workdir`/`--allow-write` via Landlock + seccomp; macOS via Seatbelt;
+OpenBSD enforces `readonly` via unveil + pledge (workdir/`--allow-write` fail
+closed because unveil resets on exec); FreeBSD/NetBSD fail closed with
+`Unsupported`. A profile the backend cannot enforce refuses to start rather
+than running unrestricted. See [portable-plan.md](portable-plan.md).
 
 ## 6. Completion protocol
 

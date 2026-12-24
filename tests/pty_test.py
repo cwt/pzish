@@ -74,7 +74,7 @@ def clean(s: str) -> str:
 class Shell:
     """An interactive pzish on the far side of a pty."""
 
-    def __init__(self, env_extra=None, cols=None, rows=None, exe=None):
+    def __init__(self, env_extra=None, cols=None, rows=None, exe=None, args=None):
         env = dict(os.environ)
         # A predictable prompt and no user config: otherwise the assertions
         # depend on whoever's ~/.pzishrc or ~/.zishrc is on the machine.
@@ -96,10 +96,11 @@ class Shell:
             env["COLUMNS"], env["LINES"] = str(cols), str(rows)
 
         executable = exe or ZISH
+        argv = [executable] + (args or [])
         self.pid, self.fd = pty.fork()
         if self.pid == 0:  # child
             try:
-                os.execve(executable, [executable], env)
+                os.execve(executable, argv, env)
             except Exception:
                 os._exit(127)
         # A real window size, so wrapping and viewport-overflow behave as they
@@ -664,6 +665,31 @@ def _(sh):
     b = clean(out)
     for field in ("real", "user", "sys"):
         assert field in b, f"time -v missing {field} rusage field: {b[-400:]!r}"
+
+
+@test("interactive shell with --profile readonly stays usable")
+def _(sh):
+    # Per-target sandbox expectation: where a restrictive profile is available,
+    # it must not break the interactive line editor/job control setup. Targets
+    # with no backend (FreeBSD/NetBSD fail closed) skip cleanly.
+    import subprocess
+    probe = subprocess.run(
+        [ZISH, "--profile", "readonly", "-c", "true"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if probe.returncode != 0:
+        sh.close()
+        sh.vt = None
+        print("        (no sandbox backend for --profile readonly — skipping)")
+        return
+    sh.close()
+    small = Shell(args=["--profile", "readonly"])
+    try:
+        small.read()
+        small.sendline("echo sandbox_live_$((6 + 1))")
+        expect_soon(small, "sandbox_live_7")
+    finally:
+        small.close()
+        sh.vt = None
 
 
 @test("ctrl-c interrupts a command reading a process substitution")

@@ -242,6 +242,16 @@ pub const posix = struct {
     /// libc symbol lives here, where platform shims belong.
     pub extern "c" fn getsid(pid: pid_t) pid_t;
 
+    /// macOS Seatbelt entry points (libSystem). Declared here like every other
+    /// platform shim; only referenced by src/sandbox_macos.zig on macOS.
+    pub extern "c" fn sandbox_init(profile: [*:0]const u8, flags: u64, errorbuf: *?[*:0]u8) c_int;
+    pub extern "c" fn sandbox_free_error(errorbuf: [*:0]u8) void;
+
+    /// OpenBSD pledge(2)/unveil(2). Declared here like every other platform
+    /// shim; only referenced by src/sandbox_openbsd.zig on OpenBSD.
+    pub extern "c" fn unveil(path: ?[*:0]const u8, permissions: ?[*:0]const u8) c_int;
+    pub extern "c" fn pledge(promises: [*:0]const u8, execpromises: ?[*:0]const u8) c_int;
+
     /// True if `pid` currently exists. signal 0 performs existence/permission
     /// checking without delivering a signal: success or EPERM (exists, not
     /// ours) means alive; ESRCH (or any other error) means gone.

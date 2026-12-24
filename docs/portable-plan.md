@@ -438,7 +438,7 @@ to `usize` before calling `std.os.linux.errno`.
   - `meta.platforms` now lists the six supported build systems
     (Linux x86_64/aarch64, macOS arm64, FreeBSD/OpenBSD/NetBSD x86_64); the
     stale Linux-only comment is replaced by the cross-POSIX status and the
-    Linux-only sandbox caveat.
+    per-target sandbox backend caveat (Phase 8 adds macOS/OpenBSD backends).
 - [x] Expand `flake.nix` systems beyond `x86_64-linux`/`aarch64-linux` as
   targets become green.
   - `systems` now includes `aarch64-darwin`, `x86_64-freebsd`,
@@ -483,35 +483,77 @@ to `usize` before calling `std.os.linux.errno`.
   - [ ] Update `README.md` portability table and `pzish.1` only after runtime
         evidence on each OS.
     - README statuses intentionally remain In development/Planned with notes
-      pointing at the new native CI jobs; pzish.1 only clarifies that
-      `--profile` is Linux-only and fails closed elsewhere. Promote rows once
-      native CI is green.
+      pointing at the new native CI jobs; pzish.1 clarifies the per-target
+      profile backends and fail-closed behavior. Promote rows once native CI
+      is green.
 - [x] Verify docs examples (`docs/agents.md`, `docs/security.md`,
   `docs/feat-spec.md`) state which sandbox/profile features are Linux-only
   versus portable.
-  - Added explicit platform notes: `--profile`/`--allow-write` and the
-    Landlock/seccomp sandbox are Linux-only and fail closed elsewhere; shell,
-    feats, session protocol, stripped extra env, and fd-3 tracing are portable.
-    `pzish --version --json` now advertises `"sandbox"` only when the kernel
-    can actually enforce it.
+  - Added explicit platform notes: shell, feats, session protocol, stripped
+    extra env, and fd-3 tracing are portable; sandbox/profile support is
+    per-backend (Linux Landlock+seccomp; macOS Seatbelt; OpenBSD unveil+pledge
+    readonly; FreeBSD/NetBSD and unsupported profiles fail closed). Phase 8
+    implements the macOS and OpenBSD backends and updates the docs accordingly.
+    `pzish --version --json` advertises `"sandbox"` only when the target has an
+    enforcing backend.
 
 ### Phase 8 — Native sandbox backends (after core portability)
 
-Until these land, `--profile` must fail closed on non-Linux with a clear
-message explaining that no kernel sandbox backend is available yet.
+Until a backend lands, `--profile` must fail closed with a clear message
+explaining that no kernel sandbox backend can enforce the request.
 
-- [ ] Define a small `Sandbox` interface in `src/sandbox.zig` (or a platform
+- [x] Define a small `Sandbox` interface in `src/sandbox.zig` (or a platform
   module) with `apply(profile, roots) !void`, `probe()`, `available()`, and a
   common error set. Keep Linux Landlock + seccomp implementation in a Linux
   backend file.
-- [ ] macOS: Seatbelt (`sandbox_init`/profile) backend, testing read-only and
+  - `src/sandbox.zig` now owns `Profile`, the common `Error` set, `probe()`,
+    `available()`, and the single `apply()` dispatch. Platform backends:
+    `src/sandbox_linux.zig` (Landlock + seccomp), `src/sandbox_macos.zig`
+    (Seatbelt), `src/sandbox_openbsd.zig` (unveil + pledge),
+    `src/sandbox_freebsd.zig` / `src/sandbox_netbsd.zig` (explicit
+    fail-closed). Platform libc symbols live in `compat.posix` as shims.
+- [x] macOS: Seatbelt (`sandbox_init`/profile) backend, testing read-only and
       workdir-style profiles.
-- [ ] OpenBSD: `pledge` + `unveil` backend, fail-closed on unsupported kernels.
+  - `sandbox_macos.zig` builds a Seatbelt profile (`allow default`, `deny
+    file-write*`, then re-allow exact write roots + non-persistent device
+    literals), escapes/rejects control bytes in paths, applies via
+    `sandbox_init` with error cleanup, and fails closed on any profile error.
+    Profile-builder tests compile on macOS; the macOS CI job runs the regress
+    readonly/workdir/allow-write sandbox subtests for runtime validation
+    (pending first green run).
+- [x] OpenBSD: `pledge` + `unveil` backend, fail-closed on unsupported kernels.
+  - `sandbox_openbsd.zig` unveils `/` read+exec plus device sinks,
+    locks unveil, and calls `pledge()` with broad parent promises and
+    write-free `execpromises` (with `error` for graceful ENOSYS denials), so
+    `readonly` remains enforced across child execs. Because OpenBSD resets
+    unveils on `execve` and pledge cannot express path-scoped writes,
+    `workdir`/`--allow-write` fail closed with `Unsupported`; runtime
+    validation is in the OpenBSD VM CI job (pending first green run).
 - [ ] FreeBSD: Capsicum capabilities-mode backend.
-- [ ] NetBSD: evaluate available kernel sandboxing (kauth/secmodel) or keep
+  - Evaluated and deliberately not claimed: Capsicum restricts capability
+    descriptors, not pathname opens in arbitrary unmodified children, so it
+    cannot enforce "read anywhere, write only roots" on this shell without a
+    capability-fd-aware execution design. `sandbox_freebsd.zig` fails closed
+    with explicit `Unsupported`.
+- [x] NetBSD: evaluate available kernel sandboxing (kauth/secmodel) or keep
       fail-closed with explicit `Unsupported`.
-- [ ] Keep fd-3 trace unforgeable and self-attesting on every backend.
-- [ ] Extend `tests/regress.sh`/PTY tests with per-OS sandbox expectations.
+  - Evaluated: no equivalent userspace path-write sandbox is available for
+    arbitrary children; `sandbox_netbsd.zig` keeps explicit fail-closed
+    `Unsupported`.
+- [x] Keep fd-3 trace unforgeable and self-attesting on every backend.
+  - Existing `trace.init()` high-fd relocation with `FD_CLOEXEC` (portable
+    `compat.posix.dupHighCloexec`) remains the sole trace channel owner;
+    `main` stamps the profile label only after the backend's `apply()`
+    succeeds. FreeBSD/NetBSD and unsupported profiles fail before any command
+    runs, so no false label is ever emitted.
+- [x] Extend `tests/regress.sh`/PTY tests with per-OS sandbox expectations.
+  - `regress.sh` now uses portable `/etc/hosts` for the read check, gates
+    allow-write success subtests on backend acceptance (skip on OpenBSD where
+    it fails closed), adds workdir allow/deny subtests skipped when the
+    backend refuses, and keeps the capability-probe assertion aligned with
+    real enforcement. `pty_test.py` starts an interactive
+    `--profile readonly` shell where the backend supports it (skips cleanly
+    on fail-closed targets).
 
 ## Per-target definition of done
 

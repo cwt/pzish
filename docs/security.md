@@ -60,16 +60,30 @@ pzish --profile readonly -c 'make test'
 pzish --profile workdir  -c 'make build'
 ```
 
-Implemented on **Linux** with
-[Landlock](https://docs.kernel.org/userspace-api/landlock.html), which needs no
-root, no container and no `LD_PRELOAD`. Applied once at startup; Landlock
-restrictions are inherited and cannot be lifted, so the limit binds every
-descendant process and pzish itself. The shell core and feats are portable to
-macOS and the BSDs, but the kernel sandbox backend is Linux-only today:
-`--profile readonly|workdir` fails closed there (exit 1, `Unsupported`) rather
-than running unrestricted, and `pzish --version --json` omits `"sandbox"` from
-its feature list until a native backend exists. `--profile none` works
-everywhere.
+Backend support by target (all fail closed if the kernel cannot enforce the
+request; `--profile none` works everywhere):
+
+- **Linux:** [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+  (filesystem writes) plus a seccomp-BPF syscall denylist. Needs no root, no
+  container, no `LD_PRELOAD`. Applied once at startup; restrictions are
+  inherited and cannot be lifted, binding every descendant and pzish itself.
+- **macOS:** Seatbelt profile via `sandbox_init`, allowing normal reads, exec,
+  and network while denying `file-write*` except the granted roots and the
+  non-persistent device sinks. Inherited across fork/exec.
+- **OpenBSD:** `unveil(2)` bounds pzish itself, and `pledge(2)` with write-free
+  `execpromises` keeps exec'd children from opening paths for write. Because
+  OpenBSD resets unveils on `execve`, path-scoped writes (`workdir` and
+  `--allow-write`) cannot be enforced faithfully across arbitrary children;
+  those profiles fail closed with `Unsupported`. Plain `readonly` works.
+- **FreeBSD / NetBSD:** no faithful transparent path-write backend yet;
+  restrictive profiles fail closed with `Unsupported` rather than pretending
+  to enclose child processes. Capsicum only restricts capability file
+  descriptors and cannot express read-anywhere/write-roots for unmodified
+  arbitrary binaries; NetBSD has no equivalent userspace path-write sandbox.
+
+`pzish --version --json` advertises `"sandbox"` only when the compiled target
+has a backend that can enforce a profile. `--profile none` needs no kernel
+support.
 
 That last part is the reason it is session-scoped rather than per-command. A
 per-command sandbox would be more flexible, but it would leave pzish's own
@@ -87,16 +101,18 @@ sandbox that silently turns itself off is worse than no sandbox — you stop
 watching.
 
 Write-only device sinks (`/dev/null`, `/dev/zero`, `/dev/tty`, ...) stay
-writable under every profile on Linux. `cat x >/dev/null` is a write, and the
-first version of this broke it; that case is now in the regression suite.
-Non-Linux targets have no profile implementation yet, so even `workdir` fails
-closed rather than claiming a weaker guarantee.
+writable under every profile on Linux and macOS (and pzish itself on OpenBSD).
+`cat x >/dev/null` is a write, and the first version of this broke it; that
+case is now in the regression suite. Targets/profile combinations without a
+faithful backend fail closed rather than claiming a weaker guarantee.
 
 ### Syscall restriction (the "pledge" half)
 
-Landlock is Cosmopolitan's `unveil` — it bounds files. Every restrictive
-profile also installs a seccomp-BPF filter, the `pledge` half, bounding
-syscalls. It is a small curated *denylist*, not an allowlist: a shell execs
+Landlock is Cosmopolitan's `unveil` — it bounds files. On Linux every
+restrictive profile also installs a seccomp-BPF filter, the `pledge` half,
+bounding syscalls; OpenBSD uses native `pledge(2)` (with write-free
+`execpromises` for children) instead. macOS's Seatbelt profile is
+path/operation-based; no separate syscall filter is layered on top. It is a small curated *denylist*, not an allowlist: a shell execs
 arbitrary programs (a compiler, git, python) and the filter is inherited across
 exec, so an allowlist would kill legitimate tools and rot with every kernel
 release. The denylist is `ptrace`, `process_vm_readv`/`writev` and `kexec` —
@@ -206,9 +222,11 @@ zig build test              # unit tests + randomized sweeps
 zig build fuzz              # parser, lexer, arithmetic, glob
 ```
 
-On non-Linux targets the Linux-only sandbox regression block is skipped (the
-profile probe returns nonzero), while the rest of the suite runs under the
-platform's bash 5. CI defines native macOS and FreeBSD/OpenBSD/NetBSD VM jobs
+The sandbox regression block is capability-based per target: `readonly` tests
+run wherever a restrictive profile starts; `workdir`/`--allow-write` subtests
+skip where the backend deliberately refuses path-scoped writes (OpenBSD), and
+the whole block skips where restrictive profiles fail closed (FreeBSD/NetBSD).
+The suite runs under the platform's bash 5 in native macOS and BSD VM CI jobs
 alongside the five-target cross-build matrix; see
 [portable-plan.md](portable-plan.md).
 
