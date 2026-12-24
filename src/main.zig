@@ -26,8 +26,8 @@ pub fn main(init: std.process.Init) void {
     const res = cli.parse(&params, argv) catch |err| {
         var eb: [256]u8 = undefined;
         const msg = switch (err) {
-            error.MissingValue => std.fmt.bufPrint(&eb, "pzish: option requires an argument: {s}\n", .{res_bad(argv)}) catch "pzish: bad arguments\n",
-            else => std.fmt.bufPrint(&eb, "pzish: unrecognized option: {s}\n", .{res_bad(argv)}) catch "pzish: bad arguments\n",
+            error.MissingValue => std.fmt.bufPrint(&eb, "pzish: option requires an argument: {s}\n", .{firstOptionLikeArg(argv)}) catch "pzish: bad arguments\n",
+            else => std.fmt.bufPrint(&eb, "pzish: unrecognized option: {s}\n", .{firstOptionLikeArg(argv)}) catch "pzish: bad arguments\n",
         };
         compat.writeAll(.stderr(), msg) catch {};
         std.process.exit(2);
@@ -287,7 +287,7 @@ const max_write_roots = 8;
 /// Best-effort "which argument was bad" for the error message. cli.parse
 /// reports it in the Result, but the Result is gone on the error path, so
 /// find the first thing that looks like an unknown option.
-fn res_bad(argv: []const []const u8) []const u8 {
+fn firstOptionLikeArg(argv: []const []const u8) []const u8 {
     for (argv[1..]) |a| {
         if (a.len >= 2 and a[0] == '-' and !std.mem.eql(u8, a, "--")) return a;
     }

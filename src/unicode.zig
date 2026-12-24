@@ -863,38 +863,10 @@ pub fn displayWidth(text: []const u8) usize {
 /// Advance past a terminal escape sequence starting at `start` (where
 /// `text[start] == 0x1b`). Handles CSI, OSC (BEL or ST), DCS/SOS/PM/APC (ST),
 /// charset/nF escapes (e.g. `ESC ( B`), and two-byte escapes.
+/// Single ANSI escape-sequence parser shared with the hostile-input sanitizer.
 pub fn skipEscape(text: []const u8, start: usize) usize {
-    if (start + 1 >= text.len) return text.len;
-    const second = text[start + 1];
-    if (second == '[') {
-        var i = start + 2;
-        while (i < text.len) : (i += 1) {
-            if (text[i] >= 0x40 and text[i] <= 0x7e) return i + 1;
-        }
-        return text.len;
-    }
-    if (second == ']') {
-        var i = start + 2;
-        while (i < text.len) : (i += 1) {
-            if (text[i] == 0x07) return i + 1;
-            if (text[i] == 0x1b and i + 1 < text.len and text[i + 1] == '\\') return i + 2;
-        }
-        return text.len;
-    }
-    if (second == 'P' or second == 'X' or second == '^' or second == '_') {
-        var i = start + 2;
-        while (i < text.len) : (i += 1) {
-            if (text[i] == 0x1b and i + 1 < text.len and text[i + 1] == '\\') return i + 2;
-        }
-        return text.len;
-    }
-    if (second >= 0x20 and second <= 0x2f) {
-        var i = start + 2;
-        while (i < text.len and text[i] >= 0x20 and text[i] <= 0x2f) : (i += 1) {}
-        if (i < text.len and text[i] >= 0x30 and text[i] <= 0x7e) return i + 1;
-        return text.len;
-    }
-    return start + 2;
+    if (start >= text.len) return text.len;
+    return @import("sanitize.zig").skipEscape(text, start + 1);
 }
 
 /// Total terminal column width of a UTF-8 string containing ANSI escapes.

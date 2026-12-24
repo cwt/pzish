@@ -74,7 +74,7 @@ pub fn writeSanitized(writer: anytype, text: []const u8) !void {
 
 /// `i` points just past an ESC. Return the index just past the end of the
 /// escape sequence (or text.len if unterminated — the caller drops it all).
-fn skipEscape(text: []const u8, i: usize) usize {
+pub fn skipEscape(text: []const u8, i: usize) usize {
     if (i >= text.len) return text.len;
     switch (text[i]) {
         '[' => { // CSI: params 0x30..0x3F, intermediates 0x20..0x2F, final 0x40..0x7E

@@ -79,15 +79,7 @@ pub const TtyCtl = struct {
         if (!self.opened) {
             shell.enableRawMode() catch {};
         } else if (shell.original_termios) |orig| {
-            var raw = orig;
-            raw.lflag.ICANON = false;
-            raw.lflag.ECHO = false;
-            raw.lflag.ISIG = false;
-            raw.iflag.ICRNL = false;
-            raw.iflag.IXON = false;
-            raw.cc[@intFromEnum(compat.posix.V.MIN)] = 1;
-            raw.cc[@intFromEnum(compat.posix.V.TIME)] = 0;
-            compat.posix.tcsetattr(fd, .NOW, raw) catch {};
+            compat.posix.tcsetattr(fd, .NOW, Shell.rawTermios(orig)) catch {};
         }
     }
 

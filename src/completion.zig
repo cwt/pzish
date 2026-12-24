@@ -3280,32 +3280,6 @@ pub fn acceptGhostWord(self: *Shell) bool {
 }
 
 // -------- feat builtin completion (subcommands + feat names) --------
-// Ordered feat roots: ZISH_FEAT_PATH overrides to a single root, else the user
-// root (~/.zish/feats) then the shipped system root. Matches eval.featRoots.
-fn featRegRoots(self: *Shell, bufs: *[2][std.fs.max_path_bytes]u8, out: *[2][]const u8) usize {
-    if (compat.getEnvVarOwned(self.allocator, "ZISH_FEAT_PATH")) |p| {
-        defer self.allocator.free(p);
-        if (p.len < bufs[0].len) {
-            @memcpy(bufs[0][0..p.len], p);
-            out[0] = bufs[0][0..p.len];
-            return 1;
-        }
-        return 0;
-    } else |_| {}
-    var n: usize = 0;
-    if (compat.getEnvVarOwned(self.allocator, "HOME")) |home| {
-        defer self.allocator.free(home);
-        if (std.fmt.bufPrint(&bufs[n], "{s}/.zish/feats", .{home})) |p| {
-            out[n] = p;
-            n += 1;
-        } else |_| {}
-    } else |_| {}
-    if (feat_path.systemFeatDir(&bufs[n])) |p| {
-        out[n] = p;
-        n += 1;
-    }
-    return n;
-}
 
 fn featCollectNames(self: *Shell, matches: *std.ArrayList([]const u8), pattern: []const u8) !void {
     var seen = std.StringHashMap(void).init(self.allocator);
@@ -3313,7 +3287,7 @@ fn featCollectNames(self: *Shell, matches: *std.ArrayList([]const u8), pattern: 
 
     var root_bufs: [2][std.fs.max_path_bytes]u8 = undefined;
     var roots: [2][]const u8 = undefined;
-    const nroots = featRegRoots(self, &root_bufs, &roots);
+    const nroots = @import("eval.zig").featRoots(self.allocator, &root_bufs, &roots);
 
     const tiers = [_][]const u8{ "standard", "extra" };
     var ri: usize = 0;

@@ -5036,7 +5036,7 @@ const FeatKind = enum { oneshot, session };
 /// (`~/.zish/feats`) comes first, so a user install shadows a shipped feat, then
 /// the read-only system root shipped beside the binary. `bufs` backs the
 /// returned slices and must outlive them; returns how many roots were filled (0-2).
-fn featRoots(alloc: std.mem.Allocator, bufs: *[2][std.fs.max_path_bytes]u8, out: *[2][]const u8) usize {
+pub fn featRoots(alloc: std.mem.Allocator, bufs: *[2][std.fs.max_path_bytes]u8, out: *[2][]const u8) usize {
     if (compat.getEnvVarOwned(alloc, "ZISH_FEAT_PATH")) |p| {
         defer alloc.free(p);
         if (p.len < bufs[0].len) {

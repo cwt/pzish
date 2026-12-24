@@ -724,7 +724,7 @@ fn handleAsyncFrame(shell: *Shell, s: *Session, line: []const u8) !bool {
         // log the event (JSON-escaped, cat-safe) before appending the newline
         // that only the terminal echo needs
         logKV(shell, s.transcript_fd, t, "text", clean.items);
-        if (t[1] == 'a') try clean.append(alloc, '\n'); // say implies newline
+        if (std.mem.eql(u8, t, "say")) try clean.append(alloc, '\n'); // say implies newline
         try s.echo.appendSlice(alloc, clean.items);
         echoCompleteLines(shell, s);
         return false;

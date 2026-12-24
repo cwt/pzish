@@ -1270,32 +1270,32 @@ fn getSearchModeAction(self: *Shell, char: u8) Action {
     };
 }
 
+/// Single owner of the line editor's raw termios transformation.
+pub fn rawTermios(base: posix.termios) posix.termios {
+    var t = base;
+    t.lflag.ICANON = false;
+    t.lflag.ECHO = false;
+    t.lflag.ISIG = false;
+    t.iflag.ICRNL = false;
+    t.iflag.IXON = false;
+    t.cc[@intFromEnum(posix.V.MIN)] = 1;
+    t.cc[@intFromEnum(posix.V.TIME)] = 0;
+    return t;
+}
+
 pub fn enableRawMode(self: *Shell) !void {
     const stdin_fd = posix.STDIN_FILENO;
 
     // use saved original if available (prevents child processes from
     // corrupting our terminal state), otherwise read current state
-    var termios = if (self.original_termios) |orig|
-        orig
+    const orig = if (self.original_termios) |o|
+        o
     else blk: {
         const current = posix.tcgetattr(stdin_fd) catch return;
         self.original_termios = current;
         break :blk current;
     };
-
-    // modify terminal attributes for raw mode
-    // disable canonical mode and echo
-    termios.lflag.ICANON = false;
-    termios.lflag.ECHO = false;
-    termios.lflag.ISIG = false; // disable ctrl+c/ctrl+z signals
-
-    // disable input translations (ICRNL translates CR to NL, breaking Enter/Ctrl+J distinction)
-    termios.iflag.ICRNL = false;
-    termios.iflag.IXON = false; // disable Ctrl+S/Ctrl+Q flow control
-
-    // set minimum characters to read and timeout
-    termios.cc[@intFromEnum(posix.V.MIN)] = 1; // read 1 char at a time
-    termios.cc[@intFromEnum(posix.V.TIME)] = 0; // no timeout
+    const termios = rawTermios(orig);
 
     // apply the changes
     posix.tcsetattr(stdin_fd, .NOW, termios) catch return;
@@ -1340,15 +1340,7 @@ pub fn preservePartialLine(self: *Shell) void {
 
 pub fn ensureRawMode(self: *Shell) void {
     const orig = self.original_termios orelse return;
-    var t = orig;
-    t.lflag.ICANON = false;
-    t.lflag.ECHO = false;
-    t.lflag.ISIG = false;
-    t.iflag.ICRNL = false;
-    t.iflag.IXON = false;
-    t.cc[@intFromEnum(posix.V.MIN)] = 1;
-    t.cc[@intFromEnum(posix.V.TIME)] = 0;
-    posix.tcsetattr(posix.STDIN_FILENO, .NOW, t) catch {};
+    posix.tcsetattr(posix.STDIN_FILENO, .NOW, rawTermios(orig)) catch {};
 }
 
 pub fn disableRawMode(self: *Shell) void {

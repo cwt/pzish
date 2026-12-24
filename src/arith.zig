@@ -302,6 +302,7 @@ const ArithParser = struct {
     fn parseEquality(self: *ArithParser) Error!i64 {
         var v = try self.parseRelational();
         while (true) {
+            self.skipSpace();
             if (self.eat("==")) {
                 v = if (v == try self.parseRelational()) 1 else 0;
             } else if (self.eat("!=")) {
@@ -313,6 +314,7 @@ const ArithParser = struct {
     fn parseRelational(self: *ArithParser) Error!i64 {
         var v = try self.parseShift();
         while (true) {
+            self.skipSpace();
             if (self.eat("<=")) {
                 v = if (v <= try self.parseShift()) 1 else 0;
             } else if (self.eat(">=")) {
@@ -330,6 +332,7 @@ const ArithParser = struct {
     fn parseShift(self: *ArithParser) Error!i64 {
         var v = try self.parseAdditive();
         while (true) {
+            self.skipSpace();
             if (self.eat("<<")) {
                 const r = try self.parseAdditive();
                 v <<= @intCast(@as(u6, @truncate(@as(u64, @bitCast(r)))));
