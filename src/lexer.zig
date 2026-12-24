@@ -116,6 +116,7 @@ const State = enum {
     esc,
     // URL (e.g., https://example.com?a=1&b=2)
     url,
+    test_rhs, // pattern/regex RHS of ==/!=/=~ inside [[ ]]
 };
 
 pub const Lexer = struct {
@@ -125,6 +126,7 @@ pub const Lexer = struct {
     column: u32,
     state: State,
     test_bracket_depth: usize = 0, // inside [[ ... ]], (( is grouping, not arith command
+    test_pattern_rhs: bool = false, // after ==/!=/=~ inside [[ ]]: read RHS as one word
 
     // token building
     token_start: usize,
@@ -285,6 +287,15 @@ pub const Lexer = struct {
             self.buf[self.buf_idx][0..self.buf_len]
         else
             self.input[self.token_start..self.pos];
+
+        // Inside [[ ]], ==, != and =~ take a pattern/regex RHS that may contain
+        // unquoted (, |, ?, +, etc. — keep it in a single word token.
+        if (self.test_bracket_depth > 0 and
+            (std.mem.eql(u8, value, "=~") or std.mem.eql(u8, value, "==") or
+            std.mem.eql(u8, value, "!=") or std.mem.eql(u8, value, "=")))
+        {
+            self.test_pattern_rhs = true;
+        }
 
         self.rotateBuf();
         return Token{
@@ -519,6 +530,14 @@ pub const Lexer = struct {
                     self.startToken();
                     const ch = c.?;
 
+                    if (self.test_pattern_rhs and ch != ' ' and ch != '\t' and ch != '\n' and
+                        ch != ']' and ch != '&' and ch != '|')
+                    {
+                        self.test_pattern_rhs = false;
+                        self.state = .test_rhs;
+                        continue;
+                    }
+
                     switch (ch) {
                         '#' => {
                             self.state = .comment;
@@ -716,6 +735,7 @@ pub const Lexer = struct {
                                 _ = self.advance();
                                 _ = self.advance();
                                 if (self.test_bracket_depth > 0) self.test_bracket_depth -= 1;
+                                self.test_pattern_rhs = false;
                                 return self.makeTokenValue(.TestClose, "]]");
                             }
                             if (self.peekN(1)) |nxt| {
@@ -1450,6 +1470,153 @@ pub const Lexer = struct {
                         // don't emit comment as token, just skip
                         continue;
                     }
+                    _ = self.advance();
+                },
+
+                .test_rhs => {
+                    // Pattern/regex RHS of [[ x == pat ]] or [[ x =~ re ]]:
+                    // single & and | belong to extglob/regex; &&, || and ]] end it.
+                    if (c == null) {
+                        self.test_pattern_rhs = false;
+                        self.state = .normal;
+                        return self.makeToken(.Word);
+                    }
+                    const tc = c.?;
+                    if (tc == ' ' or tc == '\t' or tc == '\n' or
+                        (tc == ']' and self.peekN(1) == @as(u8, ']')) or
+                        ((tc == '&' or tc == '|') and self.peekN(1) == tc))
+                    {
+                        self.test_pattern_rhs = false;
+                        self.state = .normal;
+                        return self.makeToken(.Word);
+                    }
+                    // Bracket expressions (including POSIX classes [[:alpha:]])
+                    // consume their own ']' so they aren't mistaken for ']]'.
+                    if (tc == '[') {
+                        if (!self.use_buf) self.switchToBuf();
+                        self.bufAppend('[');
+                        _ = self.advance();
+                        if (self.peek()) |bc| {
+                            if (bc == '!' or bc == '^') {
+                                self.bufAppend(bc);
+                                _ = self.advance();
+                            }
+                        }
+                        if (self.peek() == @as(u8, ']')) {
+                            self.bufAppend(']');
+                            _ = self.advance();
+                        }
+                        while (self.peek()) |bc| {
+                            if (bc == ' ' or bc == '\t' or bc == '\n') break;
+                            // An unclosed '[' must not eat the enclosing ']]'.
+                            if (bc == ']' and self.peekN(1) == @as(u8, ']')) {
+                                const after = self.peekN(2);
+                                if (after == null or after == ' ' or after == '\t' or after == '\n' or
+                                    after == '&' or after == '|') break;
+                            }
+                            self.bufAppend(bc);
+                            _ = self.advance();
+                            if (bc == '[' and (self.peek() == @as(u8, ':') or
+                                self.peek() == @as(u8, '=') or self.peek() == @as(u8, '.')))
+                            {
+                                const kind = self.peek().?;
+                                self.bufAppend(kind);
+                                _ = self.advance();
+                                while (self.peek()) |ic| {
+                                    self.bufAppend(ic);
+                                    _ = self.advance();
+                                    if (ic == kind and self.peek() == @as(u8, ']')) {
+                                        self.bufAppend(']');
+                                        _ = self.advance();
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
+                            if (bc == ']') break;
+                            if (bc == '\\') {
+                                if (self.peek()) |nx| {
+                                    self.bufAppend(nx);
+                                    _ = self.advance();
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if (tc == '$' and self.peekN(1) == @as(u8, '\'')) {
+                        if (!self.use_buf) self.switchToBuf();
+                        _ = self.advance(); // $
+                        _ = self.advance(); // '
+                        while (self.peek()) |qc| {
+                            if (qc == '\'') {
+                                _ = self.advance();
+                                break;
+                            }
+                            if (qc == '\\') {
+                                _ = self.advance();
+                                const esc = parseEscape(self.input[self.pos..], .dollar_sq);
+                                for (esc.slice()) |eb| {
+                                    if (eb >= LIT_DOLLAR and eb <= LIT_CTRL) {
+                                        self.bufAppend(LIT_CTRL);
+                                        self.bufAppend(eb + 0x40);
+                                    } else self.bufAppend(eb);
+                                }
+                                var k: usize = 0;
+                                while (k < esc.len) : (k += 1) _ = self.advance();
+                                continue;
+                            }
+                            self.bufAppend(qc);
+                            _ = self.advance();
+                        }
+                        continue;
+                    }
+                    if (tc == '\'') {
+                        if (!self.use_buf) self.switchToBuf();
+                        self.bufAppend(QUOTE_BEGIN);
+                        _ = self.advance();
+                        while (self.peek()) |qc| {
+                            _ = self.advance();
+                            if (qc == '\'') break;
+                            self.bufAppend(qc);
+                        }
+                        self.bufAppend(QUOTE_END);
+                        continue;
+                    }
+                    if (tc == '"') {
+                        if (!self.use_buf) self.switchToBuf();
+                        self.bufAppend(QUOTE_BEGIN);
+                        _ = self.advance();
+                        while (self.peek()) |qc| {
+                            if (qc == '"') {
+                                _ = self.advance();
+                                break;
+                            }
+                            if (qc == '\\') {
+                                if (self.peekN(1)) |nx| {
+                                    if (nx == '$' or nx == '`' or nx == '"' or nx == '\\') {
+                                        self.bufAppend(nx);
+                                        _ = self.advance();
+                                        _ = self.advance();
+                                        continue;
+                                    }
+                                }
+                            }
+                            if (qc == '$' or qc == '`') self.bufAppend(LIT_DOLLAR) else self.bufAppend(qc);
+                            _ = self.advance();
+                        }
+                        self.bufAppend(QUOTE_END);
+                        continue;
+                    }
+                    if (tc == '\\') {
+                        if (self.peekN(1)) |nx| {
+                            if (!self.use_buf) self.switchToBuf();
+                            if (nx == '$' or nx == '`') self.bufAppend(if (nx == '$') LIT_DOLLAR else LIT_BACKTICK) else self.bufAppend(nx);
+                            _ = self.advance();
+                            _ = self.advance();
+                            continue;
+                        }
+                    }
+                    if (self.use_buf) self.bufAppend(tc);
                     _ = self.advance();
                 },
 

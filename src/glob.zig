@@ -546,7 +546,13 @@ pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
             continue;
         }
         if (p < pattern.len) {
-            if (matchOne(pattern, p, text, t)) |next_p| {
+            if (isExtGlobStart(pattern, p)) {
+                if (matchExtGlob(pattern, p, text, t)) |res| {
+                    p = res.p;
+                    t = res.t;
+                    continue;
+                }
+            } else if (matchOne(pattern, p, text, t)) |next_p| {
                 p = next_p;
                 t += decodeUtf8At(text, t).len;
                 continue;
@@ -561,8 +567,129 @@ pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
         }
         return false;
     }
-    while (p < pattern.len and pattern[p] == '*') p += 1;
-    return p == pattern.len;
+    return patternMatchesEmpty(pattern, p);
+}
+
+/// True when pattern[p..] can match zero text characters ('*' or '?(...)').
+fn patternMatchesEmpty(pattern: []const u8, start: usize) bool {
+    var p = start;
+    while (p < pattern.len) {
+        if (pattern[p] == '*') {
+            p += 1;
+        } else if (p + 1 < pattern.len and pattern[p] == '?' and pattern[p + 1] == '(') {
+            if (extGlobClose(pattern, p + 1)) |close| {
+                p = close + 1;
+            } else return false;
+        } else return false;
+    }
+    return true;
+}
+
+fn isExtGlobStart(pattern: []const u8, p: usize) bool {
+    if (p + 1 >= pattern.len or pattern[p + 1] != '(') return false;
+    return switch (pattern[p]) {
+        '@', '?', '*', '+', '!' => true,
+        else => false,
+    };
+}
+
+/// Find the ')' matching the '(' at `open` in an extglob group.
+fn extGlobClose(pattern: []const u8, open: usize) ?usize {
+    var depth: usize = 1;
+    var i = open + 1;
+    while (i < pattern.len) : (i += 1) {
+        if (pattern[i] == '\\' and i + 1 < pattern.len) {
+            i += 1;
+            continue;
+        }
+        if (pattern[i] == '(') depth += 1 else if (pattern[i] == ')') {
+            depth -= 1;
+            if (depth == 0) return i;
+        }
+    }
+    return null;
+}
+
+/// Try each top-level '|' alternative of an extglob body against text[t..].
+/// Returns the (pattern position, text position) after the longest match.
+const ExtMatch = struct { p: usize, t: usize };
+
+fn matchExtAlternatives(body: []const u8, text: []const u8, t: usize) ?ExtMatch {
+    var best: ?ExtMatch = null;
+    var depth: usize = 0;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= body.len) : (i += 1) {
+        const at_end = i == body.len;
+        const c: u8 = if (at_end) '|' else body[i];
+        if (!at_end) {
+            if (c == '\\' and i + 1 < body.len) {
+                i += 1;
+                continue;
+            }
+            if (c == '(') depth += 1 else if (c == ')') {
+                if (depth > 0) depth -= 1;
+            }
+        }
+        if (depth == 0 and (c == '|' or at_end)) {
+            const alt = body[start..i];
+            // Match greedily by trying every text end position for this alternative.
+            var te = text.len;
+            while (te >= t) {
+                if (matchGlob(alt, text[t..te])) {
+                    const next_t = t + (te - t);
+                    if (best == null or next_t > best.?.t) best = .{ .p = 0, .t = next_t };
+                    break;
+                }
+                if (te == t) break;
+                te -= 1;
+            }
+            start = i + 1;
+        }
+    }
+    return best;
+}
+
+/// Handle bash extglob groups: @(one), ?(opt), *(any), +(some), !(not).
+fn matchExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize) ?ExtMatch {
+    const op = pattern[p];
+    const open = p + 1;
+    const close = extGlobClose(pattern, open) orelse return null;
+    const body = pattern[open + 1 .. close];
+    const after = close + 1;
+    const char_len = if (t < text.len) decodeUtf8At(text, t).len else 0;
+
+    if (op == '?') {
+        if (matchExtAlternatives(body, text, t)) |m| {
+            if (m.t > t) return .{ .p = after, .t = m.t };
+        }
+        return .{ .p = after, .t = t };
+    }
+    if (op == '@') {
+        if (matchExtAlternatives(body, text, t)) |m| {
+            if (m.t > t) return .{ .p = after, .t = m.t };
+        }
+        return null;
+    }
+    if (op == '!' ) {
+        if (matchExtAlternatives(body, text, t) == null and t < text.len) {
+            return .{ .p = after, .t = t + char_len };
+        }
+        return null;
+    }
+    // *(...) and +(...) — greedy repetition of alternatives.
+    var cur = t;
+    var count: usize = 0;
+    while (true) {
+        if (count >= text.len - t + 1) break;
+        if (matchExtAlternatives(body, text, cur)) |m| {
+            if (m.t <= cur) break;
+            cur = m.t;
+            count += 1;
+        } else break;
+    }
+    if (op == '+' and count == 0) return null;
+    return .{ .p = after, .t = cur };
 }
 
 /// Match exactly one pattern atom (escape, '?', bracket class, or literal)

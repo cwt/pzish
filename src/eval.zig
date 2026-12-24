@@ -4074,7 +4074,17 @@ fn patternFromWord(shell: *Shell, node: *const ast.AstNode) ![]u8 {
                 const seg = v[start..i];
                 const r = if (start == 0) try shell.expandVariablesZ(seg) else try shell.expandVariablesNoTildeZ(seg);
                 defer r.deinit(shell.allocator);
-                try out.appendSlice(shell.allocator, r.slice);
+                // Decode LIT_CTRL escaped control bytes from mixed $'...' words.
+                var k: usize = 0;
+                while (k < r.slice.len) {
+                    if (r.slice[k] == Shell.LIT_CTRL and k + 1 < r.slice.len) {
+                        try out.append(shell.allocator, r.slice[k + 1] -% 0x40);
+                        k += 2;
+                    } else {
+                        try out.append(shell.allocator, r.slice[k]);
+                        k += 1;
+                    }
+                }
             }
         },
     }
@@ -4082,9 +4092,31 @@ fn patternFromWord(shell: *Shell, node: *const ast.AstNode) ![]u8 {
 }
 
 fn appendGlobEscaped(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
-    for (text) |c| {
+    var i: usize = 0;
+    while (i < text.len) {
+        // Preserve bash extglob groups (@(...), ?(...), *(...), +(...), !(...)).
+        if (i + 1 < text.len and text[i + 1] == '(' and
+            (text[i] == '@' or text[i] == '?' or text[i] == '*' or text[i] == '+' or text[i] == '!'))
+        {
+            var depth: usize = 1;
+            var j = i + 2;
+            while (j < text.len and depth > 0) : (j += 1) {
+                if (text[j] == '\\' and j + 1 < text.len) {
+                    j += 1;
+                    continue;
+                }
+                if (text[j] == '(') depth += 1 else if (text[j] == ')') depth -= 1;
+            }
+            if (depth == 0) {
+                try out.appendSlice(alloc, text[i..j]);
+                i = j;
+                continue;
+            }
+        }
+        const c = text[i];
         if (c == '*' or c == '?' or c == '[' or c == ']' or c == '\\') try out.append(alloc, '\\');
         try out.append(alloc, c);
+        i += 1;
     }
 }
 
@@ -4198,10 +4230,27 @@ fn evaluateUnaryTest(shell: *Shell, opc: u8, operand: []const u8) bool {
             const st = statPosix(operand) orelse break :blk false;
             break :blk st.gid == compat.posix.getegid();
         },
-        'v' => shell.variables.contains(operand),
+        'v' => checkVarSet(shell, operand),
         'o' => isShellOption(shell, operand),
         else => false,
     };
+}
+
+fn checkVarSet(shell: *Shell, operand: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, operand, '[')) |lb| {
+        if (operand.len < lb + 2 or operand[operand.len - 1] != ']') return false;
+        const arr_name = operand[0..lb];
+        const len = shell.getArrayLen(arr_name) orelse return false;
+        const idx = arith.evaluateArithSource(shell, operand[lb + 1 .. operand.len - 1]) catch return false;
+        const pos: usize = if (idx < 0) blk: {
+            const back = @as(usize, @intCast(@abs(idx)));
+            if (back > len) break :blk 0;
+            break :blk len - back;
+        } else @intCast(idx);
+        return shell.getArrayElement(arr_name, pos) != null;
+    }
+    return shell.variables.contains(operand) or shell.arrays.contains(operand) or
+        (compat.posix.getenv(operand) != null);
 }
 
 fn isSymlink(path: []const u8) bool {
@@ -4268,10 +4317,9 @@ fn mtimeNs(st: compat.posix.FileStat) i128 {
 }
 
 // Minimal POSIX ERE matcher for the `=~` operator. Supports: literals, `.`,
-// anchors `^`/`$`, character classes `[...]`/`[^...]` (with ranges), and the
-// quantifiers `*`, `+`, `?` applied to the preceding atom. Returns true if the
-// pattern matches any substring of `text` (unanchored, like bash). Grouping `()`
-// and alternation `|` are NOT supported and are treated as literals.
+// anchors `^`/`$`, character classes `[...]`/`[^...]` (with ranges), grouping
+// `(...)` with `|` alternation, and quantifiers `*`, `+`, `?` on the preceding
+// atom. Returns true if the pattern matches any substring of `text` (unanchored).
 fn matchRegex(pattern: []const u8, text: []const u8) bool {
     if (pattern.len == 0) return true;
     if (pattern[0] == '^') {
@@ -4289,6 +4337,49 @@ fn matchRegex(pattern: []const u8, text: []const u8) bool {
 fn reMatchHere(pattern: []const u8, text: []const u8) bool {
     if (pattern.len == 0) return true;
     if (pattern.len == 1 and pattern[0] == '$') return text.len == 0;
+
+    // Grouping with alternation: expand each alternative followed by the rest.
+    if (pattern[0] == '(') {
+        var depth: usize = 1;
+        var close: usize = 1;
+        while (close < pattern.len and depth > 0) : (close += 1) {
+            if (pattern[close] == '\\' and close + 1 < pattern.len) {
+                close += 1;
+                continue;
+            }
+            if (pattern[close] == '(') depth += 1 else if (pattern[close] == ')') depth -= 1;
+        }
+        if (depth == 0) {
+            const body = pattern[1 .. close - 1];
+            const rest = pattern[close..];
+            var buf: [512]u8 = undefined;
+            var start: usize = 0;
+            var i: usize = 0;
+            var gdepth: usize = 0;
+            while (i <= body.len) : (i += 1) {
+                const c: u8 = if (i == body.len) '|' else body[i];
+                if (i < body.len) {
+                    if (c == '\\' and i + 1 < body.len) {
+                        i += 1;
+                        continue;
+                    }
+                    if (c == '(') gdepth += 1 else if (c == ')') {
+                        if (gdepth > 0) gdepth -= 1;
+                    }
+                }
+                if (gdepth == 0 and (c == '|' or i == body.len)) {
+                    const alt = body[start..i];
+                    if (alt.len + rest.len <= buf.len) {
+                        @memcpy(buf[0..alt.len], alt);
+                        @memcpy(buf[alt.len .. alt.len + rest.len], rest);
+                        if (reMatchHere(buf[0 .. alt.len + rest.len], text)) return true;
+                    }
+                    start = i + 1;
+                }
+            }
+            return false;
+        }
+    }
 
     // Determine the length of the first atom (a single UTF-8 char, `.`, or `[...]`).
     const atom_len = reAtomLen(pattern);
