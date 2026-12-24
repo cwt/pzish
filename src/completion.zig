@@ -1692,15 +1692,18 @@ fn tryHistoryCompletion(self: *Shell, current_input: []const u8) !bool {
     }
 
     // show as completion menu — use full command as match
-    // (free old owned strings first)
-    for (self.completion.matches.items) |old| {
-        self.allocator.free(old);
+    exitCompletionMode(self);
+    var appended: usize = 0;
+    errdefer {
+        for (self.completion.matches.items[0..appended]) |m| self.allocator.free(m);
+        self.completion.matches.clearRetainingCapacity();
+        self.completion.mode = false;
     }
-    self.completion.matches.deinit(self.allocator);
-    self.completion.matches = .empty;
     for (matches.items) |m| {
         const owned = try self.allocator.dupe(u8, m);
+        errdefer self.allocator.free(owned);
         try self.completion.matches.append(self.allocator, owned);
+        appended += 1;
     }
     self.completion.mode = true;
     self.completion.index = 0;
@@ -2275,15 +2278,19 @@ fn writeSanitizedTruncated(writer: anytype, s: []const u8, max_cols: usize) !usi
 fn showFlagCompletionsWithDesc(self: *Shell, matches: *std.ArrayList([]const u8), match_indices: []const usize, word_result: WordResult, pattern: []const u8) !bool {
     if (matches.items.len == 0) return false;
 
-    // store matches for cycling (free old owned strings first)
-    for (self.completion.matches.items) |old| {
-        self.allocator.free(old);
+    // store matches for cycling
+    exitCompletionMode(self);
+    var appended: usize = 0;
+    errdefer {
+        for (self.completion.matches.items[0..appended]) |m| self.allocator.free(m);
+        self.completion.matches.clearRetainingCapacity();
+        self.completion.mode = false;
     }
-    self.completion.matches.deinit(self.allocator);
-    self.completion.matches = .empty;
     for (matches.items) |m| {
         const owned = try self.allocator.dupe(u8, m);
+        errdefer self.allocator.free(owned);
         try self.completion.matches.append(self.allocator, owned);
+        appended += 1;
     }
     self.completion.mode = true;
     self.completion.index = 0;
