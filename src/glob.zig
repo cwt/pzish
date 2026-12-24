@@ -527,25 +527,45 @@ pub const IfsSplitter = struct {
     }
 };
 
+/// Match a shell glob against `text` in O(|pattern| * |text|) time using
+/// iterative star backtracking (no recursion, no exponential blowup on `*a*a*...`).
 pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
-    return matchGlobImpl(pattern, text, 0, 0);
+    var p: usize = 0;
+    var t: usize = 0;
+    var star_p: ?usize = null;
+    var star_t: usize = 0;
+
+    while (t < text.len) {
+        if (p < pattern.len and pattern[p] == '*') {
+            // Collapse consecutive stars; remember the resume point.
+            while (p < pattern.len and pattern[p] == '*') p += 1;
+            star_p = p;
+            star_t = t;
+            continue;
+        }
+        if (p < pattern.len) {
+            if (matchOne(pattern, p, text, t)) |next_p| {
+                p = next_p;
+                t += decodeUtf8At(text, t).len;
+                continue;
+            }
+        }
+        // Mismatch: backtrack to the last '*' and let it consume one more char.
+        if (star_p) |sp| {
+            p = sp;
+            star_t += decodeUtf8At(text, star_t).len;
+            t = star_t;
+            continue;
+        }
+        return false;
+    }
+    while (p < pattern.len and pattern[p] == '*') p += 1;
+    return p == pattern.len;
 }
 
-fn matchGlobImpl(pattern: []const u8, text: []const u8, p_idx: usize, t_idx: usize) bool {
-    // end of pattern
-    if (p_idx >= pattern.len) {
-        return t_idx >= text.len;
-    }
-
-    // end of text
-    if (t_idx >= text.len) {
-        // remaining pattern must be all *
-        for (pattern[p_idx..]) |c| {
-            if (c != '*') return false;
-        }
-        return true;
-    }
-
+/// Match exactly one pattern atom (escape, '?', bracket class, or literal)
+/// against one UTF-8 character of text; returns the next pattern index.
+fn matchOne(pattern: []const u8, p_idx: usize, text: []const u8, t_idx: usize) ?usize {
     const p_char = pattern[p_idx];
 
     // `\c` matches c literally (POSIX). Quoted pattern text reaches here
@@ -553,43 +573,31 @@ fn matchGlobImpl(pattern: []const u8, text: []const u8, p_idx: usize, t_idx: usi
     if (p_char == '\\' and p_idx + 1 < pattern.len) {
         const p_esc = decodeUtf8At(pattern, p_idx + 1);
         const t = decodeUtf8At(text, t_idx);
-        if (p_esc.valid != t.valid or p_esc.cp != t.cp) return false;
-        return matchGlobImpl(pattern, text, p_idx + 1 + p_esc.len, t_idx + t.len);
+        if (p_esc.valid != t.valid or p_esc.cp != t.cp) return null;
+        return p_idx + 1 + p_esc.len;
     }
 
-    if (p_char == '*') {
-        // Collapse consecutive `*` to prevent redundant backtracking (fuzz safety).
-        var p_next = p_idx + 1;
-        while (p_next < pattern.len and pattern[p_next] == '*') p_next += 1;
-        // Try matching zero characters first, then one UTF-8 character.
-        if (matchGlobImpl(pattern, text, p_next, t_idx)) {
-            return true;
-        }
-        const t = decodeUtf8At(text, t_idx);
-        return matchGlobImpl(pattern, text, p_next - 1, t_idx + t.len);
-    } else if (p_char == '?') {
-        // Match any single UTF-8 character.
-        const t = decodeUtf8At(text, t_idx);
-        return matchGlobImpl(pattern, text, p_idx + 1, t_idx + t.len);
-    } else if (p_char == '[') {
+    if (p_char == '?') return p_idx + 1;
+
+    if (p_char == '[') {
         // Character class (supports leading `!`/`^`, leading literal `]`, and POSIX classes).
         if (findBracketEnd(pattern, p_idx)) |close_idx| {
             const char_class = pattern[p_idx + 1 .. close_idx];
             const t = decodeUtf8At(text, t_idx);
-            if (!matchCharClass(char_class, t)) return false;
-            return matchGlobImpl(pattern, text, close_idx + 1, t_idx + t.len);
+            if (!matchCharClass(char_class, t)) return null;
+            return close_idx + 1;
         }
         // Unclosed '[' matches literally.
         const t = decodeUtf8At(text, t_idx);
-        if (!t.valid or t.cp != '[') return false;
-        return matchGlobImpl(pattern, text, p_idx + 1, t_idx + t.len);
-    } else {
-        // Literal UTF-8 character.
-        const p = decodeUtf8At(pattern, p_idx);
-        const t = decodeUtf8At(text, t_idx);
-        if (p.valid != t.valid or p.cp != t.cp) return false;
-        return matchGlobImpl(pattern, text, p_idx + p.len, t_idx + t.len);
+        if (!t.valid or t.cp != '[') return null;
+        return p_idx + 1;
     }
+
+    // Literal UTF-8 character.
+    const p = decodeUtf8At(pattern, p_idx);
+    const t = decodeUtf8At(text, t_idx);
+    if (p.valid != t.valid or p.cp != t.cp) return null;
+    return p_idx + p.len;
 }
 
 fn matchCharClass(class: []const u8, ch: Utf8Char) bool {
