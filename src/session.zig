@@ -174,7 +174,11 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
 
     // to_feat: pzish writes → feat's stdin.  from_feat: feat's stdout → pzish reads.
     const to_feat = try compat.posix.pipe();
+    var have_to_feat = true;
+    errdefer if (have_to_feat) closePair(to_feat);
     const from_feat = try compat.posix.pipe();
+    var have_from_feat = true;
+    errdefer if (have_from_feat) closePair(from_feat);
 
     // null-terminated argv (argv0 = bin_path), like featExec.
     if (1 + args.len >= 250) return error.TooManyArgs;
@@ -205,11 +209,7 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
 
     shell.stdout().flush() catch {};
 
-    const pid = compat.posix.fork() catch {
-        closePair(to_feat);
-        closePair(from_feat);
-        return error.ForkFailed;
-    };
+    const pid = compat.posix.fork() catch return error.ForkFailed;
     if (pid == 0) {
         // child: wire stdin ← to_feat[0], stdout → from_feat[1], drop all pipe fds.
         compat.posix.dup2(to_feat[0], compat.posix.STDIN_FILENO) catch compat.posix.exit(127);
@@ -227,6 +227,8 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
     compat.posix.close(from_feat[1]);
     setCloexec(to_feat[1]);
     setCloexec(from_feat[0]);
+    have_to_feat = false;
+    have_from_feat = false;
     return .{ .pid = pid, .r = from_feat[0], .w = to_feat[1] };
 }
 
