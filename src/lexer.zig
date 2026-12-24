@@ -902,7 +902,8 @@ pub const Lexer = struct {
                         return self.makeToken(.Word);
                     }
 
-                    // Check for URL pattern: if we see :// transition to URL mode
+                    // URLs are ordinary words: '&' backgrounds, quotes and
+                    // escapes follow the normal word rules (bash behaviour).
                     if (ch == ':' and self.peekN(1) == @as(u8, '/') and self.peekN(2) == @as(u8, '/')) {
                         self.switchToBuf();
                         self.bufAppend(':');
@@ -911,7 +912,6 @@ pub const Lexer = struct {
                         _ = self.advance();
                         self.bufAppend('/');
                         _ = self.advance();
-                        self.state = .url;
                         continue;
                     }
 
