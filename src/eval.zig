@@ -411,11 +411,16 @@ fn isSoleArithExpansion(value: []const u8) bool {
     return false;
 }
 
-/// Exit status for a forked child whose body failed with a Zig error. An
-/// arithmetic failure is 1 (bash: fatal to the non-interactive child, status
-/// 1); anything else keeps the old "could not run it" 127.
-fn childStatus(err: anyerror) u8 {
-    return if (arith.reported(err)) 1 else 127;
+/// Exit status for a forked child whose body failed with a Zig error.
+/// Control-flow errors carry the requested status; an arithmetic failure is 1
+/// (bash: fatal to the non-interactive child, status 1); anything else keeps
+/// the old "could not run it" 127.
+fn childStatus(shell: *const Shell, err: anyerror) u8 {
+    return switch (err) {
+        error.ShellExit => shell.exit_code,
+        error.FunctionReturn => shell.return_code,
+        else => if (arith.reported(err)) 1 else 127,
+    };
 }
 
 pub fn evaluateAst(shell: *Shell, node: *const ast.AstNode) anyerror!u8 {
@@ -1446,11 +1451,9 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // check if it's a function call (skipped after a `command` prefix)
     if (!skip_functions and shell.functions.get(cmd_name) != null) {
         // call function with remaining arguments
-        return callFunction(shell, cmd_name, expanded_args.items[1..]) catch |err| {
-            if (err == error.FunctionNotFound) {
-                // shouldn't happen since we just checked, but handle anyway
-            }
-            return 1;
+        return callFunction(shell, cmd_name, expanded_args.items[1..]) catch |err| switch (err) {
+            error.ShellExit, error.FunctionReturn => err,
+            else => 1,
         };
     }
 
@@ -1910,7 +1913,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             // may exec in place.
             shell.forked_child = true;
             shell.exec_in_place_node = child;
-            const status = evaluateAst(shell, child) catch |err| childStatus(err);
+            const status = evaluateAst(shell, child) catch |err| childStatus(shell, err);
             shell.stdout().flush() catch {};
             std.process.exit(status);
         } else {
@@ -3729,7 +3732,7 @@ pub fn evaluateSubshell(shell: *Shell, node: *const ast.AstNode) !u8 {
         // ( a; b ) evaluateAst descends into nodes that are not this one, and
         // those correctly fork instead of replacing this process mid-body.
         shell.exec_in_place_node = node.children[0];
-        const status = evaluateAst(shell, node.children[0]) catch |err| childStatus(err);
+        const status = evaluateAst(shell, node.children[0]) catch |err| childStatus(shell, err);
         shell.stdout().flush() catch {};
         compat.posix.exit(status);
     }
@@ -3788,7 +3791,7 @@ pub fn evaluateBackground(shell: *Shell, node: *const ast.AstNode) !u8 {
         shell.exec_in_place_node = command;
 
         // evaluate command and exit with its status
-        const status = evaluateAst(shell, command) catch |err| childStatus(err);
+        const status = evaluateAst(shell, command) catch |err| childStatus(shell, err);
         shell.stdout().flush() catch {};
         compat.posix.exit(status);
     }

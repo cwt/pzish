@@ -206,6 +206,8 @@ arrays: std.StringHashMap(std.ArrayListUnmanaged([]const u8)), // array variable
 functions: std.StringHashMap(*const ast.AstNode), // name -> body AST
 traps: TrapTable = .{}, // signal handlers
 last_exit_code: u8 = 0,
+exit_code: u8 = 0, // status carried by error.ShellExit
+return_code: u8 = 0, // status carried by error.FunctionReturn
 last_bg_pid: compat.posix.pid_t = 0, // PID of the most recent background command ($!)
 
 // local-variable scoping. Each active function call pushes a frame; `local x`
@@ -1811,5 +1813,8 @@ pub fn executeCommandInternal(self: *Shell, command: []const u8) !u8 {
         return 2;
     };
 
-    return eval.evaluateAst(self, ast_root);
+    return eval.evaluateAst(self, ast_root) catch |err| switch (err) {
+        error.ShellExit => self.exit_code,
+        else => err,
+    };
 }

@@ -831,7 +831,10 @@ fn spawnToolChild(shell: *Shell, cmd: []const u8) !ToolChild {
         compat.posix.dup2(cap_fd, compat.posix.STDOUT_FILENO) catch compat.posix.exit(127);
         compat.posix.close(cap_fd);
         shell.forked_child = true;
-        const status = shell.executeCommandInternal(cmd) catch 127;
+        const status = shell.executeCommandInternal(cmd) catch |err| switch (err) {
+            error.ShellExit => shell.exit_code,
+            else => 127,
+        };
         shell.stdout().flush() catch {};
         compat.posix.exit(status);
     }

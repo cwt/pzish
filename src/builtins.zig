@@ -2554,16 +2554,28 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
 // ============ shell control ============
 
 fn exit(shell: *Shell, args: []const []const u8) !u8 {
-    const code: u8 = if (args.len > 1)
-        std.fmt.parseInt(u8, args[1], 10) catch 0
-    else
-        shell.last_exit_code;
+    const code: u8 = blk: {
+        if (args.len > 1) {
+            break :blk parseExitStatus(args[1]) orelse {
+                try shell.stderr().print("pzish: exit: {s}: numeric argument required\n", .{args[1]});
+                break :blk 2;
+            };
+        }
+        break :blk shell.last_exit_code;
+    };
 
     // run EXIT trap before exiting
     shell.runExitTrap();
 
     shell.running = false;
-    return code;
+    shell.exit_code = code;
+    return error.ShellExit;
+}
+
+/// Bash exit/return statuses are taken modulo 256 (negative values wrap too).
+fn parseExitStatus(s: []const u8) ?u8 {
+    const n = std.fmt.parseInt(i64, s, 10) catch return null;
+    return @truncate(@as(u64, @bitCast(n)));
 }
 
 fn returnCmd(shell: *Shell, args: []const []const u8) !u8 {
