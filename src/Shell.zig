@@ -209,6 +209,7 @@ last_exit_code: u8 = 0,
 exit_code: u8 = 0, // status carried by error.ShellExit
 return_code: u8 = 0, // status carried by error.FunctionReturn
 function_depth: usize = 0, // active function calls (return outside them is an error)
+exit_trap_ran: bool = false, // EXIT trap runs at most once (guards re-entrancy too)
 last_bg_pid: compat.posix.pid_t = 0, // PID of the most recent background command ($!)
 
 // local-variable scoping. Each active function call pushes a frame; `local x`
@@ -1591,12 +1592,17 @@ pub fn runPromptCommand(self: *Shell) void {
 pub fn executeTrap(self: *Shell, sig: TrapTable.Signal) void {
     if (self.traps.get(sig)) |cmd| {
         if (cmd.len == 0) return; // empty string = ignore
-        _ = self.executeCommand(cmd) catch {};
+        // Own the handler: executing it can run `trap` and free the old one.
+        const owned = self.allocator.dupe(u8, cmd) catch return;
+        defer self.allocator.free(owned);
+        _ = self.executeCommand(owned) catch {};
     }
 }
 
 /// Run EXIT trap (call before shell exits)
 pub fn runExitTrap(self: *Shell) void {
+    if (self.exit_trap_ran) return;
+    self.exit_trap_ran = true;
     self.executeTrap(TrapTable.Signal.EXIT);
 }
 

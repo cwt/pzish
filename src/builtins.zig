@@ -2574,11 +2574,11 @@ fn exit(shell: *Shell, args: []const []const u8) !u8 {
         break :blk shell.last_exit_code;
     };
 
-    // run EXIT trap before exiting
-    shell.runExitTrap();
-
     shell.running = false;
     shell.exit_code = code;
+    // Run EXIT trap before exiting; an `exit` inside the trap overrides code
+    // (the guard in runExitTrap prevents further recursion).
+    shell.runExitTrap();
     return error.ShellExit;
 }
 
