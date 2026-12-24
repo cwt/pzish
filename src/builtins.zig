@@ -3046,7 +3046,9 @@ fn runTimedCommand(shell: *Shell, cmd_args: []const []const u8) !BenchSample {
         // Sized to the command; the child execs or exits, so it is not freed.
         const argv_store = argv_mod.fromSlices(shell.allocator, cmd_args) catch compat.posix.exit(127);
         const argv = argv_store.view();
-        compat.posix.execvpeZ(argv[0].?, argv, compat.posix.environ()) catch {};
+        const eval_mod = @import("eval.zig");
+        const envp = eval_mod.buildEnvironment(shell) catch compat.posix.environ();
+        compat.posix.execvpeZ(argv[0].?, argv, envp) catch {};
         compat.posix.exit(127);
     }
 
