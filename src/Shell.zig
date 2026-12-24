@@ -1655,6 +1655,36 @@ pub fn runExitTrap(self: *Shell) void {
     self.executeTrap(TrapTable.Signal.EXIT);
 }
 
+/// Apply declare attributes (-i integer, -l lower, -u upper) to a value,
+/// returning an owned buffer.
+pub fn applyVarAttrs(self: *Shell, name: []const u8, value: []const u8) ![]u8 {
+    const attrs = self.var_attrs.get(name) orelse return self.allocator.dupe(u8, value);
+    if (attrs.integer) {
+        const n = arith.evaluateArithSource(self, value) catch 0;
+        var buf: [32]u8 = undefined;
+        const s = std.fmt.bufPrint(&buf, "{d}", .{n}) catch return self.allocator.dupe(u8, "0");
+        return self.allocator.dupe(u8, s);
+    }
+    const out = try self.allocator.dupe(u8, value);
+    if (attrs.lower or attrs.upper) {
+        for (out) |*c| {
+            c.* = if (attrs.upper) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
+        }
+    }
+    return out;
+}
+
+/// Record declare attributes for `name`.
+pub fn setVarAttrs(self: *Shell, name: []const u8, attrs: VarAttrs) !void {
+    if (self.var_attrs.getPtr(name)) |ptr| {
+        ptr.* = attrs;
+        return;
+    }
+    const key = try self.allocator.dupe(u8, name);
+    errdefer self.allocator.free(key);
+    try self.var_attrs.put(key, attrs);
+}
+
 /// True when `name` was marked readonly by `readonly`.
 pub fn isReadonly(self: *const Shell, name: []const u8) bool {
     return self.readonly_names.contains(name);

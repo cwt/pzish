@@ -1546,20 +1546,62 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
 
 fn local(shell: *Shell, args: []const []const u8) !u8 {
     const eval_mod = @import("eval.zig");
-    for (args[1..]) |arg| {
-        const name = if (std.mem.indexOfScalar(u8, arg, '=')) |eq_pos|
-            arg[0..eq_pos]
-        else
-            arg;
+    var attrs = Shell.VarAttrs{};
+    var export_attr = false;
+    var readonly_attr = false;
+    var idx: usize = 1;
+    while (idx < args.len) : (idx += 1) {
+        const arg = args[idx];
+        if (arg.len > 1 and arg[0] == '-') {
+            for (arg[1..]) |flag| {
+                switch (flag) {
+                    'i' => attrs.integer = true,
+                    'l' => {
+                        attrs.lower = true;
+                        attrs.upper = false;
+                    },
+                    'u' => {
+                        attrs.upper = true;
+                        attrs.lower = false;
+                    },
+                    'x' => export_attr = true,
+                    'r' => readonly_attr = true,
+                    else => {},
+                }
+            }
+            continue;
+        }
+        break;
+    }
+
+    for (args[idx..]) |arg| {
+        const eq_pos = std.mem.indexOfScalar(u8, arg, '=');
+        const name = if (eq_pos) |pos| arg[0..pos] else arg;
+        if (!isValidIdentifier(name)) {
+            try shell.stderr().print("pzish: declare: `{s}': not a valid identifier\n", .{name});
+            return 1;
+        }
         // Register the variable as local to the current function call so its
         // prior (global) value is restored on return. Outside a function this
         // returns false and `local` degrades to a plain assignment.
         _ = try eval_mod.declareLocal(shell, name);
-        if (std.mem.indexOfScalar(u8, arg, '=')) |eq_pos| {
-            try setVar(shell, name, arg[eq_pos + 1 ..]);
+        try shell.setVarAttrs(name, attrs);
+        if (eq_pos) |pos| {
+            try setVar(shell, name, arg[pos + 1 ..]);
         } else {
-            try setVar(shell, name, "");
+            // Re-apply attributes to an existing value when declared without '='.
+            if (shell.variables.getPtr(name)) |ptr| {
+                const transformed = try shell.applyVarAttrs(name, ptr.*);
+                shell.allocator.free(ptr.*);
+                ptr.* = transformed;
+            } else if (attrs.integer) {
+                try setVar(shell, name, "0");
+            } else {
+                try setVar(shell, name, "");
+            }
         }
+        if (export_attr) try shell.markExported(name);
+        if (readonly_attr) _ = try shell.markReadonly(name);
     }
     return 0;
 }
@@ -3220,14 +3262,14 @@ fn setVar(shell: *Shell, name: []const u8, value: []const u8) !void {
     // Update existing entries in place so an allocation failure cannot delete
     // the old variable or leak the new key/value copies.
     if (shell.variables.getPtr(name)) |ptr| {
-        const value_copy = try shell.allocator.dupe(u8, value);
+        const value_copy = try shell.applyVarAttrs(name, value);
         shell.allocator.free(ptr.*);
         ptr.* = value_copy;
         return;
     }
     const name_copy = try shell.allocator.dupe(u8, name);
     errdefer shell.allocator.free(name_copy);
-    const value_copy = try shell.allocator.dupe(u8, value);
+    const value_copy = try shell.applyVarAttrs(name, value);
     errdefer shell.allocator.free(value_copy);
     try shell.variables.put(name_copy, value_copy);
 }

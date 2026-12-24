@@ -2804,12 +2804,14 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
         // slice below its allocation — corrupting a later wrong-length free, and
         // rewriting any command text still aliasing that storage (e.g. a
         // self-referential PROMPT_COMMAND='n=$((n+1))').
+        const value_copy = try shell.applyVarAttrs(name, result_str);
         if (shell.variables.getPtr(name)) |value_ptr| {
             shell.allocator.free(value_ptr.*);
-            value_ptr.* = try shell.allocator.dupe(u8, result_str);
+            value_ptr.* = value_copy;
         } else {
             const name_copy = try shell.allocator.dupe(u8, name);
-            const value_copy = try shell.allocator.dupe(u8, result_str);
+            errdefer shell.allocator.free(name_copy);
+            errdefer shell.allocator.free(value_copy);
             try shell.variables.put(name_copy, value_copy);
         }
         return 0;
@@ -2819,23 +2821,23 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     const expanded_value = try shell.expandVariables(value);
     defer shell.allocator.free(expanded_value);
 
+    const new_value: []u8 = if (is_append) blk: {
+        const old = shell.variables.get(name) orelse "";
+        break :blk try std.mem.concat(shell.allocator, u8, &.{ old, expanded_value });
+    } else try shell.allocator.dupe(u8, expanded_value);
+    const final_value = try shell.applyVarAttrs(name, new_value);
+    shell.allocator.free(new_value);
     if (shell.variables.getPtr(name)) |value_ptr| {
-        if (is_append) {
-            // x+=y : append to the existing value
-            const combined = try std.mem.concat(shell.allocator, u8, &.{ value_ptr.*, expanded_value });
-            shell.allocator.free(value_ptr.*);
-            value_ptr.* = combined;
-        } else {
-            shell.allocator.free(value_ptr.*);
-            value_ptr.* = try shell.allocator.dupe(u8, expanded_value);
-        }
+        shell.allocator.free(value_ptr.*);
+        value_ptr.* = final_value;
         return 0;
     }
 
     // appending to an unset variable is a plain assignment
     const name_copy = try shell.allocator.dupe(u8, name);
-    const value_copy = try shell.allocator.dupe(u8, expanded_value);
-    try shell.variables.put(name_copy, value_copy);
+    errdefer shell.allocator.free(name_copy);
+    errdefer shell.allocator.free(final_value);
+    try shell.variables.put(name_copy, final_value);
     return 0;
 }
 
@@ -3017,7 +3019,7 @@ pub fn evaluateFor(shell: *Shell, node: *const ast.AstNode) !u8 {
 
 // Set a shell variable to an owned copy of `value`, freeing any prior value.
 fn setPlainVar(shell: *Shell, name: []const u8, value: []const u8) !void {
-    const value_copy = try shell.allocator.dupe(u8, value);
+    const value_copy = try shell.applyVarAttrs(name, value);
     if (shell.variables.getEntry(name)) |e| {
         shell.allocator.free(e.value_ptr.*);
         e.value_ptr.* = value_copy;
