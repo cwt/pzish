@@ -386,6 +386,12 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
         try shell.stdout().print("pzish: session spawn failed\n", .{});
         return 1;
     };
+    var sp_handed_off = false;
+    defer if (!sp_handed_off) {
+        compat.posix.close(sp.w);
+        compat.posix.close(sp.r);
+        reapSessionChild(sp.pid);
+    };
     setNonblock(sp.r);
     if (!sendHello(sp.w, caps)) {
         compat.posix.close(sp.w);
@@ -398,12 +404,27 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
     const id = shell.next_session_id;
     shell.next_session_id += 1;
 
+    const owned_name = try alloc.dupe(u8, name);
+    var name_handed_off = false;
+    defer if (!name_handed_off) alloc.free(owned_name);
+
     const tr: Transcript = openTranscript(shell, id, name) catch .{ .fd = -1, .path = try alloc.dupe(u8, "(none)") };
+    var tr_handed_off = false;
+    defer if (!tr_handed_off) {
+        if (tr.fd >= 0) compat.posix.close(tr.fd);
+        alloc.free(tr.path);
+    };
     const ctl = openCtlFifo(alloc, id);
+    var ctl_handed_off = false;
+    defer if (!ctl_handed_off) {
+        if (ctl.fd >= 0) compat.posix.close(ctl.fd);
+        if (ctl.w_fd >= 0) compat.posix.close(ctl.w_fd);
+        if (ctl.path) |p| alloc.free(p);
+    };
 
     try shell.sessions.append(alloc, .{
         .id = id,
-        .name = try alloc.dupe(u8, name),
+        .name = owned_name,
         .pid = sp.pid,
         .r = sp.r,
         .w = sp.w,
@@ -414,6 +435,10 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
         .ctl_w_fd = ctl.w_fd,
         .ctl_path = ctl.path,
     });
+    name_handed_off = true;
+    sp_handed_off = true;
+    tr_handed_off = true;
+    ctl_handed_off = true;
 
     writeMeta(shell, &shell.sessions.items[shell.sessions.items.len - 1]);
     try shell.stdout().print("[sess {d}:{s}] started \xc2\xb7 transcript {s}\n", .{ id, name, tr.path });
