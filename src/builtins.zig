@@ -26,6 +26,13 @@ fn ensureDirStack(allocator: std.mem.Allocator) !void {
     }
 }
 
+pub fn deinitDirStack(allocator: std.mem.Allocator) void {
+    if (!dir_stack_initialized) return;
+    for (dir_stack.items) |p| allocator.free(p);
+    dir_stack.deinit(allocator);
+    dir_stack_initialized = false;
+}
+
 /// One builtin: a name and the function that runs it.
 ///
 /// A table rather than a chain of `if (std.mem.eql(...))`. The chain carried

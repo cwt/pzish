@@ -23,6 +23,7 @@ const completion_mod = @import("completion.zig");
 const eval = @import("eval.zig");
 const jobs = @import("jobs.zig");
 const editor = @import("editor.zig");
+const builtins = @import("builtins.zig");
 const vim = @import("vim.zig");
 const dispatch = @import("dispatch.zig");
 const trace = @import("trace.zig");
@@ -512,6 +513,20 @@ pub fn deinit(self: *Shell) void {
 
     // cleanup traps
     self.traps.deinit();
+
+    // cleanup local variable scopes, heredoc temp paths, process substitutions
+    for (self.local_scopes.items) |*scope| {
+        for (scope.items) |saved| {
+            self.allocator.free(saved.name);
+            self.allocator.free(saved.value);
+        }
+        scope.deinit(self.allocator);
+    }
+    self.local_scopes.deinit(self.allocator);
+    for (self.heredoc_temps.items) |p| self.allocator.free(p);
+    self.heredoc_temps.deinit(self.allocator);
+    for (self.proc_subst_paths) |p| if (p) |z| self.allocator.free(z);
+    builtins.deinitDirStack(self.allocator);
 
     // Null out global pointer BEFORE freeing — prevents signal handler
     // from dereferencing freed memory if SIGWINCH arrives during shutdown.
