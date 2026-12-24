@@ -884,6 +884,7 @@ fn completeTool(shell: *Shell, t: ToolChild) ToolResult {
     const code: u8 = if (res.pid == t.pid) decodeWaitStatus(res.status) else 255;
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(alloc);
     _ = compat.posix.lseek(t.cap_fd, 0, 0) catch {};
     var tmp: [4096]u8 = undefined;
     while (out.items.len < RESULT_CAP) {
