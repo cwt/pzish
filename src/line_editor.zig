@@ -365,8 +365,14 @@ pub fn handleAction(self: *Shell, action: Action) !void {
 
                 // Check for line continuation (trailing backslash)
                 if (command.len > 0 and command[command.len - 1] == '\\') {
-                    // Check it's not an escaped backslash (\\)
-                    const is_escaped = command.len >= 2 and command[command.len - 2] == '\\';
+                    // A trailing run of backslashes continues the line only when odd.
+                    var backslashes: usize = 0;
+                    var k = command.len;
+                    while (k > 0 and command[k - 1] == '\\') {
+                        backslashes += 1;
+                        k -= 1;
+                    }
+                    const is_escaped = backslashes % 2 == 0;
                     if (!is_escaped) {
                         // Line continuation - insert newline and continue editing
                         _ = self.edit_buf.insert('\n');
