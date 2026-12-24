@@ -3157,13 +3157,18 @@ fn formatDuration(ns: f64) [12]u8 {
 // ============ helpers ============
 
 fn setVar(shell: *Shell, name: []const u8, value: []const u8) !void {
-    const name_copy = try shell.allocator.dupe(u8, name);
-    const value_copy = try shell.allocator.dupe(u8, value);
-
-    if (shell.variables.fetchRemove(name_copy)) |old| {
-        shell.allocator.free(old.key);
-        shell.allocator.free(old.value);
+    // Update existing entries in place so an allocation failure cannot delete
+    // the old variable or leak the new key/value copies.
+    if (shell.variables.getPtr(name)) |ptr| {
+        const value_copy = try shell.allocator.dupe(u8, value);
+        shell.allocator.free(ptr.*);
+        ptr.* = value_copy;
+        return;
     }
+    const name_copy = try shell.allocator.dupe(u8, name);
+    errdefer shell.allocator.free(name_copy);
+    const value_copy = try shell.allocator.dupe(u8, value);
+    errdefer shell.allocator.free(value_copy);
     try shell.variables.put(name_copy, value_copy);
 }
 
