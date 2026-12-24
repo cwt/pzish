@@ -585,9 +585,9 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
     var var_name: ?[]const u8 = null;
     if (argv.len >= 3 and std.mem.eql(u8, argv[1], "-v")) {
         const name = argv[2];
-        const valid = name.len > 0 and (std.ascii.isAlphabetic(name[0]) or name[0] == '_') and for (name) |c| {
-            if (!std.ascii.isAlphanumeric(c) and c != '_') break false;
-        } else true;
+        const base = if (std.mem.indexOfScalar(u8, name, '[')) |lb| name[0..lb] else name;
+        const valid = base.len > 0 and isValidIdentifier(base) and
+            (std.mem.indexOfScalar(u8, name, '[') == null or std.mem.endsWith(u8, name, "]"));
         if (!valid) {
             try shell.stderr().print("printf: `{s}': not a valid identifier\n", .{name});
             return 2;
@@ -605,14 +605,32 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
 
     var captured: std.Io.Writer.Allocating = .init(shell.allocator);
     defer captured.deinit();
-    const status = try printfTo(if (var_name != null) &captured.writer else shell.stdout(), args);
-    if (var_name) |name| try setVar(shell, name, captured.written());
+    const status = try printfTo(shell, if (var_name != null) &captured.writer else shell.stdout(), args);
+    if (var_name) |name| {
+        if (std.mem.indexOfScalar(u8, name, '[')) |lb| {
+            if (!std.mem.endsWith(u8, name, "]")) {
+                try shell.stderr().print("printf: `{s}': not a valid identifier\n", .{name});
+                return 2;
+            }
+            const arr_name = name[0..lb];
+            const sub = std.mem.trim(u8, name[lb + 1 .. name.len - 1], " \t");
+            const arith = @import("arith.zig");
+            const idx = arith.evaluateArithSource(shell, sub) catch {
+                try shell.stderr().print("printf: `{s}': bad array subscript\n", .{name});
+                return 1;
+            };
+            if (idx >= 0) try shell.setArrayElement(arr_name, @intCast(idx), captured.written());
+        } else {
+            try setVar(shell, name, captured.written());
+        }
+    }
     return status;
 }
 
-fn printfTo(writer: *std.Io.Writer, args: []const []const u8) !u8 {
+fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8 {
     const format = args[1];
     var arg_idx: usize = 2;
+    var invalid = false;
 
     // POSIX: the format is reused as often as necessary to consume all the
     // arguments (`printf '%s\n' a b c` prints three lines). Repeat until every
@@ -652,7 +670,7 @@ fn printfTo(writer: *std.Io.Writer, args: []const []const u8) !u8 {
                     if (arg_idx < args.len) arg_idx += 1;
                     // %b's \c aborts the whole printf: rest of the format,
                     // remaining arguments, and any format-reuse passes.
-                    if (try printfFormatArg(writer, spec, arg)) return 0;
+                    if (try printfFormatArg(writer, spec, arg, &invalid)) return 0;
                 }
                 i += spec.len;
             } else {
@@ -663,11 +681,16 @@ fn printfTo(writer: *std.Io.Writer, args: []const []const u8) !u8 {
         if (arg_idx >= args.len) break; // all arguments consumed
         if (arg_idx == pass_start) break; // format has no conversions — avoid infinite loop
     }
+    if (invalid) {
+        try shell.stderr().writeAll("printf: invalid number\n");
+        return 1;
+    }
     return 0;
 }
 
 const PrintfSpec = struct {
     specifier: u8,
+    time_fmt: ?[]const u8 = null,
     width: ?usize = null,
     precision: ?usize = null,
     /// The width/precision came from a `*` and must be consumed from the
@@ -729,12 +752,23 @@ fn printfParseSpec(fmt: []const u8) PrintfSpec {
         }
     }
 
-    // specifier
-    const specifier: u8 = if (pos < fmt.len) fmt[pos] else 0;
-    if (specifier != 0) pos += 1;
+    // specifier — including bash's %(<strftime>)T time conversion
+    var time_fmt: ?[]const u8 = null;
+    var specifier: u8 = if (pos < fmt.len) fmt[pos] else 0;
+    if (specifier == '(') {
+        if (std.mem.indexOfScalarPos(u8, fmt, pos + 1, ')')) |close| {
+            if (close + 1 < fmt.len and fmt[close + 1] == 'T') {
+                time_fmt = fmt[pos + 1 .. close];
+                specifier = 'T';
+                pos = close + 2;
+            }
+        }
+    }
+    if (specifier != 0 and time_fmt == null) pos += 1;
 
     return .{
         .specifier = specifier,
+        .time_fmt = time_fmt,
         .width = width,
         .precision = precision,
         .width_star = width_star,
@@ -762,9 +796,89 @@ fn printfCharConst(arg: []const u8) ?u21 {
     return std.unicode.utf8Decode(rest[0..len]) catch return b0;
 }
 
-fn printfParseInt(comptime T: type, arg: []const u8) T {
-    if (printfCharConst(arg)) |cp| return @intCast(cp);
-    return std.fmt.parseInt(T, arg, 0) catch 0;
+/// Bash printf numeric arguments: optional sign, 0x/0 hex/octal (leading 0),
+/// base#digits, decimal, or 'c character constants. Returns ok=false on an
+/// invalid number so the caller can report the error and exit 1.
+fn printfParseInt(arg: []const u8) struct { val: i64, ok: bool } {
+    if (printfCharConst(arg)) |cp| return .{ .val = @intCast(cp), .ok = true };
+    const trimmed = std.mem.trim(u8, arg, " \t\n\r");
+    if (trimmed.len == 0) return .{ .val = 0, .ok = false };
+    var neg = false;
+    var body = trimmed;
+    if (body[0] == '+' or body[0] == '-') {
+        neg = body[0] == '-';
+        body = body[1..];
+        if (body.len == 0) return .{ .val = 0, .ok = false };
+    }
+    var base: u8 = 10;
+    if (body.len >= 2 and body[0] == '0' and (body[1] == 'x' or body[1] == 'X')) {
+        base = 16;
+        body = body[2..];
+    } else if (body[0] == '0') {
+        base = 8;
+    }
+    if (std.mem.indexOfScalar(u8, body, '#')) |h| {
+        base = std.fmt.parseInt(u8, body[0..h], 10) catch return .{ .val = 0, .ok = false };
+        if (base < 2 or base > 64) return .{ .val = 0, .ok = false };
+        body = body[h + 1 ..];
+    }
+    if (body.len == 0) return .{ .val = 0, .ok = true };
+    var v: u64 = 0;
+    for (body) |c| {
+        const d: u64 = if (c >= '0' and c <= '9')
+            c - '0'
+        else if (c >= 'a' and c <= 'z')
+            c - 'a' + 10
+        else if (c >= 'A' and c <= 'Z')
+            c - 'A' + 10
+        else if (c == '@') 62
+        else if (c == '_') 63
+        else return .{ .val = 0, .ok = false };
+        if (d >= base) return .{ .val = 0, .ok = false };
+        v = v * base + d; // wraps like bash
+    }
+    const s: i64 = @bitCast(v);
+    return .{ .val = if (neg) -% s else s, .ok = true };
+}
+
+/// Format strftime-style directives for bash's `printf '%(FMT)T' EPOCH`.
+fn printfFormatTime(writer: anytype, fmt: []const u8, arg: []const u8) !void {
+    const secs_i = printfParseInt(arg);
+    const secs: u64 = @bitCast(secs_i.val);
+    const es = std.time.epoch.EpochSeconds{ .secs = secs };
+    const ds = es.getDaySeconds();
+    const yd = es.getEpochDay().calculateYearDay();
+    const md = yd.calculateMonthDay();
+    const year: i64 = @as(i64, yd.year);
+    const month: u32 = @intFromEnum(md.month);
+    const day: u32 = md.day_index + 1;
+    var i: usize = 0;
+    while (i < fmt.len) {
+        if (fmt[i] != '%' or i + 1 >= fmt.len) {
+            try writer.writeByte(fmt[i]);
+            i += 1;
+            continue;
+        }
+        const d = fmt[i + 1];
+        var tmp: [32]u8 = undefined;
+        const piece: []const u8 = switch (d) {
+            'Y' => std.fmt.bufPrint(&tmp, "{d}", .{year}) catch "",
+            'm' => std.fmt.bufPrint(&tmp, "{d:0>2}", .{month}) catch "",
+            'd' => std.fmt.bufPrint(&tmp, "{d:0>2}", .{day}) catch "",
+            'H' => std.fmt.bufPrint(&tmp, "{d:0>2}", .{ds.getHoursIntoDay()}) catch "",
+            'M' => std.fmt.bufPrint(&tmp, "{d:0>2}", .{ds.getMinutesIntoHour()}) catch "",
+            'S' => std.fmt.bufPrint(&tmp, "{d:0>2}", .{ds.getSecondsIntoMinute()}) catch "",
+            'F' => std.fmt.bufPrint(&tmp, "{d:0>4}-{d:0>2}-{d:0>2}", .{ year, month, day }) catch "",
+            'T' => std.fmt.bufPrint(&tmp, "{d:0>2}:{d:0>2}:{d:0>2}", .{
+                ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
+            }) catch "",
+            's' => std.fmt.bufPrint(&tmp, "{d}", .{secs_i.val}) catch "",
+            '%' => "%",
+            else => &[_]u8{ '%', d },
+        };
+        try writer.writeAll(piece);
+        i += 2;
+    }
 }
 
 fn printfParseFloat(arg: []const u8) f64 {
@@ -812,7 +926,7 @@ fn cStyleExponent(out: []u8, s: []const u8, upper: bool) []const u8 {
 
 /// Format one argument per `spec`. Returns true when a %b argument hit `\c`,
 /// which aborts the entire printf invocation (bash semantics).
-fn printfFormatArg(writer: anytype, spec: PrintfSpec, arg: []const u8) !bool {
+fn printfFormatArg(writer: anytype, spec: PrintfSpec, arg: []const u8, invalid: *bool) !bool {
     var buf: [64]u8 = undefined;
     var output: []const u8 = "";
 
@@ -821,29 +935,29 @@ fn printfFormatArg(writer: anytype, spec: PrintfSpec, arg: []const u8) !bool {
             output = if (spec.precision) |p| arg[0..@min(p, arg.len)] else arg;
         },
         'c' => {
-            // bash %c is the FIRST BYTE of the argument, never a numeric code:
-            // printf '%c' 65 prints '6', not 'A'.
-            if (arg.len > 0) output = arg[0..1];
+            // bash %c is the FIRST BYTE of the argument, never a numeric code;
+            // an empty argument prints a NUL byte.
+            if (arg.len > 0) output = arg[0..1] else try writer.writeByte(0);
+        },
+        'T' => {
+            try printfFormatTime(writer, spec.time_fmt orelse "", arg);
+            return false;
         },
         'd', 'i' => {
-            const val = printfParseInt(i64, arg);
-            output = std.fmt.bufPrint(&buf, "{d}", .{val}) catch "";
+            const parsed = printfParseInt(arg);
+            if (!parsed.ok) invalid.* = true;
+            output = std.fmt.bufPrint(&buf, "{d}", .{parsed.val}) catch "";
         },
-        'u' => {
-            const val = printfParseInt(u64, arg);
-            output = std.fmt.bufPrint(&buf, "{d}", .{val}) catch "";
-        },
-        'x' => {
-            const val = printfParseInt(u64, arg);
-            output = std.fmt.bufPrint(&buf, "{x}", .{val}) catch "";
-        },
-        'X' => {
-            const val = printfParseInt(u64, arg);
-            output = std.fmt.bufPrint(&buf, "{X}", .{val}) catch "";
-        },
-        'o' => {
-            const val = printfParseInt(u64, arg);
-            output = std.fmt.bufPrint(&buf, "{o}", .{val}) catch "";
+        'u', 'x', 'X', 'o' => {
+            const parsed = printfParseInt(arg);
+            if (!parsed.ok) invalid.* = true;
+            const val: u64 = @bitCast(parsed.val);
+            output = switch (spec.specifier) {
+                'u' => std.fmt.bufPrint(&buf, "{d}", .{val}) catch "",
+                'x' => std.fmt.bufPrint(&buf, "{x}", .{val}) catch "",
+                'X' => std.fmt.bufPrint(&buf, "{X}", .{val}) catch "",
+                else => std.fmt.bufPrint(&buf, "{o}", .{val}) catch "",
+            };
         },
         'f', 'F' => {
             // Honor the requested precision (was hardcoded to 6): %.2f -> 3.14.
@@ -3297,10 +3411,10 @@ test "printfCharConst, printfParseInt, and printfParseFloat" {
     try std.testing.expectEqual(@as(?u21, 0xed), printfCharConst("'\xed\xa0\x80"));
     try std.testing.expectEqual(@as(?u21, 0xc0), printfCharConst("'\xc0\x80"));
 
-    try std.testing.expectEqual(@as(i64, 3585), printfParseInt(i64, "'ก"));
-    try std.testing.expectEqual(@as(u64, 129408), printfParseInt(u64, "\"🦀"));
-    try std.testing.expectEqual(@as(i64, 0), printfParseInt(i64, " 'A"));
-    try std.testing.expectEqual(@as(i64, 42), printfParseInt(i64, "42"));
+    try std.testing.expectEqual(@as(i64, 3585), printfParseInt("'ก").val);
+    try std.testing.expectEqual(@as(i64, 129408), printfParseInt("\"🦀").val);
+    try std.testing.expectEqual(@as(i64, 0), printfParseInt(" 'A").val);
+    try std.testing.expectEqual(@as(i64, 42), printfParseInt("42").val);
     try std.testing.expectEqual(@as(f64, 3585.0), printfParseFloat("'ก"));
     try std.testing.expectEqual(@as(f64, 0.0), printfParseFloat(" 'A"));
     try std.testing.expectEqual(@as(f64, 3.5), printfParseFloat("3.5"));
