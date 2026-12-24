@@ -161,6 +161,7 @@ pub const Session = struct {
             return .{ .shell = shell, .tty = .{ .fd = null, .opened = false }, .is_foreground = false };
         }
         const tty = TtyCtl.acquire();
+        if (tty.fd) |fd| shell.job_table.setShellTerminal(fd);
         const fg = tty.fd != null and !shell.forked_child;
         if (fg) tty.cooked(shell);
         return .{ .shell = shell, .tty = tty, .is_foreground = fg };

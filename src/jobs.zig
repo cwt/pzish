@@ -122,10 +122,10 @@ pub const JobTable = struct {
     allocator: std.mem.Allocator,
     next_id: u32,
     shell_pgid: posix.pid_t, // shell's process group
-    // NOTE: hardwired to STDIN_FILENO at init; only used for tcgetattr when
-    // capturing a stopping job's terminal modes (fails soft to null when
-    // stdin is not the tty). All tcsetpgrp handover goes through
-    // foreground.Session's controlling-terminal fd instead.
+    // FD used for tcgetattr when capturing a stopping job's terminal modes.
+    // Updated by foreground.Session.begin to the controlling-terminal fd
+    // (/dev/tty fallback when stdin is redirected); may remain STDIN_FILENO
+    // for non-interactive shells, in which case tcgetattr fails soft to null.
     shell_terminal: posix.fd_t, // terminal fd
     current_job: ?u32, // most recent job (for %% and %+)
     previous_job: ?u32, // previous job (for %-)
@@ -163,6 +163,11 @@ pub const JobTable = struct {
             .previous_job = null,
             .notifications = .empty,
         };
+    }
+
+    /// Record the controlling-terminal fd used to capture stopped-job tmodes.
+    pub fn setShellTerminal(self: *JobTable, fd: posix.fd_t) void {
+        self.shell_terminal = fd;
     }
 
     pub fn deinit(self: *JobTable) void {
