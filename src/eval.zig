@@ -2030,7 +2030,10 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
 
 pub fn evaluateNegate(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len != 1) return 1;
-    const status = try evaluateAst(shell, node.children[0]);
+    shell.suppressErrexit();
+    const res = evaluateAst(shell, node.children[0]);
+    shell.unsuppressErrexit();
+    const status = try res;
     // control-flow sentinels (break/continue) must pass through untouched
     if (status == 253 or status == 254) return status;
     return if (status == 0) 1 else 0;
@@ -2039,21 +2042,31 @@ pub fn evaluateNegate(shell: *Shell, node: *const ast.AstNode) !u8 {
 pub fn evaluateLogicalAnd(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len != 2) return 1;
 
-    const left_status = try evaluateAst(shell, node.children[0]);
-    if (left_status == 0) {
+    shell.suppressErrexit();
+    const left_status = evaluateAst(shell, node.children[0]);
+    shell.unsuppressErrexit();
+    const left = try left_status;
+    if (left == 0) {
+        shell.errexit_exempt_last = false;
         return evaluateAst(shell, node.children[1]);
     }
-    return left_status;
+    // A failing && LHS is exempt from errexit (bash).
+    shell.errexit_exempt_last = true;
+    return left;
 }
 
 pub fn evaluateLogicalOr(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len != 2) return 1;
 
-    const left_status = try evaluateAst(shell, node.children[0]);
-    if (left_status != 0) {
+    shell.suppressErrexit();
+    const left_status = evaluateAst(shell, node.children[0]);
+    shell.unsuppressErrexit();
+    const left = try left_status;
+    if (left != 0) {
+        shell.errexit_exempt_last = false;
         return evaluateAst(shell, node.children[1]);
     }
-    return left_status;
+    return left;
 }
 
 pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
@@ -2524,12 +2537,15 @@ fn allDigits(s: []const u8) bool {
 pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
     var last_status: u8 = 0;
     for (node.children) |child| {
+        shell.errexit_exempt_last = false;
         last_status = try evaluateAst(shell, child);
         shell.last_exit_code = last_status;
         // propagate break/continue signals up
         if (last_status == 253 or last_status == 254) return last_status;
-        // errexit: exit on non-zero status (but not for conditionals/loops)
-        if (shell.opt_errexit and last_status != 0) {
+        // errexit: exit on non-zero status outside exempt contexts
+        if (shell.opt_errexit and shell.errexit_suppressed == 0 and
+            !shell.errexit_exempt_last and last_status != 0)
+        {
             return last_status;
         }
     }
@@ -2844,7 +2860,10 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
 pub fn evaluateIf(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len < 2) return 1;
 
-    const condition = try evaluateAst(shell, node.children[0]);
+    shell.suppressErrexit();
+    const cond_res = evaluateAst(shell, node.children[0]);
+    shell.unsuppressErrexit();
+    const condition = try cond_res;
 
     if (condition == 0) {
         return evaluateAst(shell, node.children[1]);
@@ -2941,7 +2960,10 @@ pub fn evaluateWhile(shell: *Shell, node: *const ast.AstNode) !u8 {
     var last_status: u8 = 0;
 
     while (true) {
-        const condition = try evaluateAst(shell, node.children[0]);
+        shell.suppressErrexit();
+        const cond_res = evaluateAst(shell, node.children[0]);
+        shell.unsuppressErrexit();
+        const condition = try cond_res;
         if (condition != 0) break;
 
         const body_status = try evaluateAst(shell, node.children[1]);
@@ -2964,7 +2986,10 @@ pub fn evaluateUntil(shell: *Shell, node: *const ast.AstNode) !u8 {
     var last_status: u8 = 0;
 
     while (true) {
-        const condition = try evaluateAst(shell, node.children[0]);
+        shell.suppressErrexit();
+        const cond_res = evaluateAst(shell, node.children[0]);
+        shell.unsuppressErrexit();
+        const condition = try cond_res;
         if (condition == 0) break;
 
         const body_status = try evaluateAst(shell, node.children[1]);
@@ -4937,7 +4962,10 @@ pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !
     try pushLocalScope(shell);
     defer popLocalScope(shell);
 
-    const result = evaluateAst(shell, body) catch |err| switch (err) {
+    if (shell.errexit_suppressed > 0) shell.suppressErrexit();
+    const body_res = evaluateAst(shell, body);
+    if (shell.errexit_suppressed > 0) shell.unsuppressErrexit();
+    const result = body_res catch |err| switch (err) {
         error.FunctionReturn => shell.return_code,
         else => err,
     };

@@ -230,6 +230,8 @@ heredoc_temps: std.ArrayList([]const u8) = .empty,
 
 // shell options (set -e, -u, -x, -o pipefail, -f/noglob)
 opt_errexit: bool = false, // -e: exit on error
+errexit_suppressed: usize = 0, // >0 inside errexit-exempt contexts
+errexit_exempt_last: bool = false, // last command status came from an exempt && LHS
 opt_nounset: bool = false, // -u: error on undefined variable
 opt_xtrace: bool = false, // -x: print commands before execution
 opt_pipefail: bool = false, // pipefail: pipeline fails if any command fails
@@ -1683,6 +1685,14 @@ pub fn setVarAttrs(self: *Shell, name: []const u8, attrs: VarAttrs) !void {
     const key = try self.allocator.dupe(u8, name);
     errdefer self.allocator.free(key);
     try self.var_attrs.put(key, attrs);
+}
+
+/// Enter/leave an errexit-exempt context (condition of &&/||/if/while/!/negate).
+pub fn suppressErrexit(self: *Shell) void {
+    self.errexit_suppressed += 1;
+}
+pub fn unsuppressErrexit(self: *Shell) void {
+    if (self.errexit_suppressed > 0) self.errexit_suppressed -= 1;
 }
 
 /// True when `name` was marked readonly by `readonly`.
