@@ -5600,8 +5600,10 @@ fn featStrippedEnv(alloc: std.mem.Allocator, tier_dir: []const u8) ?Envp {
     errdefer alloc.free(envp);
     var owned: std.ArrayList([]u8) = .empty;
     errdefer owned.deinit(alloc);
-    owned.append(alloc, home_env) catch return null;
-    owned.append(alloc, path_env) catch return null;
+    // Include the NUL sentinel in the owned slices so deinit frees the exact
+    // allocation size returned by dupeSentinel.
+    owned.append(alloc, home_env.ptr[0 .. home_env.len + 1]) catch return null;
+    owned.append(alloc, path_env.ptr[0 .. path_env.len + 1]) catch return null;
     envp[0] = home_env.ptr;
     envp[1] = path_env.ptr;
     envp[2] = null;
@@ -5612,16 +5614,19 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
     // null-terminated argv
     if (1 + sub_args.len >= 250) return 1;
     var argv: [250]?[*:0]const u8 = undefined;
-    var held: std.ArrayList([:0]u8) = .empty;
-    defer held.deinit(shell.allocator);
+    var held: std.ArrayList([]u8) = .empty;
+    defer {
+        for (held.items) |h| shell.allocator.free(h);
+        held.deinit(shell.allocator);
+    }
 
     const argv0 = try shell.allocator.dupeSentinel(u8, bin_path, 0);
-    try held.append(shell.allocator, argv0);
+    try held.append(shell.allocator, argv0.ptr[0 .. argv0.len + 1]);
     argv[0] = argv0.ptr;
     var n: usize = 1;
     for (sub_args) |a| {
         const dz = try shell.allocator.dupeSentinel(u8, a, 0);
-        try held.append(shell.allocator, dz);
+        try held.append(shell.allocator, dz.ptr[0 .. dz.len + 1]);
         argv[n] = dz.ptr;
         n += 1;
     }
