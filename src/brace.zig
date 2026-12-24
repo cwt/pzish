@@ -209,7 +209,9 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                 const step: i128 = if (start_char <= end_char) step_mag else -step_mag;
                 var c: i128 = start_char;
                 while (true) {
-                    try expansions.append(allocator, try allocator.dupe(u8, &[_]u8{@intCast(c)}));
+                    // Bash's C-locale collation skips 0x5C ('\\') in single-byte
+                    // ranges, emitting an empty expansion for that position.
+                    try expansions.append(allocator, try allocator.dupe(u8, if (c == 0x5C) "" else &[_]u8{@intCast(c)}));
                     if (step > 0) {
                         if (c + step > end_char) break;
                     } else {
