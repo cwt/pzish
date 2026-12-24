@@ -81,8 +81,33 @@ mv "$1" /tmp/zig
 export PATH="/tmp/zig:$PATH"
 zig version
 
-zig build --release=safe -Dlto=false -Dfeats=all
-zig build test -Dfeats=all
+# Run one step with a wall-clock bound so a hung test/VM command fails with
+# logs instead of sitting until GitHub's job timeout. timeout comes from the
+# base system or coreutils' gtimeout (symlinked above).
+run_limited() {
+    limit=$1
+    shift
+    echo "ci-bsd: $*"
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$limit" "$@"
+    else
+        "$@"
+    fi
+}
+
+run_limited 900 zig build --release=safe -Dlto=false -Dfeats=all
+
+# Run the test roots in terminal mode (and one feat at a time) so the VM log
+# names the exact test in progress if a platform-specific test hangs; the
+# build runner's --listen mode only prints failures after a whole binary ends.
+echo "ci-bsd: unit tests"
+run_limited 420 zig test src/fuzz.zig -lc --cache-dir .zig-cache
+run_limited 420 zig test -fno-strip --dep build.zig.zon \
+    -Mroot=src/main.zig -Mbuild.zig.zon=build.zig.zon -lc --cache-dir .zig-cache
+run_limited 120 zig test feats/lib/feat.zig --cache-dir .zig-cache
+for feat in feats/*/main.zig; do
+    run_limited 120 zig test "$feat" --cache-dir .zig-cache
+done
 
 suffix=$(printf '%s' "$os" | tr 'A-Z' 'a-z')
 got=$(./zig-out/bin/pzish -c "echo ${suffix}_smoke_\$((6 * 7))")
@@ -98,4 +123,4 @@ if [ -z "$BASH_BIN" ]; then
     exit 1
 fi
 export BASH_BIN
-./tests/regress.sh
+run_limited 600 ./tests/regress.sh

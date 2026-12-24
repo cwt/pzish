@@ -48,6 +48,9 @@ pub fn setIo(io_: std.Io) void {
 /// code path that runs before main wires up Init.io. Not thread-safe on
 /// first call — main calls setIo before threads spawn.
 pub fn io() std.Io {
+    // The test runner's Io carries argv0/environ, which OpenBSD's
+    // processExecutablePath needs; the lazy fallback below has neither.
+    if (builtin.is_test) return std.testing.io;
     if (!io_initialized) {
         threaded_fallback = std.Io.Threaded.init(std.heap.page_allocator, .{});
         io_instance = threaded_fallback.io();
@@ -181,7 +184,7 @@ pub const posix = struct {
                 switch (errno(system.tcgetattr(handle, &term))) {
                     .SUCCESS => return term,
                     .INTR => continue,
-                    .NOTTY, .NODEV, .BADF => return error.NotATerminal,
+                    .NOTTY, .NODEV, .BADF, .OPNOTSUPP => return error.NotATerminal,
                     else => |err| return std.posix.unexpectedErrno(err),
                 }
             }
@@ -206,7 +209,7 @@ pub const posix = struct {
                 switch (errno(system.tcsetattr(handle, optional_action, &termios_p))) {
                     .SUCCESS => return,
                     .INTR => continue,
-                    .NOTTY, .NODEV, .BADF => return error.NotATerminal,
+                    .NOTTY, .NODEV, .BADF, .OPNOTSUPP => return error.NotATerminal,
                     .IO => return error.ProcessOrphaned,
                     else => |err| return std.posix.unexpectedErrno(err),
                 }
@@ -980,15 +983,11 @@ test "compat fstat and statPath agree on a regular file" {
     try std.testing.expectEqual(by_fd.mtime_ns, by_path.mtime_ns);
     try std.testing.expect((by_fd.mode & 0o170000) == 0o100000);
     try std.testing.expectEqual(@as(u32, @intCast(posix.geteuid())), by_fd.uid);
-    // A setgid directory assigns its own group to new files; CI workspaces on
-    // the BSD VMs are group-inherited, so account for that rather than
-    // assuming the file's gid equals the process egid.
+    // The temp directory was created by this process, so its group is either
+    // the process egid or the group inherited from a setgid CI workspace.
+    // A file created inside it must carry that directory group.
     const parent = try posix.fstat(tmp.dir.handle);
-    const expected_gid: u32 = if ((parent.mode & 0o2000) != 0)
-        parent.gid
-    else
-        @intCast(posix.getegid());
-    try std.testing.expectEqual(expected_gid, by_fd.gid);
+    try std.testing.expectEqual(parent.gid, by_fd.gid);
     try std.testing.expect(by_path.mtime_ns > 0);
 
     const fds = try posix.pipe();
