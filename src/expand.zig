@@ -162,6 +162,55 @@ fn operandWord(sh: *Shell, raw: []const u8, as_pattern: bool) anyerror![]u8 {
     return out.toOwnedSlice(sh.allocator);
 }
 
+/// Evaluate a ${VAR:offset:length} arithmetic expression up to the next
+/// top-level ':' or '}'. Oversized positive decimal literals saturate to
+/// maxInt(i64) so ${x:1:99999999999999999999} clamps to the rest of the value.
+fn parseSubscriptArith(sh: *Shell, input: []const u8, i: *usize) arith.SourceError!i64 {
+    const start = i.*;
+    var depth: usize = 0;
+    var quote: u8 = 0;
+    while (i.* < input.len) {
+        const c = input[i.*];
+        if (quote != 0) {
+            if (c == '\\' and i.* + 1 < input.len) {
+                i.* += 2;
+                continue;
+            }
+            if (c == quote) quote = 0;
+            i.* += 1;
+            continue;
+        }
+        if (c == '\'' or c == '"') {
+            quote = c;
+            i.* += 1;
+            continue;
+        }
+        if (c == '(') {
+            depth += 1;
+            i.* += 1;
+            continue;
+        }
+        if (c == ')') {
+            if (depth > 0) depth -= 1;
+            i.* += 1;
+            continue;
+        }
+        if (depth == 0 and (c == ':' or c == '}')) break;
+        i.* += 1;
+    }
+    const raw = std.mem.trim(u8, input[start..i.*], " \t");
+    if (raw.len == 0) return 0;
+    if (raw.len > 19 and std.ascii.isDigit(raw[0])) {
+        var all_digits = true;
+        for (raw) |c| if (!std.ascii.isDigit(c)) {
+            all_digits = false;
+            break;
+        };
+        if (all_digits) return std.math.maxInt(i64);
+    }
+    return arith.evaluateArithSource(sh, raw);
+}
+
 fn appendLit(sh: *Shell, out: *std.ArrayList(u8), text: []const u8, escape: bool) !void {
     for (text) |c| {
         if (escape and (c == '*' or c == '?' or c == '[' or c == ']' or c == '\\')) try out.append(sh.allocator, '\\');
@@ -684,21 +733,21 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         defer sh.allocator.free(replaced);
                         try result.appendSlice(sh.allocator, replaced);
                     }
-                } else if (i < input.len and input[i] == ':' and paramexp.isSubstringOffset(input[i + 1 ..])) {
+                } else if (i < input.len and input[i] == ':' and
+                    (paramexp.isSubstringOffset(input[i + 1 ..]) or
+                    (i + 1 < input.len and input[i + 1] == ':')))
+                {
                     // ${VAR:offset} or ${VAR:offset:length} - substring.
                     // Note: ${VAR:-x}, ${VAR:=x}, ${VAR:+x}, ${VAR:?x} are default/alt/assign/error
                     // operators, NOT substring; a negative offset must be written as `${VAR: -n}`
                     // (with a space) or `${VAR:(-n)}`.
                     i += 1;
-                    // Skip optional leading whitespace before the offset expression.
-                    while (i < input.len and (input[i] == ' ' or input[i] == '\t')) i += 1;
-                    const offset = paramexp.parseOffsetExpr(input, &i);
+                    const offset: i64 = if (i < input.len and input[i] == ':') 0 else parseSubscriptArith(sh, input, &i) catch 0;
 
                     var length: ?i64 = null;
                     if (i < input.len and input[i] == ':') {
                         i += 1;
-                        while (i < input.len and (input[i] == ' ' or input[i] == '\t')) i += 1;
-                        length = paramexp.parseOffsetExpr(input, &i);
+                        length = parseSubscriptArith(sh, input, &i) catch 0;
                     }
                     if (i < input.len and input[i] == '}') i += 1;
 

@@ -7,9 +7,12 @@ const glob = @import("glob.zig");
 pub fn isSubstringOffset(rest: []const u8) bool {
     if (rest.len == 0) return false;
     const c = rest[0];
-    if (std.ascii.isDigit(c)) return true;
-    if (c == '(') return true;
-    if (c == ' ' or c == '\t') return true;
+    // Arithmetic expressions, variables, parenthesized expressions, and a
+    // space-prefixed negative offset are all valid; `:-`, `:?`, `:+`, `:=`
+    // start with an operator and are handled by the modifier branch.
+    if (std.ascii.isAlphanumeric(c) or c == '_' or c == '(' or c == '$' or
+        c == ' ' or c == '\t')
+        return true;
     return false;
 }
 
