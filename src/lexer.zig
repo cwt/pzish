@@ -1384,6 +1384,10 @@ pub const Lexer = struct {
                 .esc => {
                     // backslash escape
                     if (c == null) {
+                        // A trailing backslash at EOF is a literal backslash in bash
+                        // (not a line continuation). When the word was switched to
+                        // the token buffer, the backslash itself was not copied yet.
+                        if (self.use_buf) self.bufAppend('\\');
                         self.state = .normal;
                         return self.makeToken(.Word);
                     }
