@@ -2608,6 +2608,22 @@ fn scanArrayElementEnd(content: []const u8, start: usize) usize {
 //   a=($(echo o t))   -> "o", "t"      (unquoted cmdsubst is IFS-split)
 //   a=("$(echo o t)") -> "o t"         (quoted cmdsubst is one field)
 //   a=("$HOME")       -> "$HOME"       (quoted var is one field)
+fn hasIndexedArrayAssign(content: []const u8) bool {
+    var i: usize = 0;
+    while (i < content.len) {
+        while (i < content.len and isArraySpace(content[i])) i += 1;
+        if (i >= content.len) break;
+        if (content[i] == '[') {
+            const close = std.mem.indexOfScalarPos(u8, content, i, ']') orelse return false;
+            var j = close + 1;
+            while (j < content.len and isArraySpace(content[j])) j += 1;
+            if (j < content.len and content[j] == '=') return true;
+        }
+        i = scanArrayElementEnd(content, i);
+    }
+    return false;
+}
+
 fn expandArrayContent(
     shell: *Shell,
     content: []const u8,
@@ -2773,6 +2789,50 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
         defer {
             for (elements.items) |elem| shell.allocator.free(elem);
             elements.deinit(shell.allocator);
+        }
+
+        // Sparse assignment: a=([2]=x y) — explicit [index]=value entries.
+        if (!is_append and std.mem.indexOf(u8, array_content, "[") != null and
+            hasIndexedArrayAssign(array_content))
+        {
+            try shell.setArray(name, &.{});
+            var pos: usize = 0;
+            var next_idx: usize = 0;
+            while (pos < array_content.len) {
+                while (pos < array_content.len and isArraySpace(array_content[pos])) pos += 1;
+                if (pos >= array_content.len) break;
+                var idx: ?usize = null;
+                if (array_content[pos] == '[') {
+                    const close = std.mem.indexOfScalarPos(u8, array_content, pos, ']') orelse return 1;
+                    const sub = std.mem.trim(u8, array_content[pos + 1 .. close], " \t");
+                    const v = arith.evaluateArithSource(shell, sub) catch return 1;
+                    if (v < 0) return 1;
+                    idx = @intCast(v);
+                    pos = close + 1;
+                    while (pos < array_content.len and isArraySpace(array_content[pos])) pos += 1;
+                    if (pos >= array_content.len or array_content[pos] != '=') return 1;
+                    pos += 1;
+                }
+                const elem_start = pos;
+                pos = scanArrayElementEnd(array_content, pos);
+                var fields: std.ArrayListUnmanaged([]const u8) = .empty;
+                defer {
+                    for (fields.items) |f| shell.allocator.free(f);
+                    fields.deinit(shell.allocator);
+                }
+                try appendArrayFields(shell, array_content[elem_start..pos], &fields);
+                for (fields.items) |field| {
+                    const target = idx orelse next_idx;
+                    try shell.setArrayElement(name, target, field);
+                    if (idx != null) {
+                        idx = null;
+                        next_idx = target + 1;
+                    } else {
+                        next_idx += 1;
+                    }
+                }
+            }
+            return 0;
         }
 
         try expandArrayContent(shell, array_content, &elements);

@@ -674,7 +674,17 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     const is_star = std.mem.endsWith(u8, var_name, "[*]");
                     const arr_name = var_name[0 .. var_name.len - 3];
                     if (sh.getArrayAll(arr_name)) |elements| {
-                        // skip to closing brace
+                        // Optional ${arr[@]:offset:length} / ${arr[*]:offset:length}.
+                        var slice_off: i64 = 0;
+                        var slice_len: ?i64 = null;
+                        if (i < input.len and input[i] == ':') {
+                            i += 1;
+                            slice_off = parseSubscriptArith(sh, input, &i) catch 0;
+                            if (i < input.len and input[i] == ':') {
+                                i += 1;
+                                slice_len = parseSubscriptArith(sh, input, &i) catch 0;
+                            }
+                        }
                         while (i < input.len and input[i] != '}') i += 1;
                         if (i < input.len and input[i] == '}') i += 1;
 
@@ -684,9 +694,17 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             (if (ifs.len > 0) ifs[0..glob.decodeUtf8At(ifs, 0).len] else "")
                         else
                             " ";
-                        for (elements, 0..) |elem, idx| {
-                            if (idx > 0 and sep.len > 0) try result.appendSlice(sh.allocator, sep);
-                            try result.appendSlice(sh.allocator, elem);
+                        const total: i64 = @intCast(elements.len);
+                        const start: i64 = if (slice_off < 0) @max(0, total + slice_off) else @min(slice_off, total);
+                        const end: i64 = if (slice_len) |l|
+                            @min(start +| l, total)
+                        else
+                            total;
+                        if (end > start) {
+                            for (elements[@intCast(start)..@intCast(end)], 0..) |elem, idx| {
+                                if (idx > 0 and sep.len > 0) try result.appendSlice(sh.allocator, sep);
+                                try result.appendSlice(sh.allocator, elem);
+                            }
                         }
                         continue;
                     }
