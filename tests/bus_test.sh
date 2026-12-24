@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 T=$(mktemp -d /tmp/bus-test-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T"
+export USER=alice
+unset ZISH_BUS_FROM
 mkdir -p "$T/.zish"
 
 echo "building bus..."
@@ -67,7 +69,7 @@ C3=$(cat "$T/out")
 # --- read: four columns, thread column empty when unthreaded ---
 run read tasks
 want=$(printf 'hello world')
-if [ "$(cat "$T/out" | cut -f1 | wc -l)" = 3 ] \
+if [ "$(cat "$T/out" | cut -f1 | wc -l | tr -d ' ')" = 3 ] \
    && [ "$(cat "$T/out" | sed -n 1p | cut -f2,3,4)" = "alice"$'\t'$'\t'"$want" ]; then
     ok "read renders ts/from/thread/text"
 else
@@ -76,7 +78,7 @@ fi
 
 # --- thread filter ---
 run read tasks --thread t1
-if [ "$(cat "$T/out" | wc -l)" = 1 ] && [ "$(cat "$T/out" | cut -f3)" = t1 ]; then
+if [ "$(cat "$T/out" | wc -l | tr -d ' ')" = 1 ] && [ "$(cat "$T/out" | cut -f3)" = t1 ]; then
     ok "thread filter selects one thread"
 else
     bad "thread filter selects one thread (got '$(cat "$T/out")')"
@@ -84,12 +86,12 @@ fi
 
 # --- cursor resume: --after the first message yields exactly the later two ---
 run read tasks --after "$C1"
-if [ "$(cat "$T/out" | wc -l)" = 2 ]; then ok "resume after a cursor"
-else bad "resume after a cursor (got $(cat "$T/out" | wc -l) lines)"; fi
+if [ "$(cat "$T/out" | wc -l | tr -d ' ')" = 2 ]; then ok "resume after a cursor"
+else bad "resume after a cursor (got $(cat "$T/out" | wc -l | tr -d ' ') lines)"; fi
 
 run read tasks --after "$C3"
-if [ "$(cat "$T/out" | wc -l)" = 0 ]; then ok "nothing follows the last cursor"
-else bad "nothing follows the last cursor (got $(cat "$T/out" | wc -l) lines)"; fi
+if [ "$(cat "$T/out" | wc -l | tr -d ' ')" = 0 ]; then ok "nothing follows the last cursor"
+else bad "nothing follows the last cursor (got $(cat "$T/out" | wc -l | tr -d ' ') lines)"; fi
 
 # --- stdin ---
 printf 'from a pipe\n' | "$B" pub tasks >"$T/out" 2>"$T/err"
@@ -122,7 +124,7 @@ is "reading an absent channel is empty" "" 0 read nosuchchannel
 
 # --- the store is inspectable without the feat ---
 # 5 publishes above: hello world, threaded, third, piped, quote/tab.
-n=$(ls "$T/.zish/bus/tasks" | wc -l)
+n=$(ls "$T/.zish/bus/tasks" | wc -l | tr -d ' ')
 [ "$n" = 5 ] && ok "channels are directories of message files" || bad "channels are directories of message files (found $n)"
 names=$(ls "$T/.zish/bus/tasks")
 if [ "$names" = "$(printf '%s\n' "$names" | sort)" ]; then ok "message names sort chronologically"
@@ -130,7 +132,7 @@ else bad "message names sort chronologically"; fi
 
 # --- print-cursor goes to stderr, so stdout stays pure data ---
 "$B" read tasks --print-cursor >"$T/out" 2>"$T/err"
-if [ "$(cat "$T/err")" = "$CLAST" ] && [ "$(cat "$T/out" | wc -l)" = 5 ]; then
+if [ "$(cat "$T/err")" = "$CLAST" ] && [ "$(cat "$T/out" | wc -l | tr -d ' ')" = 5 ]; then
     ok "--print-cursor writes the cursor to stderr only"
 else
     bad "--print-cursor writes the cursor to stderr only (err='$(cat "$T/err")' want '$CLAST')"

@@ -388,8 +388,12 @@ else
 fi
 
 # ---- arch gate: an index entry naming an arch must match this host ----------
-HARCH=$(uname -m)  # x86_64 / aarch64 — the strings gf's HOST_ARCH uses
-case "$HARCH" in aarch64) WARCH=x86_64;; *) WARCH=aarch64;; esac
+# Normalize uname -m (macOS reports arm64) to gf's HOST_ARCH spelling (aarch64/x86_64).
+case "$(uname -m)" in
+    arm64|aarch64) HARCH=aarch64; WARCH=x86_64 ;;
+    x86_64|amd64)  HARCH=x86_64;  WARCH=aarch64 ;;
+    *)             HARCH=$(uname -m); WARCH=aarch64 ;;
+esac
 rm -rf "$T/feats/extra/idxdemo"
 # a wrong-arch-only entry is filtered out -> install misses
 printf '{"name":"idxdemo","arch":"%s","url":"file://%s/idxdemo.tar.gz","sha256":"%s","version":"0.1.0"}\n' "$WARCH" "$T" "$IDX_SHA" > "$T/index-wrongarch.jsonl"

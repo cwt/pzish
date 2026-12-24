@@ -218,7 +218,7 @@ echo "lines"
 printf 'apple\n\nvertex\nbanana\n' > "$T/words"
 want='{"state":"","model":"typesafe/jev-1.13","questions":{"f.0":{"type":"noul","instructions":{"item":"apple","question":"Is `item` a fruit?"}},"f.1":{"type":"noul","instructions":{"item":"vertex","question":"Is `item` a fruit?"}},"f.2":{"type":"noul","instructions":{"item":"banana","question":"Is `item` a fruit?"}}}}'
 eq "-l asks per non-empty line, the line inside its question" "$("$J" -n -l 'f? Is \0 a fruit?' < "$T/words")" "$want"
-eq "-b splits items into requests" "$("$J" -n -l -b 2 'f? x' < "$T/words" | wc -l)" 2
+eq "-b splits items into requests" "$("$J" -n -l -b 2 'f? x' < "$T/words" | wc -l | tr -d ' ')" 2
 printf '{"status":200,"body":"{\\"model\\":\\"m\\",\\"answers\\":{\\"f.0\\":{\\"type\\":\\"noul\\",\\"noul\\":0.99},\\"f.1\\":{\\"type\\":\\"noul\\",\\"noul\\":0.01},\\"f.2\\":{\\"type\\":\\"noul\\",\\"noul\\":0.98}},\\"usage\\":{\\"input_tokens\\":1,\\"output_tokens\\":1}}"}\n' > "$T/fruit.jsonl"
 eq "-l with a gate prints passing lines" "$("$J" --mock "$T/fruit.jsonl" -l 'f?>.5 Is \0 a fruit?' < "$T/words")" "$(printf 'apple\nbanana')"
 eq "-l -v prints failing lines" "$("$J" --mock "$T/fruit.jsonl" -l -v 'f?>.5 Is \0 a fruit?' < "$T/words")" "vertex"
@@ -230,11 +230,11 @@ eq "-0 items may span lines" \
    "$(printf 'fn a() {\n  x;\n}\0fn b() {}\0' | "$J" -n -0 'q? Does \0 run a command?' | grep -o '"item":"[^"]*"' | head -1)" '"item":"fn a() {\n  x;\n}"'
 printf '{"status":200,"body":"{\\"model\\":\\"m\\",\\"answers\\":{\\"f.0\\":{\\"type\\":\\"noul\\",\\"noul\\":0.9},\\"f.1\\":{\\"type\\":\\"noul\\",\\"noul\\":0.1}},\\"usage\\":{\\"input_tokens\\":1,\\"output_tokens\\":1}}"}\n' > "$T/z.jsonl"
 eq "-0 output is NUL-terminated items" \
-   "$(printf 'apple\npie\0bolt\0' | "$J" --mock "$T/z.jsonl" -0 'f?>.5 food? \0' | od -An -c | tr -s ' ' | sed 's/^ //')" 'a p p l e \n p i e \0'
+   "$(printf 'apple\npie\0bolt\0' | "$J" --mock "$T/z.jsonl" -0 'f?>.5 food? \0' | od -An -c | tr -s ' ' | sed 's/^ //;s/ $//')" 'a p p l e \n p i e \0'
 big=$(head -c 3000 /dev/zero | tr '\0' x)
 n=$(for i in $(seq 60); do printf '%s\0' "$big"; done | "$J" -n -0 'q? \0' | wc -l)
 [ "$n" -ge 2 ] && ok "requests are packed by size, not one oversized request ($n requests)" || bad "60 x 3 KB items went out as $n request(s)"
-eq "-b still caps items per request" "$(for i in $(seq 6); do printf 'x\0'; done | "$J" -n -0 -b 2 'q? \0' | wc -l)" 3
+eq "-b still caps items per request" "$(for i in $(seq 6); do printf 'x\0'; done | "$J" -n -0 -b 2 'q? \0' | wc -l | tr -d ' ')" 3
 head -c 70000 /dev/zero | tr '\0' x | "$J" -n -0 'q? big \0' 2>/dev/null; eq "an item too big to fit alone is a usage error" "$?" 2
 head -c 200000 /dev/zero | tr '\0' x | "$J" -n 'q? big' 2>/dev/null; eq "an oversized single request is refused before sending" "$?" 2
 

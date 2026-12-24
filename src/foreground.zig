@@ -298,12 +298,17 @@ pub fn resumeJobForeground(shell: *Shell, job: *jobs.Job, cont: bool) u8 {
     defer fg.end();
 
     if (fg.ttyFd()) |fd| {
+        // Restore the terminal modes the job was stopped with BEFORE handing
+        // over the terminal and sending SIGCONT. Use .NOW, never .FLUSH: on
+        // macOS/BSD ptys, TCSAFLUSH blocks waiting for the pty output queue
+        // (such as fg's echoed command name) to drain, delaying SIGCONT until
+        // the master reads so a follow-up Ctrl-Z hits the still-stopped job
+        // and is then discarded by SIGCONT.
+        if (cont) {
+            if (job.tmodes) |tm| compat.posix.tcsetattr(fd, .NOW, tm) catch {};
+        }
         // hand the terminal to the job's pgroup
         jobs.tcsetpgrp(fd, job.pgid) catch {};
-        // restore the terminal modes the job was stopped with
-        if (cont) {
-            if (job.tmodes) |tm| compat.posix.tcsetattr(fd, .FLUSH, tm) catch {};
-        }
     }
 
     if (cont) {

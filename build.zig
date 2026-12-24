@@ -26,7 +26,9 @@ pub fn build(b: *std.Build) void {
     const debug_mode: OptimizeMode = if (@hasField(OptimizeMode, "debug")) .debug else .Debug;
 
     // Build options
-    const enable_lto = b.option(bool, "lto", "Enable Link Time Optimization") orelse (optimize != debug_mode);
+    // LTO requires LLD; Zig uses its native Mach-O linker on macOS, so only
+    // default LTO on for ELF targets (explicit -Dlto=true still overrides).
+    const enable_lto = b.option(bool, "lto", "Enable Link Time Optimization") orelse (optimize != debug_mode and target.result.ofmt == .elf);
     // Strip debug symbols. Off by default so local/dev builds stay debuggable;
     // release artifacts pass -Dstrip=true — release=safe's runtime checks are
     // unaffected (strip removes symbols, not check code), it just drops the
