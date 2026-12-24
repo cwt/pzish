@@ -147,7 +147,42 @@ pub const posix = struct {
     pub const F = system.F;
     pub const FD_CLOEXEC = system.FD_CLOEXEC;
     pub const SIG = std.posix.SIG;
-    pub const W = std.posix.W;
+    // Zig 0.16/0.17's std.c.W for NetBSD uses the wait *option* bit
+    // (`UNTRACED == 2`) where the wait *status* sentinel (`_WSTOPPED == 0177`)
+    // belongs, so a child killed by SIGINT(2) is misread as stopped and
+    // reports 128 instead of 130. Keep the target's own W elsewhere; this
+    // NetBSD table follows sys/wait.h.
+    pub const W = if (builtin.os.tag == .netbsd) struct {
+        pub const NOHANG = 0x00000001;
+        pub const UNTRACED = 0x00000002;
+        pub const STOPPED = UNTRACED; // wait option alias (WSTOPPED)
+        pub const CONTINUED = 0x00000010;
+        pub const NOWAIT = 0x00010000;
+        pub const EXITED = 0x00000020;
+        pub const TRAPPED = 0x00000040;
+
+        pub fn EXITSTATUS(s: u32) u8 {
+            return @as(u8, @intCast((s >> 8) & 0xff));
+        }
+        pub fn TERMSIG(s: u32) SIG {
+            return @enumFromInt(s & 0x7f);
+        }
+        pub fn STOPSIG(s: u32) SIG {
+            return @enumFromInt(EXITSTATUS(s));
+        }
+        pub fn IFEXITED(s: u32) bool {
+            return (s & 0x7f) == 0;
+        }
+        pub fn IFCONTINUED(s: u32) bool {
+            return s == 0xffff;
+        }
+        pub fn IFSTOPPED(s: u32) bool {
+            return (s & 0x7f) == 0x7f and !IFCONTINUED(s);
+        }
+        pub fn IFSIGNALED(s: u32) bool {
+            return !IFSTOPPED(s) and !IFCONTINUED(s) and !IFEXITED(s);
+        }
+    } else std.posix.W;
     pub const POLL = std.posix.POLL;
     pub const pollfd = std.posix.pollfd;
     pub const poll = std.posix.poll;
@@ -1281,12 +1316,20 @@ test "compat spawn probe: pgid, request_resource_usage_statistics and kill" {
     }
 
     // Child.kill terminates a blocked child, reaps it, and cleans its pipes.
+    // Wait for a readiness byte before killing: spawn returns when the child
+    // closes its exec error pipe, which on NetBSD happens inside execve just
+    // before the new image takes over. A SIGTERM landing in that window is
+    // dropped, so the child never dies and Child.kill blocks in wait4 forever.
     var killer = try std.process.spawn(io_, .{
-        .argv = &.{ "/bin/sh", "-c", "read x" },
+        .argv = &.{ "/bin/sh", "-c", "printf r; read x" },
         .stdin = .pipe,
-        .stdout = .ignore,
+        .stdout = .pipe,
         .stderr = .ignore,
     });
+    var ready: [1]u8 = undefined;
+    const ready_n = try readAll(killer.stdout.?, &ready);
+    try std.testing.expectEqual(@as(usize, 1), ready_n);
+    try std.testing.expectEqual(@as(u8, 'r'), ready[0]);
     killer.kill(io_);
     try std.testing.expect(killer.id == null);
     try std.testing.expect(killer.stdin == null);

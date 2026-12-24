@@ -26,11 +26,12 @@ const Shell = @import("Shell.zig");
 /// stays free of process side effects.
 pub const SourceError = error{ ArithSyntax, DivideByZero, ArithRecursion, OutOfMemory };
 
-/// The recursion limit bash uses (EXPR_NEST_MAX). A variable whose value names
-/// another variable is evaluated recursively — `a=b; b=a; $(( a ))` recurses
-/// forever — and pzish *segfaulted* on it: a stack overflow, reachable from any
-/// script that reads two variables pointing at each other.
-const max_depth: u16 = 1024;
+/// Bound recursive variable evaluation. A variable whose value names another
+/// variable is evaluated recursively — `a=b; b=a; $(( a ))` recurses forever —
+/// and pzish *segfaulted* on it: a stack overflow, reachable from any script
+/// that reads two variables pointing at each other. 1024 levels overflowed
+/// NetBSD's default 4 MiB stack; 256 stays far inside it on every target.
+const max_depth: u16 = 256;
 
 pub fn evaluateArithSource(sh: *Shell, expr: []const u8) SourceError!i64 {
     return evalSource(sh, expr) catch |e| {

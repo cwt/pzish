@@ -31,11 +31,31 @@ CIBIN=/tmp/pzish-ci-bin
 mkdir -p "$CIBIN"
 export PATH="$CIBIN:$PATH"
 
-# tests/regress.sh uses `timeout`; coreutils ships it as gtimeout on the BSDs.
-if ! command -v timeout >/dev/null 2>&1; then
-    if command -v gtimeout >/dev/null 2>&1; then
-        ln -sf "$(command -v gtimeout)" "$CIBIN/timeout"
+# The BSD packages install GNU coreutils g-prefixed. Expose the common tools
+# unprefixed first on PATH so pzish and the bash reference see the same GNU
+# options and formatting as the Linux/macOS suites (head -c, od padding, wc
+# width, date %N, timeout, ...).
+for tool in basename cat chmod cksum comm cp cut date dd df dir dirname du \
+    env expr factor fmt fold head id install join link ln logname ls md5sum \
+    mkdir mkfifo mktemp mv nice nl nohup nproc numfmt od paste printenv ptx \
+    readlink realpath rm rmdir seq sha256sum sha512sum shred shuf sort \
+    split sum tac tail tee timeout touch tr truncate tsort tty uname unexpand \
+    uniq unlink users wc who whoami xargs yes
+do
+    # OpenBSD names GNU od `ggod` (the g-prefixed spelling collides with an
+    # existing utility); other tools use the ordinary `g` prefix.
+    cand="g$tool"
+    if [ "$tool" = od ] && ! command -v "$cand" >/dev/null 2>&1; then
+        cand=ggod
     fi
+    if command -v "$cand" >/dev/null 2>&1; then
+        ln -sf "$(command -v "$cand")" "$CIBIN/$tool"
+    fi
+done
+if command -v gstat >/dev/null 2>&1; then
+    ln -sf "$(command -v gstat)" "$CIBIN/stat"
+elif command -v gnustat >/dev/null 2>&1; then
+    ln -sf "$(command -v gnustat)" "$CIBIN/stat"
 fi
 
 # tests/regress.sh calls python3 for the trace checks. OpenBSD/NetBSD package
@@ -101,12 +121,12 @@ run_limited 900 zig build --release=safe -Dlto=false -Dfeats=all
 # names the exact test in progress if a platform-specific test hangs; the
 # build runner's --listen mode only prints failures after a whole binary ends.
 echo "ci-bsd: unit tests"
-run_limited 420 zig test src/fuzz.zig -lc --cache-dir .zig-cache
-run_limited 420 zig test -fno-strip --dep build.zig.zon \
+run_limited 180 zig test src/fuzz.zig -lc --cache-dir .zig-cache
+run_limited 180 zig test -fno-strip --dep build.zig.zon \
     -Mroot=src/main.zig -Mbuild.zig.zon=build.zig.zon -lc --cache-dir .zig-cache
-run_limited 120 zig test feats/lib/feat.zig --cache-dir .zig-cache
+run_limited 60 zig test feats/lib/feat.zig --cache-dir .zig-cache
 for feat in feats/*/main.zig; do
-    run_limited 120 zig test "$feat" --cache-dir .zig-cache
+    run_limited 60 zig test "$feat" --cache-dir .zig-cache
 done
 
 suffix=$(printf '%s' "$os" | tr 'A-Z' 'a-z')

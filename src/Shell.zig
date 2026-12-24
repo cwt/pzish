@@ -264,6 +264,7 @@ loop_continue: u32 = 0,
 // process substitution tracking
 proc_subst_pids: [16]posix.pid_t = @splat(0),
 proc_subst_fds: [16]posix.fd_t = @splat(-1),
+proc_subst_paths: [16]?[:0]u8 = @splat(null),
 proc_subst_count: usize = 0,
 // job control
 job_table: jobs.JobTable,

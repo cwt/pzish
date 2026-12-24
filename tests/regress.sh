@@ -1547,7 +1547,21 @@ same_as_bash_utf8 "utf8 char ops: \${var:off:len} positive and negative" \
     's="aกข🦀z"; printf "[%s]" "${s:0:2}" "${s:1:2}" "${s:2:2}" "${s:3:2}" "${s:4:5}" "${s:10:2}" "${s:2}" "${s: -2}" "${s: -3:2}" "${s:1:-1}" "${s: -4:-1}" "${s: -5:3}" "${s: -99}" "${s: -99:2}" "${s:2:-3}" "${s:0:0}"; echo; arr=("aกข🦀z"); echo "[${arr[0]:1:3}]"; b=$'\''\xff'\''กข; printf "%s|" "${b:1:1}" "${b:0:2}" | od -An -tx1'
 same_as_bash_utf8 "utf8 char ops: read -n pipe and file" \
     'printf "กขคง" | (read -n 2 x; printf "x=[%s] " "$x"; cat); echo; printf "aก🦀b" | (read -n 3 x; printf "x=[%s] " "$x"; cat); echo; printf "กข" | (read -n 0 x; rc=$?; printf "rc=%d x=[%s] rest=[" "$rc" "$x"; cat; printf "]\n"); printf "ก\nข" | (read -n 2 x; rc=$?; printf "rc=%d x=[%s] rest=[" "$rc" "$x"; cat; printf "]\n"); printf "ก" | (read -n 2 x; echo "rc=$? x=[$x]"); printf "กข" | (read -n 2 x; echo "rc=$? x=[$x]"); printf "กขคง" > rn4.$$; (read -n 2 x; printf "file=[%s] rest=[" "$x"; cat; printf "]\n") < rn4.$$; rm -f rn4.$$'
-same_as_bash_utf8 "utf8 char ops: read -n backslash and invalid UTF-8" \
+# Pinned rather than bash-differential: bash's read -n walks invalid UTF-8
+# through the OS libc, and FreeBSD/macOS decode continuation bytes differently
+# from glibc. pzish's byte-level behavior is fixed and checked on every OS.
+expect "utf8 char ops: read -n backslash and invalid UTF-8" \
+'nr=[กข] ค
+r=[ก\] ขค
+cont=[ab] ค
+ff rc=0  ff
+ 61
+c0 rc=0  c0
+ 80 61
+t3 rc=0  e0 b8 61
+t2 rc=0  e0 61
+teof rc=0  e0 b8' \
+    0 \
     'printf '\''ก\\ขค'\'' | (read -n 2 x; printf "nr=[%s] " "$x"; cat); echo; printf '\''ก\\ขค'\'' | (read -r -n 2 x; printf "r=[%s] " "$x"; cat); echo; printf '\''a\\\nbค'\'' | (read -n 2 x; printf "cont=[%s] " "$x"; cat); echo; printf '\''\xffa'\'' | (read -n 1 x; rc=$?; printf "ff rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1; cat | od -An -tx1); printf '\''\xc0\x80a'\'' | (read -n 1 x; rc=$?; printf "c0 rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1; cat | od -An -tx1); printf '\''\xe0\xb8a'\'' | (read -n 1 x; rc=$?; printf "t3 rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1; cat | od -An -tx1); printf '\''\xe0a'\'' | (read -n 1 x; rc=$?; printf "t2 rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1; cat | od -An -tx1); printf '\''\xe0\xb8'\'' | (read -n 1 x; rc=$?; printf "teof rc=%d " "$rc"; printf "%s" "$x" | od -An -tx1)'
 # pzish stops before '\n' on a truncated UTF-8 sequence (matching bash 5.3;
 # bash 5.2 consumes '\n' as a failed continuation byte).
@@ -1590,7 +1604,25 @@ same_as_bash_utf8 "utf8 match/ifs: read with custom and multibyte IFS" \
     'printf "ก·ข·ค·ง\n" | { IFS="·" read a b c; printf "[%s|%s|%s]\n" "$a" "$b" "$c"; }; printf "ก·ข··ค·ง\n" | { IFS="·" read a b c; printf "[%s|%s|%s]\n" "$a" "$b" "$c"; }; printf "·ก·\n" | { IFS="·" read a; printf "[%s]\n" "$a"; }; printf "  ก  \n" | { IFS=" ·" read a; printf "[%s]\n" "$a"; }; printf "a🦀b🦀c\n" | { IFS="🦀" read a b c; printf "[%s|%s|%s]\n" "$a" "$b" "$c"; }; printf "a:b:c:d\n" | { IFS=: read a b c; printf "[%s|%s|%s]\n" "$a" "$b" "$c"; }; printf "  a : b : c : d  \n" | { IFS=" :" read a b c; printf "[%s|%s|%s]\n" "$a" "$b" "$c"; }; printf "a:b:\n" | { IFS=: read a b; printf "[%s|%s]\n" "$a" "$b"; }; printf "a:b:c:\n" | { IFS=: read a b; printf "[%s|%s]\n" "$a" "$b"; }; printf "  a  \n" | { IFS="" read a; printf "[%s]\n" "$a"; }; printf "a b c\n" | { IFS="" read a b; printf "[%s|%s]\n" "$a" "$b"; }'
 same_as_bash "cmdsubst preserves trailing carriage return (#50)" \
     'x=$(printf "a\r"); printf "%s|" "$x" | od -An -tx1; y=`printf "b\r\n\n"`; printf "%s|" "$y" | od -An -tx1'
-same_as_bash_utf8 "utf8 match/ifs: POSIX character classes (#51)" \
+# Pinned rather than bash-differential: bash's [[ =~ ]] uses the OS libc
+# regex, whose multibyte POSIX classes differ across BSD (OpenBSD's does not
+# match [[:alpha:]]+ against Thai here). pzish's matcher is always UTF-8.
+expect "utf8 match/ifs: POSIX character classes (#51)" \
+'a
+th
+no_colon
+up
+lo
+dig
+ndig
+cjk
+w
+sp
+pu
+case_ok
+re_ok
+eq_ok' \
+    0 \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # Invocation: same argv to both shells. -c is a boolean flag and the command
@@ -1603,6 +1635,11 @@ argv_same_as_bash() {
     local got want gs ws
     got=$(cd "$WORK" && timeout 10 "$ZISH" "$@" 2>/dev/null); gs=$?
     want=$(cd "$WORK" && timeout 10 "$BASH_BIN" "$@" 2>/dev/null); ws=$?
+    # bash prints a root-account warning to stdout for login shells, which is
+    # an artefact of running the CI VM as root, not shell behaviour to match.
+    if [ "${want%%$'\n'*}" = "We recommend that you create a non-root account and use su(1) for root access." ]; then
+        want=${want#*$'\n'}
+    fi
     if [ "$got" = "$want" ] && [ "$gs" = "$ws" ]; then
         report_pass "$name"
     else

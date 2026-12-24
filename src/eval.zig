@@ -48,10 +48,10 @@ fn suggestCommand(shell: *Shell, typo: []const u8) void {
 
     // check builtins
     const builtin_names = [_][]const u8{
-        "cd", "pwd", "echo", "printf", "read", "test", "exit", "export",
-        "unset", "alias", "source", "eval", "exec", "type", "which",
-        "jobs", "fg", "bg", "wait", "kill", "trap", "set", "shift",
-        "pushd", "popd", "dirs", "history", "help", "time", "true", "false",
+        "cd",    "pwd",   "echo",    "printf", "read", "test", "exit",  "export",
+        "unset", "alias", "source",  "eval",   "exec", "type", "which", "jobs",
+        "fg",    "bg",    "wait",    "kill",   "trap", "set",  "shift", "pushd",
+        "popd",  "dirs",  "history", "help",   "time", "true", "false",
     };
     for (builtin_names) |cmd| {
         const dist = levenshtein(typo, cmd);
@@ -73,14 +73,14 @@ fn suggestCommand(shell: *Shell, typo: []const u8) void {
 
     // check PATH executables (sample common commands for speed)
     const common_cmds = [_][]const u8{
-        "git", "ls", "cat", "grep", "find", "make", "vim", "nano",
-        "ssh", "scp", "curl", "wget", "tar", "zip", "unzip", "man",
-        "top", "htop", "ps", "kill", "sudo", "apt", "pacman", "yum",
-        "docker", "python", "python3", "node", "npm", "cargo", "zig",
-        "gcc", "clang", "go", "rustc", "java", "mvn", "gradle",
-        "systemctl", "journalctl", "mount", "umount", "df", "du",
-        "chmod", "chown", "mkdir", "rmdir", "rm", "cp", "mv", "ln",
-        "head", "tail", "less", "more", "sort", "uniq", "wc", "awk", "sed",
+        "git",    "ls",     "cat",     "grep", "find",  "make",   "vim",       "nano",
+        "ssh",    "scp",    "curl",    "wget", "tar",   "zip",    "unzip",     "man",
+        "top",    "htop",   "ps",      "kill", "sudo",  "apt",    "pacman",    "yum",
+        "docker", "python", "python3", "node", "npm",   "cargo",  "zig",       "gcc",
+        "clang",  "go",     "rustc",   "java", "mvn",   "gradle", "systemctl", "journalctl",
+        "mount",  "umount", "df",      "du",   "chmod", "chown",  "mkdir",     "rmdir",
+        "rm",     "cp",     "mv",      "ln",   "head",  "tail",   "less",      "more",
+        "sort",   "uniq",   "wc",      "awk",  "sed",
     };
     for (common_cmds) |cmd| {
         const dist = levenshtein(typo, cmd);
@@ -152,7 +152,7 @@ pub fn forkChildArena() std.heap.ArenaAllocator {
     return std.heap.ArenaAllocator.init(std.heap.page_allocator);
 }
 
-// Clean up process substitution children - close fds and reap zombies
+// Clean up process substitution children - close fds, unlink FIFO paths, reap
 fn cleanupProcessSubst(shell: *Shell) void {
     for (0..shell.proc_subst_count) |i| {
         if (shell.proc_subst_fds[i] >= 0) {
@@ -163,12 +163,61 @@ fn cleanupProcessSubst(shell: *Shell) void {
             _ = compat.posix.waitpid(shell.proc_subst_pids[i], compat.posix.W.NOHANG);
             shell.proc_subst_pids[i] = 0;
         }
+        if (shell.proc_subst_paths[i]) |path| {
+            std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+            shell.allocator.free(path);
+            shell.proc_subst_paths[i] = null;
+        }
     }
     shell.proc_subst_count = 0;
 }
 
+/// True when /dev/fd/N refers to open descriptors (procfs symlink on Linux,
+/// fdescfs on BSD/macOS). Without it process substitution uses a named FIFO,
+/// matching bash's fallback on systems that do not mount fdescfs.
+fn devFdAvailable() bool {
+    // Test seam: force the FIFO fallback on systems that have /dev/fd.
+    if (compat.posix.getenv("ZISH_NO_DEV_FD")) |v| {
+        if (v.len > 0 and v[0] == '1') return false;
+    }
+    // Probe a descriptor we just opened. Checking /dev/fd/0 or /dev/fd/1 is
+    // not enough: FreeBSD's devfs exposes static 0/1/2 nodes even when
+    // fdescfs is not mounted, so /dev/fd/3+ still do not exist and process
+    // substitution fails later. Opening /dev/null guarantees an fd whose
+    // /dev/fd/N path only resolves with a working fdescfs/procfs.
+    const fd = compat.posix.openZ("/dev/null", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch return false;
+    defer compat.posix.close(fd);
+    var buf: [32]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "/dev/fd/{d}", .{fd}) catch return false;
+    if (path.len >= buf.len) return false;
+    buf[path.len] = 0;
+    const pathz: [*:0]const u8 = @ptrCast(&buf);
+    return compat.posix.statPath(pathz, true) != null;
+}
+
+fn createProcSubstFifo(shell: *Shell) ![:0]u8 {
+    var rnd: [8]u8 = undefined;
+    var name_buf: [64]u8 = undefined;
+    var attempt: usize = 0;
+    while (attempt < 16) : (attempt += 1) {
+        compat.posix.randomBytes(&rnd);
+        const p = std.fmt.bufPrint(&name_buf, "/tmp/pzish-psub-{d}-{d}-{s}", .{
+            shell.shell_pid,
+            attempt,
+            std.fmt.bytesToHex(rnd, .lower),
+        }) catch return error.OutOfMemory;
+        name_buf[p.len] = 0;
+        const pathz: [*:0]const u8 = @ptrCast(&name_buf);
+        if (compat.posix.mkfifo(pathz, 0o600)) {
+            return shell.allocator.dupeSentinel(u8, p, 0);
+        }
+    }
+    return error.FifoCreateFailed;
+}
+
 // Process substitution: <(cmd) or >(cmd)
-// Returns /dev/fd/N path for the pipe endpoint, or null if not a process subst
+// Returns /dev/fd/N (or a named FIFO path) for the pipe endpoint, or null if
+// not a process substitution.
 fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
     const is_input = std.mem.startsWith(u8, arg, "<(") and std.mem.endsWith(u8, arg, ")");
     const is_output = std.mem.startsWith(u8, arg, ">(") and std.mem.endsWith(u8, arg, ")");
@@ -179,12 +228,23 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
     const cmd = arg[2 .. arg.len - 1];
     if (cmd.len == 0) return null;
 
-    // create pipe
-    const pipe_fds = compat.posix.pipe() catch return null;
+    const use_dev_fd = devFdAvailable();
+    var pipe_fds: [2]compat.posix.fd_t = undefined;
+    var fifo_path: ?[:0]u8 = null;
+    if (use_dev_fd) {
+        pipe_fds = compat.posix.pipe() catch return null;
+    } else {
+        fifo_path = createProcSubstFifo(shell) catch return null;
+    }
 
     const pid = compat.posix.fork() catch {
-        compat.posix.close(pipe_fds[0]);
-        compat.posix.close(pipe_fds[1]);
+        if (use_dev_fd) {
+            compat.posix.close(pipe_fds[0]);
+            compat.posix.close(pipe_fds[1]);
+        } else if (fifo_path) |path| {
+            std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+            shell.allocator.free(path);
+        }
         return null;
     };
 
@@ -201,15 +261,30 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
         var child_arena = forkChildArena();
         shell.allocator = child_arena.allocator();
 
-        if (is_input) {
-            // <(cmd): redirect stdout to pipe write end
-            compat.posix.dup2(pipe_fds[1], compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
+        if (use_dev_fd) {
+            if (is_input) {
+                // <(cmd): redirect stdout to pipe write end
+                compat.posix.dup2(pipe_fds[1], compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
+            } else {
+                // >(cmd): redirect stdin from pipe read end
+                compat.posix.dup2(pipe_fds[0], compat.posix.STDIN_FILENO) catch compat.posix.exit(1);
+            }
+            compat.posix.close(pipe_fds[0]);
+            compat.posix.close(pipe_fds[1]);
         } else {
-            // >(cmd): redirect stdin from pipe read end
-            compat.posix.dup2(pipe_fds[0], compat.posix.STDIN_FILENO) catch compat.posix.exit(1);
+            const path = fifo_path.?;
+            const flags: compat.posix.O = if (is_input)
+                .{ .ACCMODE = .WRONLY, .CLOEXEC = true }
+            else
+                .{ .ACCMODE = .RDONLY, .CLOEXEC = true };
+            const f = compat.posix.openZ(path.ptr, flags, 0) catch compat.posix.exit(1);
+            if (is_input) {
+                compat.posix.dup2(f, compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
+            } else {
+                compat.posix.dup2(f, compat.posix.STDIN_FILENO) catch compat.posix.exit(1);
+            }
+            compat.posix.close(f);
         }
-        compat.posix.close(pipe_fds[0]);
-        compat.posix.close(pipe_fds[1]);
 
         // run command using /bin/sh for simplicity and safety
         const cmd_z = shell.allocator.dupeSentinel(u8, cmd, 0) catch compat.posix.exit(1);
@@ -218,20 +293,30 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
         compat.posix.exit(127);
     }
 
-    // parent - close unused end and return /dev/fd/N
-    const fd: compat.posix.fd_t = if (is_input) blk: {
-        compat.posix.close(pipe_fds[1]); // close write end
-        break :blk pipe_fds[0]; // return read end
-    } else blk: {
-        compat.posix.close(pipe_fds[0]); // close read end
-        break :blk pipe_fds[1]; // return write end
-    };
+    // parent - close unused end (fd mode) or leave the FIFO for the consumer
+    var fd: compat.posix.fd_t = -1;
+    if (use_dev_fd) {
+        fd = if (is_input) blk: {
+            compat.posix.close(pipe_fds[1]); // close write end
+            break :blk pipe_fds[0]; // return read end
+        } else blk: {
+            compat.posix.close(pipe_fds[0]); // close read end
+            break :blk pipe_fds[1]; // return write end
+        };
+    }
 
-    // track child for later cleanup (best effort)
-    shell.proc_subst_pids[shell.proc_subst_count] = pid;
-    shell.proc_subst_fds[shell.proc_subst_count] = fd;
+    // track child/path for later cleanup (best effort)
+    const slot = shell.proc_subst_count;
+    shell.proc_subst_pids[slot] = pid;
+    shell.proc_subst_fds[slot] = fd;
+    shell.proc_subst_paths[slot] = fifo_path;
     if (shell.proc_subst_count < shell.proc_subst_pids.len - 1) {
         shell.proc_subst_count += 1;
+    }
+
+    if (fifo_path) |owned| {
+        // Return a caller-owned copy; the tracked copy is freed by cleanup.
+        return try shell.allocator.dupeSentinel(u8, owned, 0);
     }
 
     // return /dev/fd/N path
@@ -840,10 +925,10 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         prefix_tmp_owned[i] = true;
         const expanded = shell.expandVariables(raw_val) catch
             shell.allocator.dupe(u8, raw_val) catch blk: {
-                // fall back to AST-owned memory; mark non-owned so cleanup skips freeing
-                prefix_tmp_owned[i] = false;
-                break :blk raw_val;
-            };
+            // fall back to AST-owned memory; mark non-owned so cleanup skips freeing
+            prefix_tmp_owned[i] = false;
+            break :blk raw_val;
+        };
 
         prefix_names[i] = name;
         prefix_tmp_vals[i] = expanded;
@@ -1990,13 +2075,11 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
     // redirs before execve replaces the process, so restore never runs — we only
     // need to special-case the no-command form here。
     if (command.node_type == .command and command.children.len == 1) {
-
         const w = command.children[0];
         if (w.node_type == .word and std.mem.eql(u8, w.value, "exec")) {
             exec_persist = true;
             saver.commit();
             return 0;
-
         }
     }
 
@@ -2079,8 +2162,6 @@ const FdSaver = struct {
             if (bak.* == not_saved) continue;
             if (bak.* != was_closed) compat.posix.close(bak.*);
             bak.* = not_saved;
-
-
         }
     }
 };
@@ -2171,6 +2252,31 @@ fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
     try compat.posix.dup2(file.handle, compat.posix.STDIN_FILENO);
 }
 
+const RedirectOpenMode = enum { trunc, append, read };
+
+/// Open the target of a write redirect. Existing files are opened without
+/// O_CREAT (O_WRONLY + O_TRUNC when truncating) and only missing files go
+/// through createFile: POSIX `> existing` needs write permission on the file,
+/// not create permission on its directory. This also keeps OpenBSD's unveil
+/// `"rw"` allowance for /dev/null sufficient (the kernel maps O_CREAT to the
+/// create permission even when the path already exists).
+fn openRedirectTarget(target: []const u8, mode: RedirectOpenMode) !std.Io.File {
+    switch (mode) {
+        .read => return std.Io.Dir.cwd().openFile(compat.io(), target, .{ .mode = .read_only }),
+        .trunc, .append => {
+            const pathz = compat.posix.toPosixPath(target) catch return error.NameTooLong;
+            var flags: compat.posix.O = .{ .ACCMODE = .WRONLY, .CLOEXEC = true };
+            if (mode == .trunc) flags.TRUNC = true;
+            if (compat.posix.openZ(&pathz, flags, 0)) |fd| {
+                return .{ .handle = fd, .flags = .{ .nonblocking = false } };
+            } else |err| switch (err) {
+                error.FileNotFound => return std.Io.Dir.cwd().createFile(compat.io(), target, .{ .truncate = mode == .trunc }),
+                else => return err,
+            }
+        },
+    }
+}
+
 /// Open `target` for a single-fd redirect and dup2 it onto `fd`, saving the
 /// original `fd` first. Covers the common "open/create -> defer close ->
 /// save -> dup2" shape shared by >, >>, <, 2>, 2>>, and the numbered n>/n>>/n<
@@ -2179,13 +2285,9 @@ fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
 /// would give stdout and stderr independent file offsets instead of the
 /// shared one a single open+dup2-twice produces, which is observable for
 /// interleaved writes in append mode.
-fn redirectFdTo(shell: *Shell, fd: i32, target: []const u8, mode: enum { trunc, append, read }, saver: *FdSaver) !void {
+fn redirectFdTo(shell: *Shell, fd: i32, target: []const u8, mode: RedirectOpenMode, saver: *FdSaver) !void {
     _ = shell;
-    const file = switch (mode) {
-        .trunc => try std.Io.Dir.cwd().createFile(compat.io(), target, .{ .truncate = true }),
-        .append => try std.Io.Dir.cwd().createFile(compat.io(), target, .{ .truncate = false }),
-        .read => try std.Io.Dir.cwd().openFile(compat.io(), target, .{ .mode = .read_only }),
-    };
+    const file = try openRedirectTarget(target, mode);
     defer file.close(compat.io());
     if (mode == .append) {
         _ = compat.posix.lseek(file.handle, 0, 2) catch return error.Unseekable; // SEEK_END
@@ -2237,14 +2339,14 @@ fn applyRedirect(shell: *Shell, node: *const ast.AstNode, saver: *FdSaver) !void
         saver.save(compat.posix.STDOUT_FILENO);
         try compat.posix.dup2(compat.posix.STDERR_FILENO, compat.posix.STDOUT_FILENO);
     } else if (std.mem.eql(u8, redirect_type, "&>")) {
-        const file = try std.Io.Dir.cwd().createFile(compat.io(), expanded_target, .{ .truncate = true });
+        const file = try openRedirectTarget(expanded_target, .trunc);
         defer file.close(compat.io());
         saver.save(compat.posix.STDOUT_FILENO);
         saver.save(compat.posix.STDERR_FILENO);
         try compat.posix.dup2(file.handle, compat.posix.STDOUT_FILENO);
         try compat.posix.dup2(file.handle, compat.posix.STDERR_FILENO);
     } else if (std.mem.eql(u8, redirect_type, "&>>")) {
-        const file = try std.Io.Dir.cwd().createFile(compat.io(), expanded_target, .{ .truncate = false });
+        const file = try openRedirectTarget(expanded_target, .append);
         defer file.close(compat.io());
         _ = compat.posix.lseek(file.handle, 0, 2) catch return error.Unseekable; // SEEK_END
         saver.save(compat.posix.STDOUT_FILENO);
@@ -2321,7 +2423,7 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
             saver.save(STDOUT);
             try compat.posix.dup2(src, STDOUT);
         } else {
-            const file = try std.Io.Dir.cwd().createFile(compat.io(), target, .{ .truncate = true });
+            const file = try openRedirectTarget(target, .trunc);
             defer file.close(compat.io());
             saver.save(STDOUT);
             saver.save(STDERR);
@@ -2343,7 +2445,7 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
             if (compat.posix.fstat(compat.posix.STDIN_FILENO)) |_| compat.posix.close(compat.posix.STDIN_FILENO) else |_| {}
         } else {
             return error.InvalidArgument;
- // bash: no file named word for <&word
+            // bash: no file named word for <&word
         }
         return;
     }
@@ -2960,9 +3062,9 @@ fn expandUnquotedWordInto(shell: *Shell, raw: []const u8, out: *std.ArrayList([]
         if (needsQuoteAwareFields(item)) {
             var fb = FieldBuilder{ .shell = shell, .out = out };
             defer {
-        fb.cur.deinit(shell.allocator);
-        fb.pat.deinit(shell.allocator);
-    }
+                fb.cur.deinit(shell.allocator);
+                fb.pat.deinit(shell.allocator);
+            }
             try walkWord(&fb, item, false, false);
             try fb.finish();
             continue;
@@ -4301,8 +4403,8 @@ fn appendAssignmentSource(allocator: std.mem.Allocator, buf: *std.ArrayListUnman
 
 /// Format a stored shell function definition in bash's `type FUNC` style:
 ///
-///     name () 
-///     { 
+///     name ()
+///     {
 ///         <body>
 ///     }
 pub fn formatFunctionDef(
