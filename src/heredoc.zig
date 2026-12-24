@@ -293,9 +293,12 @@ pub fn preprocess(
     compat.writeAll(file, "\n") catch return error.WriteError;
 
     // Record for cleanup when the enclosing executeCommand call returns.
-    if (allocator.dupe(u8, tmp_path)) |owned| {
-        temps.append(allocator, owned) catch allocator.free(owned);
-    } else |_| {}
+    // If recording fails, unlink the temp file rather than leaving it on disk.
+    errdefer std.Io.Dir.deleteFileAbsolute(compat.io(), tmp_path) catch {};
+    var owned_path: ?[]u8 = try allocator.dupe(u8, tmp_path);
+    defer if (owned_path) |p| allocator.free(p);
+    try temps.append(allocator, owned_path.?);
+    owned_path = null;
 
     // Build new command: prefix < /tmp/zish_heredoc_TS <line_rest>; suffix
     const need_suffix = suffix.len > 0;
