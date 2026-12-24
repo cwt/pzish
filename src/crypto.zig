@@ -217,6 +217,22 @@ fn ensureParentDir(file_path: []const u8) !void {
     }
 }
 
+/// Create a 0600 secret file without following a planted symlink.
+fn createSecretFile(path: []const u8) !std.Io.File {
+    var pz: [std.fs.max_path_bytes:0]u8 = undefined;
+    const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{path}, 0) catch return error.NameTooLong;
+    // Remove any existing symlink or non-regular file before creating O_EXCL.
+    if (posix.statPath(pathz.ptr, false)) |st| {
+        if (st.mode & 0o170000 != 0o100000) { // not a regular file (e.g. symlink)
+            fs.deleteFileAbsolute(compat.io(), pathz) catch {};
+        }
+    }
+    return fs.createFileAbsolute(compat.io(), path, .{
+        .exclusive = true,
+        .permissions = .fromMode(0o600),
+    });
+}
+
 /// save key to disk with secure permissions
 fn saveKey(key: [KEY_LEN]u8) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -229,9 +245,7 @@ fn saveKey(key: [KEY_LEN]u8) !void {
     try ensureParentDir(key_path);
 
     // create file with secure permissions
-    const file = try fs.createFileAbsolute(compat.io(), key_path, .{
-        .permissions = .fromMode(0o600), // user read/write only
-    });
+    const file = try createSecretFile(key_path);
     defer file.close(compat.io());
 
     try compat.writeAll(file, &key);
@@ -411,14 +425,13 @@ fn loadOrGenerateSalt(allocator: std.mem.Allocator) ![16]u8 {
     const salt_path = try getSaltPath(allocator);
     defer allocator.free(salt_path);
 
-    // try to load existing salt
+    // try to load existing salt; a truncated/corrupt file is regenerated
     if (fs.openFileAbsolute(compat.io(), salt_path, .{})) |file| {
         defer file.close(compat.io());
         var salt: [16]u8 = undefined;
-        const bytes_read = try compat.readAll(file, &salt);
-        if (bytes_read == 16) {
-            return salt;
-        }
+        if (compat.readAll(file, &salt)) |bytes_read| {
+            if (bytes_read == 16) return salt;
+        } else |_| {}
     } else |_| {}
 
     // generate new salt
@@ -428,9 +441,7 @@ fn loadOrGenerateSalt(allocator: std.mem.Allocator) ![16]u8 {
     // save to disk
     try ensureParentDir(salt_path);
 
-    const file = try fs.createFileAbsolute(compat.io(), salt_path, .{
-        .permissions = .fromMode(0o600),
-    });
+    const file = try createSecretFile(salt_path);
     defer file.close(compat.io());
 
     try compat.writeAll(file, &salt);
