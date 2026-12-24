@@ -3607,8 +3607,10 @@ pub fn evaluateSelect(shell: *Shell, node: *const ast.AstNode) !u8 {
     }
     try collectWords(shell, value_nodes, &words);
 
-    // PS3 prompt (default "#? ")
-    const ps3 = shell.variables.get("PS3") orelse (compat.posix.getenv("PS3") orelse "#? ");
+    // PS3 prompt (default "#? "). Own it: the loop body can reassign PS3,
+    // freeing the borrowed value while the next prompt still needs it.
+    const ps3 = try shell.allocator.dupe(u8, shell.variables.get("PS3") orelse (compat.posix.getenv("PS3") orelse "#? "));
+    defer shell.allocator.free(ps3);
 
     var last_status: u8 = 0;
     var need_menu = true;
