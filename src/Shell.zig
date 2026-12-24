@@ -175,6 +175,13 @@ const Colors = struct {
 // One shadowed variable saved by `local` (see local_scopes field below).
 pub const SavedLocal = struct { name: []u8, existed: bool, value: []u8 };
 
+/// declare/local attributes attached to a variable.
+pub const VarAttrs = struct {
+    integer: bool = false,
+    lower: bool = false,
+    upper: bool = false,
+};
+
 pub const GhostState = struct {
     enabled: bool = true,
     buf: [512]u8 = undefined,
@@ -202,6 +209,8 @@ exported: std.StringHashMap(void),
 arrays: std.StringHashMap(Array), // array variables (nullable slots support unset holes)
 functions: std.StringHashMap(*const ast.AstNode), // name -> body AST
 traps: TrapTable = .{}, // signal handlers
+readonly_names: std.StringHashMap(void), // names marked readonly (keys owned)
+var_attrs: std.StringHashMap(VarAttrs), // declare attributes (keys owned)
 last_exit_code: u8 = 0,
 exit_code: u8 = 0, // status carried by error.ShellExit
 return_code: u8 = 0, // status carried by error.FunctionReturn
@@ -362,6 +371,8 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
         .exported = std.StringHashMap(void).init(allocator),
         .arrays = std.StringHashMap(Array).init(allocator),
         .functions = std.StringHashMap(*const ast.AstNode).init(allocator),
+        .readonly_names = std.StringHashMap(void).init(allocator),
+        .var_attrs = std.StringHashMap(VarAttrs).init(allocator),
         // new modular editor
         .edit_buf = .{},
         .term_view = editor.TermView.init(posix.STDERR_FILENO),
@@ -512,6 +523,14 @@ pub fn deinit(self: *Shell) void {
 
     // cleanup traps
     self.traps.deinit();
+
+    // cleanup readonly names and declare attributes
+    var ro_it = self.readonly_names.keyIterator();
+    while (ro_it.next()) |k| self.allocator.free(k.*);
+    self.readonly_names.deinit();
+    var attr_it = self.var_attrs.keyIterator();
+    while (attr_it.next()) |k| self.allocator.free(k.*);
+    self.var_attrs.deinit();
 
     // cleanup local variable scopes, heredoc temp paths, process substitutions
     for (self.local_scopes.items) |*scope| {
@@ -1634,6 +1653,20 @@ pub fn runExitTrap(self: *Shell) void {
     if (self.exit_trap_ran) return;
     self.exit_trap_ran = true;
     self.executeTrap(TrapTable.Signal.EXIT);
+}
+
+/// True when `name` was marked readonly by `readonly`.
+pub fn isReadonly(self: *const Shell, name: []const u8) bool {
+    return self.readonly_names.contains(name);
+}
+
+/// Mark a variable readonly; returns false if it was already marked.
+pub fn markReadonly(self: *Shell, name: []const u8) !bool {
+    if (self.readonly_names.contains(name)) return false;
+    const key = try self.allocator.dupe(u8, name);
+    errdefer self.allocator.free(key);
+    try self.readonly_names.put(key, {});
+    return true;
 }
 
 // ============ Array operations ============

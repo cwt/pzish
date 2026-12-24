@@ -177,7 +177,10 @@ pub fn isBuiltin(name: []const u8) bool {
 // main dispatch function - called from eval.zig
 pub fn dispatch(shell: *Shell, cmd_name: []const u8, args: []const []const u8) !?u8 {
     const b = lookup(cmd_name) orelse return null; // not a builtin
-    return b.run(shell, args);
+    return b.run(shell, args) catch |err| switch (err) {
+        error.ReadonlyVariable => 1,
+        else => err,
+    };
 }
 
 // ============ directory builtins ============
@@ -1498,6 +1501,11 @@ fn isValidName(name: []const u8) bool {
 fn unset(shell: *Shell, args: []const []const u8) !u8 {
     const arith = @import("arith.zig");
     for (args[1..]) |arg| {
+        const base_name = if (std.mem.indexOfScalar(u8, arg, '[')) |lb| arg[0..lb] else arg;
+        if (shell.isReadonly(base_name)) {
+            try shell.stderr().print("pzish: {s}: readonly variable\n", .{base_name});
+            return 1;
+        }
         if (std.mem.indexOfScalar(u8, arg, '[')) |lb| {
             if (!std.mem.endsWith(u8, arg, "]")) {
                 try shell.stderr().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
@@ -1557,8 +1565,20 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn readonly(shell: *Shell, args: []const []const u8) !u8 {
-    // simplified: just set the variable (no actual readonly enforcement)
-    return local(shell, args);
+    for (args[1..]) |arg| {
+        if (arg.len > 1 and arg[0] == '-') continue; // -p/-a/-A/-i etc.
+        const eq = std.mem.indexOfScalar(u8, arg, '=');
+        const name = if (eq) |pos| arg[0..pos] else arg;
+        if (!isValidIdentifier(name)) {
+            try shell.stderr().print("pzish: readonly: `{s}': not a valid identifier\n", .{name});
+            return 1;
+        }
+        if (eq) |pos| {
+            try setVar(shell, name, arg[pos + 1 ..]);
+        }
+        _ = try shell.markReadonly(name);
+    }
+    return 0;
 }
 
 fn set(shell: *Shell, args: []const []const u8) !u8 {
@@ -3193,6 +3213,10 @@ fn formatDuration(ns: f64) [12]u8 {
 // ============ helpers ============
 
 fn setVar(shell: *Shell, name: []const u8, value: []const u8) !void {
+    if (shell.isReadonly(name)) {
+        try shell.stderr().print("pzish: {s}: readonly variable\n", .{name});
+        return error.ReadonlyVariable;
+    }
     // Update existing entries in place so an allocation failure cannot delete
     // the old variable or leak the new key/value copies.
     if (shell.variables.getPtr(name)) |ptr| {

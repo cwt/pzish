@@ -2730,6 +2730,13 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     var name = node.children[0].value;
     const value = node.children[1].value;
 
+    const base_name = if (name.len > 0 and name[name.len - 1] == '+') name[0 .. name.len - 1] else name;
+    const arr_base = if (std.mem.indexOfScalar(u8, base_name, '[')) |lb| base_name[0..lb] else base_name;
+    if (shell.isReadonly(arr_base)) {
+        try shell.stderr().print("pzish: {s}: readonly variable\n", .{arr_base});
+        return 1;
+    }
+
     // check for array append syntax: arr+=(values)
     const is_append = name.len > 0 and name[name.len - 1] == '+';
     if (is_append) {
