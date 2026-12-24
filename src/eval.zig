@@ -354,63 +354,29 @@ pub fn buildEnvironment(shell: *Shell) ![*:null]const ?[*:0]const u8 {
 }
 
 pub fn buildEnvironmentOwned(shell: *Shell) !Envp {
-    // Count total entries needed
-    var count: usize = 0;
-
-    // Count system env vars (excluding ones we'll override)
-    {
-        const env_ptr = compat.posix.environ();
-        var ei: usize = 0;
-        while (env_ptr[ei]) |entry| : (ei += 1) {
-            const entry_slice = std.mem.sliceTo(entry, 0);
-            const eq_pos = std.mem.indexOfScalar(u8, entry_slice, '=') orelse continue;
-            const name = entry_slice[0..eq_pos];
-            // Skip if shell has override
-            if (shell.variables.contains(name)) continue;
-            count += 1;
-        }
-    }
-
-    // Add shell variables — ONLY the exported ones. A plain `x=1` is
-    // shell-local and must never enter a child's environment.
-    {
-        var vit = shell.variables.keyIterator();
-        while (vit.next()) |k| {
-            if (shell.isExported(k.*)) count += 1;
-        }
-    }
-
-    // Allocate array (count + 1 for null terminator)
-    var env_ptrs = try shell.allocator.alloc(?[*:0]const u8, count + 1);
-    errdefer shell.allocator.free(env_ptrs);
+    // Single pass over environ and shell.variables: no separate counting pass.
+    var ptrs: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
+    errdefer ptrs.deinit(shell.allocator);
     var owned: std.ArrayList([]u8) = .empty;
     errdefer {
         for (owned.items) |s| shell.allocator.free(s);
         owned.deinit(shell.allocator);
     }
 
-    var idx: usize = 0;
-
-    // Add system env vars (not overridden)
-    {
-        const env_ptr = compat.posix.environ();
-        var ei: usize = 0;
-        while (env_ptr[ei]) |entry| : (ei += 1) {
-            const entry_slice = std.mem.sliceTo(entry, 0);
-            const eq_pos = std.mem.indexOfScalar(u8, entry_slice, '=') orelse continue;
-            const name = entry_slice[0..eq_pos];
-            if (shell.variables.contains(name)) continue;
-            env_ptrs[idx] = entry;
-            idx += 1;
-        }
+    const env_ptr = compat.posix.environ();
+    var ei: usize = 0;
+    while (env_ptr[ei]) |entry| : (ei += 1) {
+        const entry_slice = std.mem.sliceTo(entry, 0);
+        const eq_pos = std.mem.indexOfScalar(u8, entry_slice, '=') orelse continue;
+        if (shell.variables.contains(entry_slice[0..eq_pos])) continue;
+        try ptrs.append(shell.allocator, entry);
     }
 
-    // Add exported shell variables
+    // Only exported shell variables enter the child environment.
     var var_iter = shell.variables.iterator();
     while (var_iter.next()) |kv| {
         const name = kv.key_ptr.*;
         if (!shell.isExported(name)) continue;
-        // Build "NAME=value\0" string
         const value = kv.value_ptr.*;
         const env_str = try shell.allocator.alloc(u8, name.len + 1 + value.len + 1);
         errdefer shell.allocator.free(env_str);
@@ -419,12 +385,11 @@ pub fn buildEnvironmentOwned(shell: *Shell) !Envp {
         @memcpy(env_str[name.len + 1 ..][0..value.len], value);
         env_str[name.len + 1 + value.len] = 0;
         try owned.append(shell.allocator, env_str);
-        env_ptrs[idx] = @ptrCast(env_str.ptr);
-        idx += 1;
+        try ptrs.append(shell.allocator, @ptrCast(env_str.ptr));
     }
 
-    env_ptrs[idx] = null;
-    return .{ .ptrs = env_ptrs, .owned = owned, .alloc = shell.allocator };
+    try ptrs.append(shell.allocator, null);
+    return .{ .ptrs = try ptrs.toOwnedSlice(shell.allocator), .owned = owned, .alloc = shell.allocator };
 }
 
 /// True when `value` is exactly one `$(( ))` expansion covering the whole word.
