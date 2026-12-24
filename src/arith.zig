@@ -24,7 +24,7 @@ const Shell = @import("Shell.zig");
 /// Callers that must NOT expand use `evaluateArithmetic` directly: a
 /// variable's own value (bash does not re-expand it) and the fuzzer, which
 /// stays free of process side effects.
-pub const SourceError = error{ ArithSyntax, DivideByZero, ArithRecursion, OutOfMemory };
+pub const SourceError = error{ ArithSyntax, DivideByZero, ArithRecursion, ExponentLessThanZero, OutOfMemory };
 
 /// Bound recursive variable evaluation. A variable whose value names another
 /// variable is evaluated recursively — `a=b; b=a; $(( a ))` recurses forever —
@@ -67,6 +67,7 @@ fn report(sh: *Shell, expr: []const u8, e: SourceError) void {
         error.ArithSyntax => "arithmetic syntax error",
         error.DivideByZero => "division by 0",
         error.ArithRecursion => "expression recursion level exceeded",
+        error.ExponentLessThanZero => "exponent less than 0",
         error.OutOfMemory => return,
     };
     const w = sh.stderr();
@@ -79,7 +80,8 @@ fn report(sh: *Shell, expr: []const u8, e: SourceError) void {
 /// "error executing command: error.ArithSyntax" would say nothing the user
 /// does not already know, and would not name the expression.
 pub fn reported(e: anyerror) bool {
-    return e == error.ArithSyntax or e == error.DivideByZero or e == error.ArithRecursion;
+    return e == error.ArithSyntax or e == error.DivideByZero or e == error.ArithRecursion or
+        e == error.ExponentLessThanZero;
 }
 
 /// Evaluate an expression that has already been expanded. Silent by design:
@@ -390,7 +392,7 @@ const ArithParser = struct {
             defer self.leave();
             const exp = try self.parsePower();
             if (!self.active) return 0;
-            return ipow(base, exp);
+            return try ipow(base, exp);
         }
         return base;
     }
@@ -488,6 +490,8 @@ const ArithParser = struct {
             self.pos += 2;
             const ds = self.pos;
             while (self.pos < self.src.len and std.ascii.isHex(self.src[self.pos])) self.pos += 1;
+            // bash treats `0x` / `0X` with no digits as 0.
+            if (self.pos == ds) return 0;
             return parseDigits(self.src[ds..self.pos], 16);
         }
         // read a run of alphanumerics (covers decimal, octal, and base#digits)
@@ -643,8 +647,8 @@ fn parseDigits(digits: []const u8, base: u8) ArithParser.Error!i64 {
     return @bitCast(v);
 }
 
-fn ipow(base: i64, exp: i64) i64 {
-    if (exp < 0) return 0; // integer arithmetic: negative exponent -> 0
+fn ipow(base: i64, exp: i64) SourceError!i64 {
+    if (exp < 0) return error.ExponentLessThanZero;
     var result: i64 = 1;
     var b = base;
     var e = exp;
