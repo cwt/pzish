@@ -2601,7 +2601,17 @@ fn showCompletionMatches(self: *Shell, matches: *std.ArrayList([]const u8), word
 }
 
 pub fn exitCompletionMode(self: *Shell) void {
-    if (!self.completion.mode) return;
+    // Always release any residual matches, even if the mode flag was cleared
+    // by an earlier error path.
+    for (self.completion.matches.items) |match| {
+        self.allocator.free(match);
+    }
+    self.completion.matches.clearRetainingCapacity();
+    if (!self.completion.mode) {
+        self.completion.displayed = false;
+        self.completion.menu_lines = 0;
+        return;
+    }
 
     // clear the completion menu if displayed
     if (self.completion.displayed and self.completion.menu_lines > 0) {
@@ -2624,11 +2634,6 @@ pub fn exitCompletionMode(self: *Shell) void {
         }
         self.stdout().flush() catch {};
     }
-
-    for (self.completion.matches.items) |match| {
-        self.allocator.free(match);
-    }
-    self.completion.matches.clearRetainingCapacity();
 
     self.completion.mode = false;
     self.completion.index = 0;
