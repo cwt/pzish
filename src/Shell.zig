@@ -195,6 +195,8 @@ pub const TrapTable = struct {
 // One shadowed variable saved by `local` (see local_scopes field below).
 pub const SavedLocal = struct { name: []u8, existed: bool, value: []u8 };
 
+pub const AliasOrigin = struct { seq: u32, line: u32 };
+
 /// declare/local attributes attached to a variable.
 pub const VarAttrs = struct {
     integer: bool = false,
@@ -220,6 +222,9 @@ history_index: i32,
 history_search_prefix_len: usize,
 original_termios: ?posix.termios = null,
 aliases: std.StringHashMap([]const u8),
+alias_lines: std.StringHashMap(AliasOrigin), // where each alias was defined
+current_cmd_line: u32 = 0,
+current_cmd_seq: u32 = 0,
 variables: std.StringHashMap([]const u8),
 // Names that are EXPORTED to child processes. A plain assignment (`x=1`) sets a
 // shell-local variable that must NOT reach children; only `export`ed names and
@@ -395,6 +400,7 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
         .history_search_prefix_len = 0,
         .original_termios = null,
         .aliases = std.StringHashMap([]const u8).init(allocator),
+        .alias_lines = std.StringHashMap(AliasOrigin).init(allocator),
         .variables = std.StringHashMap([]const u8).init(allocator),
         .exported = std.StringHashMap(void).init(allocator),
         .arrays = std.StringHashMap(Array).init(allocator),
@@ -529,6 +535,9 @@ pub fn deinit(self: *Shell) void {
         self.allocator.free(entry.value_ptr.*);
     }
     self.aliases.deinit();
+    var al_it = self.alias_lines.keyIterator();
+    while (al_it.next()) |k| self.allocator.free(k.*);
+    self.alias_lines.deinit();
 
     // cleanup exported-name set (owns its keys)
     var ex_it = self.exported.keyIterator();
@@ -1747,6 +1756,21 @@ pub fn requestLoopControl(self: *Shell, comptime kind: enum { break_loop, contin
     return 253;
 }
 
+/// Record the source line where an alias was defined (for parse-time visibility).
+pub fn recordAliasLine(self: *Shell, name: []const u8, line: u32) void {
+    const origin = AliasOrigin{ .seq = self.current_cmd_seq, .line = line };
+    if (self.alias_lines.getPtr(name)) |ptr| {
+        ptr.* = origin;
+        return;
+    }
+    const key = self.allocator.dupe(u8, name) catch return;
+    self.alias_lines.put(key, origin) catch self.allocator.free(key);
+}
+
+pub fn removeAliasLine(self: *Shell, name: []const u8) void {
+    if (self.alias_lines.fetchRemove(name)) |kv| self.allocator.free(kv.key);
+}
+
 /// Enter/leave an errexit-exempt context (condition of &&/||/if/while/!/negate).
 pub fn suppressErrexit(self: *Shell) void {
     self.errexit_suppressed += 1;
@@ -2011,6 +2035,8 @@ pub fn executeCommandInternal(self: *Shell, command: []const u8) !u8 {
         try self.stderr().print("pzish: parse error: {}\n", .{err});
         return 2;
     };
+    self.current_cmd_seq +%= 1;
+    self.current_cmd_line = 0; // aliases from prior invocations are visible
 
     return eval.evaluateAst(self, ast_root) catch |err| switch (err) {
         error.GlobNoMatch => 1,

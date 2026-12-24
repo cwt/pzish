@@ -2069,6 +2069,7 @@ fn alias(shell: *Shell, args: []const []const u8) !u8 {
             }
 
             try shell.aliases.put(name_copy, value_copy);
+            shell.recordAliasLine(name, shell.current_cmd_line);
         } else {
             if (shell.aliases.get(arg)) |value| {
                 try shell.stdout().print("alias {s}='{s}'\n", .{ arg, value });
@@ -2087,6 +2088,7 @@ fn unalias(shell: *Shell, args: []const []const u8) !u8 {
             shell.allocator.free(old.key);
             shell.allocator.free(old.value);
         }
+        shell.removeAliasLine(arg);
     }
     return 0;
 }

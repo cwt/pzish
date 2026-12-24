@@ -926,6 +926,7 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 
 pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len == 0) return 1;
+    shell.current_cmd_line = node.line;
 
     // clean up any process substitution children when command finishes
     defer cleanupProcessSubst(shell);
@@ -3643,6 +3644,13 @@ fn walkWord(fb: *FieldBuilder, text: []const u8, quoted: bool, raw: bool) anyerr
 /// The alias for `name`, when aliases are being expanded at all.
 fn aliasFor(shell: *Shell, name: []const u8) ?[]const u8 {
     if (!shell.expand_aliases) return null;
+    // Bash expands aliases when a line is parsed, so an alias defined on the
+    // same source line is not visible to earlier words on that line.
+    if (shell.current_cmd_line > 0) {
+        if (shell.alias_lines.get(name)) |origin| {
+            if (origin.seq == shell.current_cmd_seq and origin.line >= shell.current_cmd_line) return null;
+        }
+    }
     return shell.aliases.get(name);
 }
 
