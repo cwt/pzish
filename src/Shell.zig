@@ -137,17 +137,13 @@ pub const TrapTable = struct {
         self.allocator = allocator;
         const idx = @intFromEnum(sig);
 
-        // free old handler
+        // Duplicate the new handler before releasing the old one: on OOM the
+        // table must not retain a dangling pointer.
+        const new_handler: ?[]u8 = if (cmd) |c| try allocator.dupe(u8, c) else null;
         if (self.handlers[idx]) |old| {
             allocator.free(old);
         }
-
-        // set new handler
-        if (cmd) |c| {
-            self.handlers[idx] = try allocator.dupe(u8, c);
-        } else {
-            self.handlers[idx] = null;
-        }
+        self.handlers[idx] = new_handler;
     }
 
     pub fn get(self: *const TrapTable, sig: Signal) ?[]const u8 {
