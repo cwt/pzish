@@ -1,6 +1,6 @@
 # pzish frames — the session-feat hostcall protocol
 
-Status: draft v0.1 (tracks frame protocol v0.4; `hello.proto = 0`)
+Status: v0.4 (implemented; `hello.proto = 0`)
 Scope: the **complete** wire contract between pzish and a **session feat**.
 Anything not specified here does not exist. See [feat-spec.md](feat-spec.md)
 for what a feat *is* (the `fork + exec + argv + stdio` boundary and the trust

@@ -34,7 +34,7 @@ Native UTF-8 highlights (built on the UTF-8 PR stack submitted to `rotkonetworks
 
 - Codepoint- and cluster-aware line editing and display width (Thai, CJK, combining marks, emoji sequences, multi-line prompts)
 - `\uXXXX` and `\UXXXXXXXX` escapes
-- Character-aware `${#var}`, `${var:off:len}`, `read -n`, and `printf "'c"`
+- Character-aware `${#var}`, `${var:off:len}`, `read -n`/`read -N`, and `printf "'c"`
 - UTF-8 globbing, POSIX character classes (`[[:alpha:]]`, etc.), regex, and IFS handling
 
 ## Build from Source
@@ -80,7 +80,7 @@ pk -t 5 build.log            # last 5 lines
 ls *.log | para grep ERROR {}   # run in parallel
 ```
 
-`feat list` shows what you have. `gf install <name>` adds more. A feat never replaces a real command with the same name.
+`feat list` shows what you have. `gf install <name>` resolves against the default `cwt/pzish` release index once the first release publishes feat tarballs and `index.jsonl` (until then, set `ZISH_FEAT_INDEX` to a custom index). A feat never replaces a real command with the same name.
 
 `pzish` installs its binary as `pzish` and system feats under `<prefix>/share/pzish/feats` so it coexists cleanly side-by-side with `zish`, while preserving compatibility with `ZISH_*` environment variables, `~/.zish/`, and `# zish-deps:` script directives.
 

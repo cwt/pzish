@@ -1,6 +1,7 @@
 # pzish feat — boundary contract
 
-Status: draft v0.1
+Status: v0.1 — core contract implemented; §6 completion hints are not yet
+wired in the shell.
 Scope: the **only** interface between pzish and a feat. Anything not specified here
 does not exist. Any feat that relies on unspecified behavior is a bug in the feat.
 
@@ -42,8 +43,9 @@ The three tiers exist to assign **trust and capability**, not to organize files.
 
 ## 2. Registry layout
 
-`$ZISH_FEAT_PATH`, defaulting to `~/.zish/feats`. A directory **is** the registry;
-there is no index file to keep in sync.
+`$ZISH_FEAT_PATH`, defaulting to `~/.zish/feats`. A directory **is** the local
+registry; there is no local index file to keep in sync (release tarballs are
+catalogued separately in a published `index.jsonl` consumed by `gf`).
 
     $ZISH_FEAT_PATH/
       core/        (reserved; core is in-binary, this dir is unused today)
@@ -67,11 +69,11 @@ The manifest is **data from a possibly-hostile source**. pzish reads **only**:
     tier        (string, required)  one of "core"|"standard"|"extra"
     version     (string, required)  semver, pinned
     help        (string, required)  one-line description
-    kind        (string, optional)  "oneshot" (default) | "session", see §0
+    kind        (string, optional)  "oneshot" (default) | "session", see [frames.md](frames.md) §0
     usage       (string, optional)  one invocation line, for `help` and catalogs
     summary     (string, optional)  a few words; the prose-free form of `help`
     bin         (string, optional)  executable name; default = <name>
-    completion  (array, optional)   CLI hints, see §6
+    completion  (array, optional)   CLI hints, see §6 (not yet consumed by the shell)
 
 Every other field is **ignored, unconditionally**. Do not parse more. A malformed
 or over-large manifest is rejected as invalid; it is never silently defaulted.
@@ -135,9 +137,14 @@ closed because unveil resets on exec); FreeBSD/NetBSD fail closed with
 `Unsupported`. A profile the backend cannot enforce refuses to start rather
 than running unrestricted. See [portable-plan.md](portable-plan.md).
 
-## 6. Completion protocol
+## 6. Completion protocol (planned, not yet implemented)
 
-The `completion.hints` array supplies per-feat Tab-completion to `completion.zig`.
+No code in `src/` reads the manifest's `completion` field yet (a few manifests
+carry it); `completion.zig` does not offer per-feat hints from it. The intended
+shape is:
+
+The `completion` array in `feat.toml` would supply per-feat Tab-completion to
+`completion.zig`.
 Each entry is a literal token the shell should offer. Tokens beginning with `-`
 are offered when the user types `-`; any other token is offered at position 0.
 
@@ -157,7 +164,7 @@ request, but that is out of this contract and must not be relied upon.
 3. **Never elevate.** pzish does not grant a feat privileges beyond the user; a
    feat gets exactly the user's ambient permissions.
 4. **Version pinning only** — no auto-update. Updating is an explicit
-   `feat install` again.
+   `gf install` again.
 
 ## 8. Out of scope (and why)
 
@@ -192,23 +199,27 @@ emits, not what it does internally. Therefore, as a first-class property:
   it does not echo commands or add framing. The pipeline's stdout is the only
   token cost.
 
-## 10. Seed standard set (first batch)
+## 10. Core standard set
 
-The first feats are chosen by the heuristic: **"the operations an agent
-habitually does in Python to read stuff, but made terse."** Each row is a Python
-idiom killed.
+Chosen by the heuristic: **"the operations an agent habitually does in Python
+to read stuff, but made terse."** These are the `core_feats` shipped by default
+in `build.zig`; `tooling` and `all` add more.
 
 | feat | replaces (Python idiom) | behavior (terse) |
 |------|--------------------------|--------------------|
-| `pk`  | `open(f).read().splitlines()[:N]` | print first N lines; `path:N:line` when multiple files |
-| `fq`  | `os.walk` + `find` + splitext | list paths matching name/glob/ext, newline- or `\0`-delimited |
-| `cnt` | `len(..)` / `sum(..)` / `wc -l` | single integer: count of lines/bytes/glob/pattern matches |
+| `pk`  | `open(f).read().splitlines()[:N]` | peek first/last N lines or a line range; `path:N:line` when multiple files |
+| `cnt` | `len(..)` / `wc -l` / `wc -c` / `wc -w` | single integer: count of lines, bytes (`-b`), or words (`-w`) |
 | `frq` | Python `Counter` over fields | `count<TAB>value`, sorted desc, top-K default |
-| `jls` | `json.loads` per `.jsonl` line | stream JSONL: select/tally fields, one line per record |
+| `jls` | `json.loads` per `.jsonl` line | stream JSONL: count records or extract a key per line |
+| `jget` | `json.loads` + dotted key walk | one value out of a JSON document by dotted path |
 | `snf` | `getsize`+header+magic (multi-call) | one line per file: `path<TAB>size<TAB>lines<TAB>ext<TAB>magic` |
-| `rg`  | Python `re` tree scan | recursive substring/regex match, `path:line:text`, ignore dirs |
+| `calc` | `eval` / `math` one-liners | float arithmetic the `$(( ))` evaluator cannot do |
+| `rand` | `random.randint` / `random.random` | uniform integer draw, size jitter, or probability gate |
+| `para` | `concurrent.futures` over argv | run a command over many inputs in parallel, N at a time |
+| `gf` | `pip install` + manifest bookkeeping | feat package manager (`gf setup`, `install`, `remove`, `status`) |
 
-These seven are literally the operations I used Python for this session.
+Two originally drafted seed feats — `fq` (file find) and `rg` (recursive regex
+scan) — were never implemented; use shell `find`/`grep` for those.
 
 ## 11. Build/host contract for seed feats
 

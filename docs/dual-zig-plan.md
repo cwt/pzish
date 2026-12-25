@@ -42,7 +42,8 @@ Temporary-copy probe after applying only those gates:
 
 - Zig 0.16.0: `zig build -Dfeats=all` builds the shell + all 19 feats;
   `zig build test -Dfeats=all` passes; `tests/regress.sh` against the 0.16
-  binary passes (476 passed, 15 skipped).
+  binary passes (476 passed, 15 skipped at the time; 496 passed, 15 skipped
+  on the current tree).
 - Zig 0.17.0 and 0.17.1: `zig build test -Dfeats=all` and
   `zig build -Dfeats=all` pass on the same patched tree.
 
@@ -108,8 +109,8 @@ Temporary-copy probe after applying only those gates:
 
 ### Phase 2 — CI and developer workflow
 
-- [x] Add dual-Zig CI with isolated caches (for example
-      `/tmp/pzish-cache-016` and `/tmp/pzish-cache-017`):
+- [x] Add dual-Zig CI via `mlugg/setup-zig` (which keeps a separate Zig cache
+      per compiler version automatically; no manual cache-dir flags):
   - [x] Zig 0.16.0:
         `zig build -Dfeats=all`, `zig build test -Dfeats=all`,
         `./tests/regress.sh`, `python3 -u tests/pty_test.py` (and `./bench.sh`

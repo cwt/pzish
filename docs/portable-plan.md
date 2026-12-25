@@ -1,6 +1,6 @@
 # pzish POSIX portability plan
 
-Status: implemented (core portability + native macOS/BSD CI green; PTY suite and prebuilt non-Linux release assets remain Linux-only)
+Status: implemented (core portability + native macOS/BSD CI green, including a best-effort native Apple Silicon job on main pushes; PTY suite and prebuilt non-Linux release assets remain Linux-only)
 Scope: make the pzish shell core and its feat ecosystem run natively on Linux,
 macOS, FreeBSD, OpenBSD, and NetBSD without Linux-specific runtime assumptions.
 Baseline inspected: pzish 0.26.4 (rev 684).
@@ -384,8 +384,8 @@ to `usize` before calling `std.os.linux.errno`.
   - Verification: Zig 0.16.0 and 0.17.1 `zig build -Dfeats=all` +
     `zig build test -Dfeats=all`; Linux feat suites (`agent`, `ask`, `budget`,
     `bus` with `USER=alice`, `gf`, `jevx`, `team`, `verify`, `web`,
-    `feat_leaks`), `regress.sh` (485 passed, 15 skipped), and `pty_test.py`
-    (87 passed) are green; all Linux feat binaries remain libc-free/static.
+    `feat_leaks`), `regress.sh` (496 passed, 15 skipped), and `pty_test.py`
+    (91 passed) are green; all Linux feat binaries remain libc-free/static.
 
 ### Phase 6 — Portable process execution and shell integration
 
@@ -478,8 +478,9 @@ to `usize` before calling `std.os.linux.errno`.
     - `install.sh` documents the source-build macOS preview (no unverified
       binaries), verifies Linux release downloads against
       `SHA256SUMS-$target` (published by `release.yaml`), and smoke-tests the
-      staged binary before installing. Release assets remain Linux-only until
-      macOS/BSD runtime jobs are green.
+      staged binary before installing. Release assets remain Linux-only for
+      now even though native macOS/BSD runtime CI is green; publishing
+      non-Linux binaries is a separate release-scope decision.
   - [x] `.deb`/PKGBUILD remain Linux-specific (fine), add per-OS packaging
         notes only when release artifacts exist.
     - Kept Linux packaging; refreshed stale `/proc/self/exe` comments to the
@@ -561,30 +562,36 @@ explaining that no kernel sandbox backend can enforce the request.
     `--profile readonly` shell where the backend supports it (skips cleanly
     on fail-closed targets).
 
-## Per-target definition of done
+## Per-target acceptance criteria
 
-For each target marked supported in README:
+For each target marked supported in README, the bar is:
 
-- [ ] `zig build --release=safe -Dfeats=all` succeeds on both Zig 0.16.0 and
+- `zig build --release=safe -Dfeats=all` succeeds on both Zig 0.16.0 and
   Zig 0.17.x (CI release artifact uses 0.17.1).
-- [ ] `zig build test` passes (including fuzz smoke).
-- [ ] `make test` passes, with any platform-specific skips documented and
-      individually justified.
-- [ ] `tests/regress.sh` passes against the platform's bash reference; expected
-      bash-version differences are recorded as `expect` cases, not silenced.
-- [ ] `tests/pty_test.py` passes (line editor, job control, signal handover,
-      terminal resize).
-- [ ] `pzish -c`, script mode, pipeline/job control, redirections, heredocs,
-      arithmetic, globbing, and process substitution behave as on Linux.
-- [ ] `feat list/run/deps/need` work; system feat root resolves via the
-      dual-safe Zig executable-path APIs (0.16.0/0.17.x); all feats build and
-      pass their own suites or have an explicit platform note.
-- [ ] `--profile` either uses a native backend or fails closed with a clear
-      non-zero error; it never silently runs unrestricted.
-- [ ] No unguarded `std.os.linux` or Linux-only numeric constants remain
-      outside allow-listed Linux backend files.
-- [ ] fd-3 trace, session host, and feat dependency declarations behave
-      correctly on the target.
+- `zig build test` passes (including fuzz smoke).
+- `make test` passes, with any platform-specific skips documented and
+  individually justified.
+- `tests/regress.sh` passes against the platform's bash reference; expected
+  bash-version differences are recorded as `expect` cases, not silenced.
+- `tests/pty_test.py` passes (line editor, job control, signal handover,
+  terminal resize).
+- `pzish -c`, script mode, pipeline/job control, redirections, heredocs,
+  arithmetic, globbing, and process substitution behave as on Linux.
+- `feat list/run/deps/need` work; system feat root resolves via the
+  dual-safe Zig executable-path APIs (0.16.0/0.17.x); all feats build and
+  pass their own suites or have an explicit platform note.
+- `--profile` either uses a native backend or fails closed with a clear
+  non-zero error; it never silently runs unrestricted.
+- No unguarded `std.os.linux` or Linux-only numeric constants remain
+  outside allow-listed Linux backend files.
+- fd-3 trace, session host, and feat dependency declarations behave
+  correctly on the target.
+
+**Current CI coverage:** build + `zig build test` + `regress.sh` run on
+Linux (both Zig versions), macOS Intel, best-effort macOS arm64, and the
+three BSD VMs; `make test`, `tests/pty_test.py`, and the 0.16.0 build run
+on Linux only. Non-Linux PTY/session checks are listed as remaining gaps
+rather than claimed green.
 
 ## Quick verification commands while executing
 

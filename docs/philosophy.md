@@ -5,8 +5,8 @@ Scope: the standing test every ambitious addition to pzish must pass. An
 agent-armor layer has grown *around* pzish — but almost none of it is *in* the
 shell. The shell core added exactly one thing: a **session-hosting substrate**
 (a poll-multiplexed, newline-delimited frame protocol over pipes). Everything
-else — the package manager (`gf`), agent inference and review, the reputation
-ledger, the eventual economic/chain layer — are **feats** (separate programs
+else — the package manager (`gf`), agent inference and review, and the ledger
+files they maintain (`budget`, `gf status`) — are **feats** (separate programs
 the shell `exec`s) and **text files**. They are extensions, not parts of pzish.
 That separation *is* the point; this doc is the discipline that preserves it.
 The day any of it leaks into the shell binary, it has rotted into an
@@ -91,19 +91,20 @@ you in the back seat. Piping the grep result in is cheaper and keeps you driving
 ## 3. The dividing line
 
 The shell provides rich primitives for **execution / containment /
-orchestration**, and **essentially nothing** for the reputation / economic /
-chain layer. That is the tell that the line is drawn correctly:
+orchestration**, and **essentially nothing** for model inference, package
+catalogs, or ledger accounting. That is the tell that the line is drawn
+correctly:
 
 - **In the shell (core):** the executor and the poll loop. Spawn, pipe, poll,
   frame, contain, reap.
 - **Not in the shell (feats + files + external tools):** LLM inference (a
-  wrapped external feat → `curl` → the API, never embedded), reputation (a
-  *fold* — a read over text files), the chain (polkagent, called as a tool).
+  wrapped external feat → `curl` → the API, never embedded), package management
+  and review (`gf`, `jevx`, `verify`), and ledgers — plain `ledger.jsonl` files
+  folded by `gf status` and maintained by `budget`.
 
-The economic layer does not lean on shell primitives because it does not need
-to. It uses the shell as its first execution host and can leave — it is feats
-plus an open, package-manager-agnostic protocol. pzish is its birthplace and
-reference host, not its permanent sole owner.
+Those programs lean on shell primitives rather than the reverse: they are
+ordinary feats and text files, so a policy or ledger change never requires
+rebuilding the shell.
 
 ## 4. The proof-of-extension test
 
@@ -116,7 +117,8 @@ breaks the shell, the coupling has gone the wrong way and must be undone.
 We already **are** more Unix than the mainstream agent frameworks: they are
 monolithic in-process objects with tools as function registrations. Ours are
 processes; tools are programs; state is text files (`ledger.jsonl` you can
-`cat`/`grep`/`jq`); the bus is pipes and `exec`. That is textbook McIlroy.
+`cat`/`grep`/`jq`); the bus is a durable message log and `exec` is the
+composition primitive. That is textbook McIlroy.
 
 ## 5. The two honest seams (watch these)
 
@@ -162,6 +164,6 @@ The guard is one rule:
 
 > **New capability = a new program + a text file. Never a bigger binary.**
 
-Inference is external. Reputation is a fold over files. The chain is polkagent.
-The core stays a shell. Hold that line, keep asking the question in §0, and the
-thing stays Unix.
+Inference is external. Ledgers are folds over files. Package catalogs are
+text. The core stays a shell. Hold that line, keep asking the question in §0,
+and the thing stays Unix.
