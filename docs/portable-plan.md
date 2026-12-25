@@ -1,6 +1,6 @@
 # pzish POSIX portability plan
 
-Status: implemented (core portability + native macOS/BSD CI green, including a best-effort native Apple Silicon job on main pushes and native DragonFly 6.4 verification with Zig 0.16.0; PTY suite in CI and prebuilt non-Linux release assets remain Linux-only)
+Status: implemented (core portability + native macOS/BSD CI green, with an optional self-hosted Apple Silicon job and native DragonFly 6.4 verification with Zig 0.16.0; PTY suite in CI and prebuilt non-Linux release assets remain Linux-only)
 Scope: make the pzish shell core and its feat ecosystem run natively on Linux,
 macOS, FreeBSD, OpenBSD, and NetBSD without Linux-specific runtime assumptions.
 Baseline inspected: pzish 0.26.4 (rev 684).
@@ -455,10 +455,10 @@ to `usize` before calling `std.os.linux.errno`.
     - Added `macos` native job (`macos-15-intel` x86_64) that installs Homebrew
       bash 5 + coreutils (`timeout`), builds `-Dfeats=all`, runs
       `zig build test`, shell/feat smoke checks, and `tests/regress.sh` with
-      `BASH_BIN` pinned to Homebrew bash, plus a best-effort `macos-arm64` job
-      on main pushes (GitHub's hosted arm64 runner quota is too small to gate
-      on; set `MACOS_ARM64_RUNNER` to a self-hosted Apple Silicon runner to make
-      arm64 blocking). `aarch64-macos` is cross-built with all feats in CI
+      `BASH_BIN` pinned to Homebrew bash, plus a `macos-arm64` job gated on
+      `MACOS_ARM64_RUNNER` (GitHub's hosted arm64 runner quota is too unreliable
+      to gate on; set that variable to a self-hosted Apple Silicon runner to
+      enable blocking arm64 CI). `aarch64-macos` is cross-built with all feats in CI
       (interactive PTY suite and prebuilt macOS release binaries remain
       Linux-only in CI; arm64 PTY verified manually).
   - [x] FreeBSD, OpenBSD, NetBSD build + `zig build test` + smoke/regress.

@@ -196,22 +196,19 @@ jobs:
           export BASH_BIN="$(brew --prefix bash)/bin/bash"
           ./tests/regress.sh
 
-  # ── macOS native build + tests (Apple Silicon, best-effort) ─────────────────
+  # ── macOS native build + tests (Apple Silicon, self-hosted) ─────────────────
   #
-  # Does not gate main: on public/free accounts the arm64 runner quota is often
-  # exhausted, and a runner-assignment failure cannot be handled from inside a
-  # step. Runs on pushes to main and manual `workflow_dispatch`, never on PRs,
-  # so PR status is determined solely by reliable runners.
-  #
-  # For quota-free, blocking arm64 runtime proof, register a self-hosted Apple
-  # Silicon runner and set the repository variable MACOS_ARM64_RUNNER to its
-  # labels (e.g. `self-hosted,macos,ARM64`). That makes runs-on use that runner
-  # and continue-on-error false, so real arm64 regressions fail CI.
+  # GitHub-hosted Apple Silicon (macos-15) runners often exhaust their shared
+  # quota on public accounts; a job cancelled before it gets a runner marks the
+  # whole workflow run failed even with continue-on-error, so it is not used
+  # here. To enable blocking native arm64 runtime proof, register a self-hosted
+  # Apple Silicon runner and set the repository variable MACOS_ARM64_RUNNER to
+  # its labels (e.g. `self-hosted,macos,ARM64`). Until then this job is skipped
+  # and aarch64-macos remains covered by `cross-build`.
   macos-arm64:
-    name: macOS (${{ vars.MACOS_ARM64_RUNNER || 'macos-15' }})
-    if: github.event_name != 'pull_request'
-    runs-on: ${{ vars.MACOS_ARM64_RUNNER || 'macos-15' }}
-    continue-on-error: ${{ vars.MACOS_ARM64_RUNNER == '' }}
+    name: macOS (${{ vars.MACOS_ARM64_RUNNER }})
+    if: vars.MACOS_ARM64_RUNNER != ''
+    runs-on: ${{ vars.MACOS_ARM64_RUNNER }}
     timeout-minutes: 60
     steps:
       - name: checkout

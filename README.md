@@ -18,14 +18,14 @@ compile-only targets remain in development or planned (see
 | Platform | Status | Milestone / notes |
 | --- | --- | --- |
 | Linux (`x86_64`, `aarch64`) | Supported | Full suite (`zig build test -Dfeats=all`, `regress.sh`, `pty_test.py`, `bench.sh`) on Zig 0.16.0 and 0.17.x; Landlock + seccomp sandbox |
-| macOS (`aarch64`, `x86_64`) | Supported | Native `macos-15-intel` CI green and `aarch64-macos` cross-built with all feats; best-effort native arm64 job on main pushes (GitHub's arm64 runner quota is limited — set repo variable `MACOS_ARM64_RUNNER` to a self-hosted Apple Silicon runner for blocking arm64 CI); Seatbelt sandbox backend (interactive PTY suite and prebuilt release binaries remain Linux-only in CI; arm64 PTY verified manually) |
+| macOS (`aarch64`, `x86_64`) | Supported | Native `macos-15-intel` CI green and `aarch64-macos` cross-built with all feats; native arm64 job gated on repo variable `MACOS_ARM64_RUNNER` (set it to a self-hosted Apple Silicon runner for blocking arm64 CI; GitHub's hosted arm64 quota is too unreliable to gate on); Seatbelt sandbox backend (interactive PTY suite and prebuilt release binaries remain Linux-only in CI; arm64 PTY verified manually) |
 | DragonFly BSD (`x86_64`) | Supported | Native DragonFly 6.4 build + `zig build test -Dfeats=all` + PTY suite verified with Zig 0.16.0 (not in CI cross-build: Zig provides no DragonFly libc); restrictive profiles fail closed (`Unsupported`, no path-write backend); login-shell `/etc/profile` fortune and strict invalid-UTF-8 handling differ from bash; PTY suite not in CI |
 | FreeBSD (`x86_64`) | Supported | Native FreeBSD 15.2 VM CI green (`zig build test -Dfeats=all`, smoke, `regress.sh`); restrictive profiles fail closed (Capsicum cannot express path-write roots for arbitrary children); PTY suite not yet in VM CI |
 | OpenBSD (`x86_64`, `aarch64` cross-build) | Supported | Native OpenBSD 7.8 VM CI green (`zig build test -Dfeats=all`, smoke, `regress.sh`); `unveil`+`pledge` `readonly` backend implemented, `workdir`/`--allow-write` fail closed (unveil resets on exec); PTY suite not yet in VM CI |
 | NetBSD (`x86_64`) | Supported | Native NetBSD 10.0 VM CI green (`zig build test -Dfeats=all`, smoke, `regress.sh`); restrictive profiles fail closed (`Unsupported`, no native path-write backend); PTY suite not yet in VM CI |
 
-CI runs native macOS build/unit/smoke/regress jobs on the Intel runner, a
-best-effort Apple Silicon job on main pushes, FreeBSD/OpenBSD/NetBSD VM jobs,
+CI runs native macOS build/unit/smoke/regress jobs on the Intel runner, an
+optional self-hosted Apple Silicon job, FreeBSD/OpenBSD/NetBSD VM jobs,
 and a six-target cross-build matrix (all green); interactive PTY tests and
 prebuilt release binaries currently run on Linux only. Kernel `--profile` sandboxing uses Landlock+seccomp on Linux,
 Seatbelt on macOS, and unveil+pledge (read-only) on OpenBSD; DragonFly BSD, FreeBSD/NetBSD and
