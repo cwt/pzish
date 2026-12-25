@@ -384,7 +384,7 @@ fi
 if HOME="$T/home" ZISH_FEAT_PATH="$T/feats" "$T/gf" install idxdemo >"$T/oi4" 2>&1; then
     bad "test fixture unexpectedly resolved against the default index"
 else
-    grep -q "github.com/rotkonetworks/zish" "$T/oi4" && ok "no index set -> uses the built-in default index (zero-config)" || bad "default index not used: $(cat "$T/oi4")"
+    grep -q "github.com/cwt/pzish" "$T/oi4" && ok "no index set -> uses the built-in default index (zero-config)" || bad "default index not used: $(cat "$T/oi4")"
 fi
 
 # ---- arch gate: an index entry naming an arch must match this host ----------

@@ -124,9 +124,8 @@ dist-agent:
 # user's index fetch and tarball fetch can never 404 a pinned artifact.
 # Static musl means no host-glibc symbol pinning and no "Exec format error" on
 # another arch — the `arch` field + gf's host-arch filter hand out the right one.
-# Entries are tier "standard": `make dist-all` defaults to cwt/pzish for fork
-# releases, while gf's built-in DEFAULT_FEAT_INDEX currently still points to
-# upstream rotkonetworks/zish until cwt/pzish publishes releases.
+# Entries are tier "standard": both `make dist-all` and gf's built-in
+# DEFAULT_FEAT_INDEX publish to and resolve from cwt/pzish releases.
 REL_REPO ?= cwt/pzish
 REL_TAG  ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0)
 REL_BASE  = https://github.com/$(REL_REPO)/releases/download/$(REL_TAG)

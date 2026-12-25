@@ -49,13 +49,12 @@ const MAX_ARCHIVE = 64 * 1024 * 1024; // download size cap
 const MAX_MANIFEST = 64 * 1024;
 const MAX_NAME = 32;
 
-// The built-in feat index: currently still points to upstream
-// rotkonetworks/zish's release channel (not yet switched to cwt/pzish, which
-// has no releases published yet). `gf install/list/search` resolve against this
-// with zero config; `ZISH_FEAT_INDEX` overrides it. The index URL is the
-// rolling `latest/download` pointer, and each entry pins an IMMUTABLE
+// The built-in feat index: cwt/pzish's own release channel.
+// `gf install/list/search` resolve against this with zero config;
+// `ZISH_FEAT_INDEX` overrides it. The index URL is the rolling
+// `latest/download` pointer, and each entry pins an IMMUTABLE
 // `releases/download/<tag>/…` tarball URL + sha256 (see `make dist-all`).
-const DEFAULT_FEAT_INDEX = "https://github.com/rotkonetworks/zish/releases/latest/download/index.jsonl";
+const DEFAULT_FEAT_INDEX = "https://github.com/cwt/pzish/releases/latest/download/index.jsonl";
 
 // This host's arch, matched against an index entry's optional `arch` field so a
 // multi-arch index hands out the right binary (an entry with no `arch` is
@@ -68,8 +67,7 @@ const HOST_ARCH: []const u8 = switch (builtin.target.cpu.arch) {
 
 /// The feat index to use: the caller's `ZISH_FEAT_INDEX` if set, else the
 /// built-in default. `is_default` is the trust signal — only the built-in
-/// default (currently upstream rotkonetworks/zish's release channel) earns a
-/// standard-tier install; a
+/// default (cwt/pzish's release channel) earns a standard-tier install; a
 /// user-pointed index or a bare URL stays quarantined in extra/.
 fn indexUrl(init: std.process.Init) struct { url: []const u8, is_default: bool } {
     if (feat.env(init.environ_map, "ZISH_FEAT_INDEX")) |u| return .{ .url = u, .is_default = false };
@@ -1812,9 +1810,8 @@ fn run(init: std.process.Init) u8 {
             switch (r.kind) {
                 .tarball => {
                     expected_sha = r.pin;
-                    // A sha-verified tarball from gf's OWN default index (currently
-                    // upstream rotkonetworks/zish's release channel, until cwt/pzish
-                    // publishes releases) installs to standard/, callable at once.
+                    // A sha-verified tarball from gf's OWN default index
+                    // (cwt/pzish's release channel) installs to standard/, callable at once.
                     // A user-pointed ZISH_FEAT_INDEX or a bare `gf <url>` stays
                     // quarantined in extra/ — quarantine protects against
                     // third-party publishers.
