@@ -1632,6 +1632,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash '${VAR@a} reports variable attributes (#117)' \
+    'declare -i -r x=42; echo "${x@a}"; declare -l y=ab; echo "${y@a}"; declare -u z=ab; echo "${z@a}"; export e=1; echo "${e@a}"; arr=(1 2); echo "${arr@a}"; declare -i u; echo "[${u@a}][${undef@a}]"'
 same_as_bash "FUNCNAME stack restored on return (#116)" \
     'inner() { echo "in:$FUNCNAME:${FUNCNAME[1]}"; }; outer() { echo "before:$FUNCNAME"; inner; echo "after:$FUNCNAME"; }; outer; echo "top:$FUNCNAME:${#FUNCNAME[@]}"'
 same_as_bash "[[ =~ ]] quoted RHS matches literally (#115)" \

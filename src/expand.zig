@@ -868,6 +868,21 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     i += 1;
                     while (i < input.len and input[i] != '}') i += 1;
                     if (i < input.len and input[i] == '}') i += 1;
+                    // ${VAR@a}: attribute flags of the variable itself, even
+                    // when it is unset (bash order: a, i, r, x, l, u).
+                    if (op == 'a') {
+                        const base = if (std.mem.indexOfScalar(u8, var_name, '[')) |lb| var_name[0..lb] else var_name;
+                        const attrs = sh.var_attrs.get(base);
+                        if (sh.arrays.contains(base)) try result.append(sh.allocator, 'a');
+                        if (attrs) |a| if (a.integer) try result.append(sh.allocator, 'i');
+                        if (sh.readonly_names.contains(base)) try result.append(sh.allocator, 'r');
+                        if (sh.exported.contains(base)) try result.append(sh.allocator, 'x');
+                        if (attrs) |a| {
+                            if (a.lower) try result.append(sh.allocator, 'l');
+                            if (a.upper) try result.append(sh.allocator, 'u');
+                        }
+                        continue;
+                    }
                     if (var_value) |v| {
                         switch (op) {
                             'Q' => {
@@ -908,7 +923,6 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                                 }
                                 try result.append(sh.allocator, '\'');
                             },
-                            'a' => {}, // TODO: format attribute flags from Shell.var_attrs / readonly_names / exported / arrays
                             else => try result.appendSlice(sh.allocator, v),
                         }
                     }
