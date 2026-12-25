@@ -450,12 +450,15 @@ to `usize` before calling `std.os.linux.errno`.
   - [x] macOS (Apple Silicon and x86_64 if hosted) build + `zig build test` +
         shell smoke + `tests/regress.sh` (accounting for bash 3.2 differences
         or install bash 5 as the reference).
-    - Added `macos` matrix job (`macos-15` arm64, `macos-15-intel` x86_64) that
-      installs Homebrew bash 5 + coreutils (`timeout`), builds
-      `-Dfeats=all`, runs `zig build test`, shell/feat smoke checks, and
-      `tests/regress.sh` with `BASH_BIN` pinned to Homebrew bash. Native macOS
-      arm64 and Intel CI jobs are green (interactive PTY suite and prebuilt
-      macOS release binaries remain Linux-only in CI; arm64 PTY verified manually).
+    - Added `macos` native job (`macos-15-intel` x86_64) that installs Homebrew
+      bash 5 + coreutils (`timeout`), builds `-Dfeats=all`, runs
+      `zig build test`, shell/feat smoke checks, and `tests/regress.sh` with
+      `BASH_BIN` pinned to Homebrew bash, plus a best-effort `macos-arm64` job
+      on main pushes (GitHub's hosted arm64 runner quota is too small to gate
+      on; set `MACOS_ARM64_RUNNER` to a self-hosted Apple Silicon runner to make
+      arm64 blocking). `aarch64-macos` is cross-built with all feats in CI
+      (interactive PTY suite and prebuilt macOS release binaries remain
+      Linux-only in CI; arm64 PTY verified manually).
   - [x] FreeBSD, OpenBSD, NetBSD build + `zig build test` + smoke/regress.
     - Added pinned `vmactions/{freebsd,openbsd,netbsd}-vm` jobs (full commit
       SHAs) with package prepare steps and `scripts/ci-bsd.sh`, which downloads
@@ -483,9 +486,10 @@ to `usize` before calling `std.os.linux.errno`.
       portable executable-path resolution. No non-Linux release artifacts yet.
   - [x] Update `README.md` portability table and `pzish.1` with native CI
         status and per-target caveats.
-    - Native macOS (`macos-15`, `macos-15-intel`) and FreeBSD/OpenBSD/NetBSD
-      VM CI jobs are green; README rows are updated to Supported with honest
-      notes that PTY tests and prebuilt release binaries remain Linux-only.
+    - Native macOS Intel (`macos-15-intel`) and FreeBSD/OpenBSD/NetBSD VM CI
+      jobs are green, with `aarch64-macos` cross-built and a best-effort native
+      arm64 job; README rows are updated to Supported with honest notes that
+      PTY tests and prebuilt release binaries remain Linux-only.
       `pzish.1` documents the per-target profile backends and fail-closed
       behavior.
 - [x] Verify docs examples (`docs/agents.md`, `docs/security.md`,
@@ -520,8 +524,8 @@ explaining that no kernel sandbox backend can enforce the request.
     file-write*`, then re-allow exact write roots + non-persistent device
     literals), escapes/rejects control bytes in paths, applies via
     `sandbox_init` with error cleanup, and fails closed on any profile error.
-    Profile-builder tests compile on macOS; the native macOS CI jobs
-    (`macos-15`, `macos-15-intel`) are green running the regress
+    Profile-builder tests compile on macOS; the native macOS Intel CI job
+    (`macos-15-intel`) is green running the regress
     readonly/workdir/allow-write sandbox subtests.
 - [x] OpenBSD: `pledge` + `unveil` backend, fail-closed on unsupported kernels.
   - `sandbox_openbsd.zig` unveils `/` read+exec plus device sinks,

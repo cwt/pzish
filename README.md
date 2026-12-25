@@ -18,15 +18,15 @@ compile-only targets remain in development or planned (see
 | Platform | Status | Milestone / notes |
 | --- | --- | --- |
 | Linux (`x86_64`, `aarch64`) | Supported | Full suite (`zig build test -Dfeats=all`, `regress.sh`, `pty_test.py`, `bench.sh`) on Zig 0.16.0 and 0.17.x; Landlock + seccomp sandbox |
-| macOS (`aarch64`, `x86_64`) | Supported | Native `macos-15` (arm64 & Intel) CI green (`zig build test -Dfeats=all`, smoke, `regress.sh` with Homebrew bash 5); Seatbelt sandbox backend (interactive PTY suite and prebuilt release binaries remain Linux-only in CI; arm64 PTY verified manually) |
+| macOS (`aarch64`, `x86_64`) | Supported | Native `macos-15-intel` CI green and `aarch64-macos` cross-built with all feats; best-effort native arm64 job on main pushes (GitHub's arm64 runner quota is limited — set repo variable `MACOS_ARM64_RUNNER` to a self-hosted Apple Silicon runner for blocking arm64 CI); Seatbelt sandbox backend (interactive PTY suite and prebuilt release binaries remain Linux-only in CI; arm64 PTY verified manually) |
 | FreeBSD (`x86_64`) | Supported | Native FreeBSD 15.2 VM CI green (`zig build test -Dfeats=all`, smoke, `regress.sh`); restrictive profiles fail closed (Capsicum cannot express path-write roots for arbitrary children); PTY suite not yet in VM CI |
 | OpenBSD (`x86_64`, `aarch64` cross-build) | Supported | Native OpenBSD 7.8 VM CI green (`zig build test -Dfeats=all`, smoke, `regress.sh`); `unveil`+`pledge` `readonly` backend implemented, `workdir`/`--allow-write` fail closed (unveil resets on exec); PTY suite not yet in VM CI |
 | NetBSD (`x86_64`) | Supported | Native NetBSD 10.0 VM CI green (`zig build test -Dfeats=all`, smoke, `regress.sh`); restrictive profiles fail closed (`Unsupported`, no native path-write backend); PTY suite not yet in VM CI |
 
-CI runs native macOS build/unit/smoke/regress jobs on Apple Silicon and Intel
-runners, FreeBSD/OpenBSD/NetBSD VM jobs, and a six-target cross-build matrix
-(all green); interactive PTY tests and prebuilt release binaries currently run
-on Linux only. Kernel `--profile` sandboxing uses Landlock+seccomp on Linux,
+CI runs native macOS build/unit/smoke/regress jobs on the Intel runner, a
+best-effort Apple Silicon job on main pushes, FreeBSD/OpenBSD/NetBSD VM jobs,
+and a six-target cross-build matrix (all green); interactive PTY tests and
+prebuilt release binaries currently run on Linux only. Kernel `--profile` sandboxing uses Landlock+seccomp on Linux,
 Seatbelt on macOS, and unveil+pledge (read-only) on OpenBSD; FreeBSD/NetBSD and
 unsupported profiles fail closed rather than running unrestricted.
 
