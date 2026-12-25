@@ -1241,6 +1241,20 @@ def _(sh):
         small.close()
 
 
+@test("ZISH_CODEPOINT_WIDTHS overrides SARA AM width (#127)")
+def _(sh):
+    plain = Shell(env_extra={"PS1": "กำX> "}, cols=6, rows=6)
+    try:
+        assert "กำX> " in plain.read(quiet_for=0.3, timeout=3.0)
+    finally:
+        plain.close()
+    wide = Shell(env_extra={"PS1": "กำX> ", "ZISH_CODEPOINT_WIDTHS": "U+0E33=2"}, cols=6, rows=6)
+    try:
+        assert "ก.. " in wide.read(quiet_for=0.3, timeout=3.0)
+    finally:
+        wide.close()
+
+
 @test("Thai cluster cursor editing does not split combining vowels (#126)")
 def _(sh):
     sh.send("echo กั")

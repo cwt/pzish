@@ -9,9 +9,11 @@ const arith = @import("arith.zig");
 const compat = @import("compat.zig");
 const trace = @import("trace.zig");
 const session = @import("session.zig");
+const unicode = @import("unicode.zig");
 
 pub fn main(init: std.process.Init) void {
     compat.setIo(init.io);
+    if (init.environ_map.get("ZISH_CODEPOINT_WIDTHS")) |spec| unicode.setWidthOverrides(spec);
     trace.init();
     const allocator = init.gpa;
 

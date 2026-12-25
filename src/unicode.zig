@@ -3,8 +3,8 @@
 //!
 //! Display-width tables and the deduplicated 2-level BMP lookup table are
 //! adapted from szn's char_width.zig; ANSI-aware width/truncation helpers are
-//! adapted from szn's status.zig. Zero heap allocations, zero mutable globals
-//! (shares escape skipping with `sanitize.zig`).
+//! adapted from szn's status.zig. Zero heap allocations; the only mutable
+//! state is the optional startup `ZISH_CODEPOINT_WIDTHS` override table.
 
 const std = @import("std");
 const thai = @import("thai.zig");
@@ -199,7 +199,33 @@ const suppl_wide_ranges = wide_ranges[supplStartIndex(&wide_ranges)..];
 const suppl_emoji_ranges = emoji_presentation_ranges[supplStartIndex(&emoji_presentation_ranges)..];
 
 /// Terminal cell width (0, 1, or 2) of a Unicode scalar value.
+const WidthOverride = struct { cp: u21, width: u2 };
+var width_overrides: [8]WidthOverride = undefined;
+var override_count: usize = 0;
+
+/// Parse `ZISH_CODEPOINT_WIDTHS` (comma-separated `U+XXXX=W` entries, W in
+/// 0..2) once at startup. Used for terminals that shape a codepoint wider than
+/// Unicode EAW predicts (e.g. `U+0E33=2` for Thai SARA AM on Kitty 0.49+).
+/// Malformed entries are ignored; passing an empty string clears overrides.
+pub fn setWidthOverrides(spec: []const u8) void {
+    override_count = 0;
+    var it = std.mem.splitScalar(u8, spec, ',');
+    while (it.next()) |raw_entry| {
+        if (override_count >= width_overrides.len) break;
+        const entry = std.mem.trim(u8, raw_entry, " \t\r\n");
+        if (!std.mem.startsWith(u8, entry, "U+") and !std.mem.startsWith(u8, entry, "u+")) continue;
+        const eq = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
+        const cp = std.fmt.parseInt(u21, entry[2..eq], 16) catch continue;
+        const width = std.fmt.parseInt(u2, entry[eq + 1 ..], 10) catch continue;
+        width_overrides[override_count] = .{ .cp = cp, .width = width };
+        override_count += 1;
+    }
+}
+
 pub fn charWidth(cp: u21) u2 {
+    for (width_overrides[0..override_count]) |o| {
+        if (o.cp == cp) return o.width;
+    }
     // Fast path: ASCII printable + Latin-1 Supplement (0 memory loads).
     if (cp < 0x0300) {
         // Zero-width controls are C0 (0x00..0x1F) plus DEL and C1 (0x7F..0x9F).
@@ -1158,4 +1184,16 @@ test "displayWidth, visibleWidthAnsi, and truncation helpers" {
     try std.testing.expectEqual(@as(usize, 0), truncatePrefix("🇹🇭", 1).byte_len);
     try std.testing.expectEqual(@as(usize, 0), truncatePrefix("❤️", 1).byte_len);
     try std.testing.expectEqual(@as(usize, 0), truncatePrefix("\u{0301}中", 1).byte_len);
+}
+
+test "ZISH_CODEPOINT_WIDTHS overrides SARA AM display width" {
+    defer setWidthOverrides("");
+    try std.testing.expectEqual(@as(u2, 1), charWidth(0x0E33));
+    try std.testing.expectEqual(@as(usize, 2), displayWidth("กำ"));
+    setWidthOverrides("U+0E33=2,U+0EB3=2");
+    try std.testing.expectEqual(@as(u2, 2), charWidth(0x0E33));
+    try std.testing.expectEqual(@as(u2, 2), charWidth(0x0EB3));
+    try std.testing.expectEqual(@as(usize, 3), displayWidth("กำ"));
+    setWidthOverrides("bad,U+0E33=9"); // malformed entries ignored
+    try std.testing.expectEqual(@as(u2, 1), charWidth(0x0E33));
 }
