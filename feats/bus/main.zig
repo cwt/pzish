@@ -288,40 +288,42 @@ fn lessThanName(_: void, a: []const u8, b: []const u8) bool {
 /// could not be read/parsed (in which case `cmdRead` does not advance `last`).
 /// `--json` emits the bytes exactly as stored: a consumer that speaks JSON pays
 /// no re-encoding and loses no precision.
-fn printMessage(arena: std.mem.Allocator, io: std.Io, path: []const u8, json: bool, want_thread: ?[]const u8) bool {
-    const raw = feat.readFile(arena, io, path, MAX_RECORD) catch return false;
+const PrintResult = enum { printed, filtered, corrupt };
 
-    const parsed = std.json.parseFromSlice(std.json.Value, arena, raw, .{}) catch return false;
+fn printMessage(arena: std.mem.Allocator, io: std.Io, path: []const u8, json: bool, want_thread: ?[]const u8) PrintResult {
+    const raw = feat.readFile(arena, io, path, MAX_RECORD) catch return .corrupt;
+
+    const parsed = std.json.parseFromSlice(std.json.Value, arena, raw, .{}) catch return .corrupt;
     defer parsed.deinit();
     const obj = switch (parsed.value) {
         .object => |o| o,
-        else => return false,
+        else => return .corrupt,
     };
     const thread = switch (obj.get("thread") orelse .null) {
         .string => |s| s,
         else => "",
     };
     if (want_thread) |w| {
-        if (!std.mem.eql(u8, w, thread)) return false;
+        if (!std.mem.eql(u8, w, thread)) return .filtered;
     }
-    if (json) return feat.out(io, raw);
+    if (json) return if (feat.out(io, raw)) .printed else .corrupt;
 
-    const ts: i64 = switch (obj.get("ts") orelse return false) {
+    const ts: i64 = switch (obj.get("ts") orelse return .corrupt) {
         .integer => |n| n,
-        else => return false,
+        else => return .corrupt,
     };
-    const from = switch (obj.get("from") orelse return false) {
+    const from = switch (obj.get("from") orelse return .corrupt) {
         .string => |s| s,
         else => "",
     };
-    const text = switch (obj.get("text") orelse return false) {
+    const text = switch (obj.get("text") orelse return .corrupt) {
         .string => |s| s,
         else => "",
     };
     // <ts>\t<from>\t<thread>\t<text>, split on the first three tabs. The thread
     // column is empty for an unthreaded message but always present, so the
     // column count never changes and `text` may contain tabs freely.
-    return feat.print(io, "{d}\t{s}\t{s}\t{s}\n", .{ ts, from, thread, text });
+    return if (feat.print(io, "{d}\t{s}\t{s}\t{s}\n", .{ ts, from, thread, text })) .printed else .corrupt;
 }
 
 fn cmdRead(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
@@ -396,8 +398,12 @@ fn cmdRead(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator, io
             }
             var pb: [std.fs.max_path_bytes]u8 = undefined;
             const path = std.fmt.bufPrint(&pb, "{s}/{s}", .{ cdir, name }) catch continue;
-            if (!printMessage(arena, io, path, json, want_thread)) continue;
-            last = name;
+            // Advance past messages filtered out by --thread too, so --print-cursor
+            // reports the high-water mark and --follow does not rescan them.
+            switch (printMessage(arena, io, path, json, want_thread)) {
+                .printed, .filtered => last = name,
+                .corrupt => {},
+            }
         }
         if (last) |l| cursor = l;
         if (!follow) break;

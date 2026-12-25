@@ -138,6 +138,23 @@ else
     bad "--print-cursor writes the cursor to stderr only (err='$(cat "$T/err")' want '$CLAST')"
 fi
 
+# --- --thread advances the cursor past filtered-out messages (#122) ---
+"$B" pub thchan --from alice --thread t1 "msg1" >/dev/null
+"$B" pub thchan --from alice --thread t2 "msg2" >/dev/null
+LAST=$(ls "$T/.zish/bus/thchan" | sort | tail -1)
+"$B" read thchan --thread t1 --print-cursor >"$T/out" 2>"$T/err"
+if [ "$(cat "$T/err")" = "$LAST" ] && [ "$(grep -c 'msg1' "$T/out")" = 1 ]; then
+    ok "--thread print-cursor advances to latest inspected message"
+else
+    bad "--thread print-cursor (err='$(cat "$T/err")' want '$LAST')"
+fi
+"$B" read thchan --thread t3 --print-cursor >"$T/out" 2>"$T/err"
+if [ "$(cat "$T/err")" = "$LAST" ] && [ ! -s "$T/out" ]; then
+    ok "--thread with no matches still advances cursor"
+else
+    bad "--thread with no matches (err='$(cat "$T/err")' want '$LAST')"
+fi
+
 printf '\n'
 if [ "$fail" -eq 0 ]; then
     printf '\033[32mALL GREEN\033[0m — %d passed\n\n' "$pass"; exit 0
