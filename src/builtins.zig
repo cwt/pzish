@@ -1342,8 +1342,8 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
             nt.lflag.ECHO = !silent;
             nt.lflag.ISIG = true; // Ctrl+C can abort the read
             nt.iflag.ICRNL = true; // Enter (CR) arrives as LF
-            nt.cc[@intFromEnum(compat.posix.V.MIN)] = 1;
-            nt.cc[@intFromEnum(compat.posix.V.TIME)] = 0;
+            nt.cc[compat.posix.VMIN] = 1;
+            nt.cc[compat.posix.VTIME] = 0;
             compat.posix.tcsetattr(stdin_fd, .NOW, nt) catch {};
         }
     }

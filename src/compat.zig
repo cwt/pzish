@@ -186,6 +186,11 @@ pub const posix = struct {
     pub const sigprocmask = std.posix.sigprocmask;
     pub const sigemptyset = std.posix.sigemptyset;
     pub const termios = std.posix.termios;
+    // `std.posix.V` (std.c.V) has no DragonFly arm in Zig 0.16/0.17 and
+    // resolves to void there; DragonFly's <sys/_termios.h> defines VMIN=16
+    // and VTIME=17 (same positions as FreeBSD/OpenBSD).
+    pub const VMIN: usize = if (builtin.os.tag == .dragonfly) 16 else @intFromEnum(std.posix.V.MIN);
+    pub const VTIME: usize = if (builtin.os.tag == .dragonfly) 17 else @intFromEnum(std.posix.V.TIME);
     // Terminal attributes: raw TCGETS/TCSETS ioctls on Linux (never glibc), libc tcgetattr/tcsetattr elsewhere.
     // Zig 0.17's std.c.termios on Linux is the 44-byte *kernel* struct, but
     // glibc's tcgetattr fills its own 60-byte struct termios: linking libc
@@ -1317,7 +1322,7 @@ test "compat spawn probe: pgid, request_resource_usage_statistics and kill" {
     // A non-null rusage above already proves wait4 filled it. Some BSD VMs
     // have been seen returning ru_maxrss == 0 for a trivial exiting child;
     // assert the count only where the kernel accounting is stable.
-    if (builtin.os.tag != .freebsd and builtin.os.tag != .netbsd and builtin.os.tag != .openbsd) {
+    if (builtin.os.tag != .freebsd and builtin.os.tag != .netbsd and builtin.os.tag != .openbsd and builtin.os.tag != .dragonfly) {
         try std.testing.expect(rss > 0);
     }
 

@@ -1324,8 +1324,8 @@ pub fn rawTermios(base: posix.termios) posix.termios {
     t.lflag.ISIG = false;
     t.iflag.ICRNL = false;
     t.iflag.IXON = false;
-    t.cc[@intFromEnum(posix.V.MIN)] = 1;
-    t.cc[@intFromEnum(posix.V.TIME)] = 0;
+    t.cc[compat.posix.VMIN] = 1;
+    t.cc[compat.posix.VTIME] = 0;
     return t;
 }
 
