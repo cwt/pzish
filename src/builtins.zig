@@ -1191,13 +1191,20 @@ const Utf8CharRead = struct {
     hit_delim: bool,
 };
 
-/// Read one UTF-8 character (or invalid byte sequence) for `read -n`, stopping
-/// before '\n' so a truncated UTF-8 lead byte never swallows the next line.
-fn readUtf8Char(fd: compat.posix.fd_t, timeout_secs: ?u32, timeout_ms: i32, out: *[4]u8) ReadByteError!?Utf8CharRead {
+/// Read one UTF-8 character (or invalid byte sequence) for `read -n`/`-N`.
+/// When `keep_delim` is true (`-N`), '\n' is a character like any other;
+/// otherwise (`-n`) it ends the read without being consumed.
+fn readUtf8Char(fd: compat.posix.fd_t, timeout_secs: ?u32, timeout_ms: i32, keep_delim: bool, out: *[4]u8) ReadByteError!?Utf8CharRead {
     var b: [1]u8 = undefined;
     const n = try readOneByte(fd, timeout_secs, timeout_ms, &b);
     if (n == 0) return null;
-    if (b[0] == '\n') return .{ .len = 0, .hit_delim = true };
+    if (b[0] == '\n') {
+        if (keep_delim) {
+            out[0] = '\n';
+            return .{ .len = 1, .hit_delim = false };
+        }
+        return .{ .len = 0, .hit_delim = true };
+    }
     out[0] = b[0];
     if (b[0] < 0x80) return .{ .len = 1, .hit_delim = false };
     // Reject illegal UTF-8 lead bytes (continuation bytes, C0/C1 overlong
@@ -1209,7 +1216,10 @@ fn readUtf8Char(fd: compat.posix.fd_t, timeout_secs: ?u32, timeout_ms: i32, out:
     while (len < expected) {
         const n2 = try readOneByte(fd, timeout_secs, timeout_ms, &b);
         if (n2 == 0) return .{ .len = len, .hit_delim = false };
-        if (b[0] == '\n') return .{ .len = len, .hit_delim = true };
+        if (b[0] == '\n') {
+            if (keep_delim) return .{ .len = len, .hit_delim = false };
+            return .{ .len = len, .hit_delim = true };
+        }
         out[len] = b[0];
         len += 1;
         if ((b[0] & 0xC0) != 0x80) return .{ .len = len, .hit_delim = false };
@@ -1222,7 +1232,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     var prompt: ?[]const u8 = null;
     var timeout_secs: ?u32 = null;
     var nchars: ?usize = null;
-    var exact_chars: ?usize = null; // -N: read exactly N bytes, keeping delimiters
+    var exact_chars: ?usize = null; // -N: read exactly N UTF-8 chars, keeping delimiters
     var delim: u8 = '\n';
     var array_var: ?[]const u8 = null; // -a NAME
     var silent = false;
@@ -1380,29 +1390,28 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
 
     if (!used_fast) {
         if (exact_chars) |limit| {
-            // -N reads exactly `limit` bytes (raw readOneByte, not UTF-8 chars), preserving delimiters.
-            var count: usize = 0;
-            while (count < limit) {
-                var b: [1]u8 = undefined;
-                const n = readOneByte(stdin_fd, timeout_secs, timeout_ms, &b) catch return 1;
-                if (n == 0) {
+            // -N reads exactly `limit` UTF-8 characters, preserving delimiters.
+            var chars_read: usize = 0;
+            while (chars_read < limit) {
+                var ch: [4]u8 = undefined;
+                const r = (readUtf8Char(stdin_fd, timeout_secs, timeout_ms, true, &ch) catch return 1) orelse {
                     hit_eof = true;
                     break;
-                }
-                try line_buf.append(shell.allocator, b[0]);
-                count += 1;
+                };
+                try line_buf.appendSlice(shell.allocator, ch[0..r.len]);
+                chars_read += 1;
             }
         } else if (nchars) |limit| {
             var chars_read: usize = 0;
             while (chars_read < limit) {
                 var ch: [4]u8 = undefined;
-                const r = (readUtf8Char(stdin_fd, timeout_secs, timeout_ms, &ch) catch return 1) orelse {
+                const r = (readUtf8Char(stdin_fd, timeout_secs, timeout_ms, false, &ch) catch return 1) orelse {
                     hit_eof = true;
                     break;
                 };
                 if (r.len == 0 and r.hit_delim) break;
                 if (!raw and r.len == 1 and ch[0] == '\\') {
-                    const r2 = (readUtf8Char(stdin_fd, timeout_secs, timeout_ms, &ch) catch return 1) orelse {
+                    const r2 = (readUtf8Char(stdin_fd, timeout_secs, timeout_ms, false, &ch) catch return 1) orelse {
                         hit_eof = true;
                         break;
                     };
