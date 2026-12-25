@@ -5122,24 +5122,54 @@ pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !
     }
     try savePositionals(shell, &saved);
     try installPositionals(shell, args);
-    // FUNCNAME[0] names the active function (NOTE: previous FUNCNAME is currently fetched/freed in defer rather than restored).
-    const saved_funcname = shell.variables.fetchRemove("FUNCNAME");
-    defer {
-        if (saved_funcname) |old| {
-            shell.allocator.free(old.key);
-            shell.allocator.free(old.value);
-        }
+    // FUNCNAME is a call stack: FUNCNAME[0] is the active function, followed
+    // by its callers; $FUNCNAME is FUNCNAME[0]. Save the caller's scalar or
+    // array state (if any) and restore it on return, removing FUNCNAME when
+    // returning to top level.
+    const SavedFuncname = struct {
+        scalar: ?struct { key: []const u8, value: []const u8 } = null,
+        array: ?struct { key: []const u8, arr: Shell.Array } = null,
+    };
+    var saved_funcname: SavedFuncname = .{};
+    if (shell.arrays.fetchRemove("FUNCNAME")) |old| {
+        saved_funcname.array = .{ .key = old.key, .arr = old.value };
     }
-    const fk = shell.allocator.dupe(u8, "FUNCNAME") catch null;
-    const fv = shell.allocator.dupe(u8, name) catch null;
-    if (fk != null and fv != null) {
-        shell.variables.put(fk.?, fv.?) catch {
-            shell.allocator.free(fk.?);
-            shell.allocator.free(fv.?);
+    if (shell.variables.fetchRemove("FUNCNAME")) |old| {
+        saved_funcname.scalar = .{ .key = old.key, .value = old.value };
+    }
+    defer {
+        if (shell.variables.fetchRemove("FUNCNAME")) |cur| {
+            shell.allocator.free(cur.key);
+            shell.allocator.free(cur.value);
+        }
+        if (shell.arrays.fetchRemove("FUNCNAME")) |cur| {
+            shell.allocator.free(cur.key);
+            var arr = cur.value;
+            arr.deinit();
+        }
+        if (saved_funcname.array) |s| shell.arrays.put(s.key, s.arr) catch {
+            shell.allocator.free(s.key);
+            var arr = s.arr;
+            arr.deinit();
         };
-    } else {
-        if (fk) |k| shell.allocator.free(k);
-        if (fv) |v| shell.allocator.free(v);
+        if (saved_funcname.scalar) |s| shell.variables.put(s.key, s.value) catch {
+            shell.allocator.free(s.key);
+            shell.allocator.free(s.value);
+        };
+    }
+    {
+        var stack: std.ArrayList([]const u8) = .empty;
+        defer stack.deinit(shell.allocator);
+        try stack.append(shell.allocator, name);
+        if (saved_funcname.array) |s| {
+            for (s.arr.slots.items) |slot| {
+                if (slot) |v| try stack.append(shell.allocator, v);
+            }
+        } else if (saved_funcname.scalar) |s| {
+            try stack.append(shell.allocator, s.value);
+        }
+        try shell.setArray("FUNCNAME", stack.items);
+        try setShellVar(shell, "FUNCNAME", name);
     }
     shell.function_depth += 1;
     defer shell.function_depth -= 1;

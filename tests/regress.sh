@@ -1632,6 +1632,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash "FUNCNAME stack restored on return (#116)" \
+    'inner() { echo "in:$FUNCNAME:${FUNCNAME[1]}"; }; outer() { echo "before:$FUNCNAME"; inner; echo "after:$FUNCNAME"; }; outer; echo "top:$FUNCNAME:${#FUNCNAME[@]}"'
 same_as_bash "[[ =~ ]] quoted RHS matches literally (#115)" \
     'p="a.c"; [[ "axc" =~ "a.c" ]] && echo q_match || echo q_nomatch; [[ "a.c" =~ "a.c" ]] && echo lit_match || echo lit_nomatch; [[ "axc" =~ "a"$p ]] && echo mix_match || echo mix_nomatch; [[ "axc" =~ "$p" ]] && echo varq_match || echo varq_nomatch; [[ "axc" =~ $p ]] && echo varu_match || echo varu_nomatch; [[ "a.c" =~ a\.c ]] && echo esc_match || echo esc_nomatch; [[ "a.c" =~ "a\.c" ]] && echo qesc_match || echo qesc_nomatch'
 same_as_bash_utf8 "read -N counts UTF-8 characters (#114)" \
