@@ -1632,6 +1632,12 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash '-- end-of-options across builtins (#131)' \
+    'type -- cd; type -t -- cd; hash -- ls; alias -- zz=echo; alias zz; unalias -- zz; echo DONE; source -- /dev/null; echo OK; shift -- 0; echo OK; wait --; echo OK; builtin -- echo OK; command -- echo OK; pushd -- /tmp >/dev/null && echo OK'
+same_as_bash 'trap -- and trap -p -- (#131)' \
+    "trap -- 'echo T' EXIT; trap 'echo U' EXIT; trap -p -- EXIT"
+same_as_bash 'read -- terminator keeps next variable name (#132)' \
+    'read -- x <<< "v"; echo "[$x]"; read -r -- y <<< "w"; echo "[$y]"'
 same_as_bash 'eval -- strips end-of-options and DEBUG trap does not recurse (#129)' \
     'eval -- "echo EVAL_OK"; eval -- -- "echo hi"; trap "echo DEBUG" DEBUG; f() { echo IN_F; }; f; echo done; trap "echo T; false" DEBUG; echo hi'
 same_as_bash 'bare $arr expands to first element (#128)' \

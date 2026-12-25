@@ -438,7 +438,9 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
         return 1;
     }
 
-    if (args.len < 2) {
+    var path_start: usize = 1;
+    if (path_start < args.len and std.mem.eql(u8, args[path_start], "--")) path_start += 1;
+    if (path_start >= args.len) {
         if (dir_stack.items.len == 0) {
             try shell.stdout().writeAll("pushd: no other directory\n");
             return 1;
@@ -459,7 +461,7 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
         return 0;
     }
 
-    const path = args[1];
+    const path = args[path_start];
     compat.posix.chdir(path) catch {
         try shell.stderr().print("pushd: {s}: no such directory\n", .{path});
         return 1;
@@ -1300,7 +1302,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
         } else if (std.mem.eql(u8, arg, "-r")) {
             raw = true;
         } else if (std.mem.eql(u8, arg, "--")) {
-            i += 1;
+            varnames_start = i + 1;
             break;
         } else {
             break; // not an option, must be varname
@@ -2010,8 +2012,10 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn shift(shell: *Shell, args: []const []const u8) !u8 {
-    const n: usize = if (args.len > 1)
-        std.fmt.parseInt(usize, args[1], 10) catch 1
+    var start: usize = 1;
+    if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
+    const n: usize = if (start < args.len)
+        std.fmt.parseInt(usize, args[start], 10) catch 1
     else
         1;
 
@@ -2132,7 +2136,8 @@ fn getopts(shell: *Shell, args: []const []const u8) !u8 {
 // ============ alias builtins ============
 
 fn alias(shell: *Shell, args: []const []const u8) !u8 {
-    const start: usize = if (args.len > 1 and std.mem.eql(u8, args[1], "-p")) 2 else 1;
+    const start: usize = if (args.len > 1 and
+        (std.mem.eql(u8, args[1], "-p") or std.mem.eql(u8, args[1], "--"))) 2 else 1;
     if (start >= args.len) {
         var iter = shell.aliases.iterator();
         while (iter.next()) |entry| {
@@ -2178,7 +2183,9 @@ fn alias(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn unalias(shell: *Shell, args: []const []const u8) !u8 {
-    for (args[1..]) |arg| {
+    var start: usize = 1;
+    if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
+    for (args[start..]) |arg| {
         if (shell.aliases.fetchRemove(arg)) |old| {
             shell.allocator.free(old.key);
             shell.allocator.free(old.value);
@@ -2191,11 +2198,13 @@ fn unalias(shell: *Shell, args: []const []const u8) !u8 {
 // ============ source/eval/exec ============
 
 fn source(shell: *Shell, args: []const []const u8) !u8 {
-    if (args.len < 2) {
+    var start: usize = 1;
+    if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
+    if (start >= args.len) {
         try shell.stdout().print("{s}: filename argument required\n", .{args[0]});
         return 1;
     }
-    const filename = args[1];
+    const filename = args[start];
 
     const file = std.Io.Dir.cwd().openFile(compat.io(), filename, .{}) catch {
         try shell.stderr().print("{s}: {s}: No such file or directory\n", .{ args[0], filename });
@@ -2221,10 +2230,10 @@ fn source(shell: *Shell, args: []const []const u8) !u8 {
         for (saved.items) |s| shell.allocator.free(s);
         saved.deinit(shell.allocator);
     }
-    const have_args = args.len > 2;
+    const have_args = args.len > start + 1;
     if (have_args) {
         try eval_mod.savePositionals(shell, &saved);
-        try eval_mod.installPositionals(shell, args[2..]);
+        try eval_mod.installPositionals(shell, args[start + 1 ..]);
     }
     defer if (have_args) eval_mod.restorePositionals(shell, saved.items);
 
@@ -2338,6 +2347,10 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
     var type_only = false;
     var i: usize = 1;
     while (i < args.len and args[i].len > 1 and args[i][0] == '-') : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--")) {
+            i += 1;
+            break;
+        }
         for (args[i][1..]) |f| switch (f) {
             'a' => show_all = true,
             't' => type_only = true,
@@ -2379,7 +2392,7 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
             found = true;
             if (type_only) try shell.stdout().writeAll("builtin\n")
             else try shell.stdout().print("{s} is a shell builtin\n", .{name});
-            if (type_only and !show_all) break;
+            if (!show_all) break;
         }
         if (shell.lookupCommand(name)) |path| {
             found = true;
@@ -2501,7 +2514,9 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn hash(shell: *Shell, args: []const []const u8) !u8 {
-    if (args.len < 2) {
+    var start: usize = 1;
+    if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
+    if (start >= args.len) {
         if (shell.path_cache.count() == 0) {
             try shell.stdout().writeAll("hash: hash table empty\n");
             return 0;
@@ -2514,7 +2529,7 @@ fn hash(shell: *Shell, args: []const []const u8) !u8 {
         return 0;
     }
 
-    const arg = args[1];
+    const arg = args[start];
     if (std.mem.eql(u8, arg, "-r")) {
         var iter = shell.path_cache.iterator();
         while (iter.next()) |entry| {
@@ -2529,7 +2544,7 @@ fn hash(shell: *Shell, args: []const []const u8) !u8 {
     // (bash). Scripts probe with `if hash rg 2>/dev/null`: printing the path
     // to stdout, or returning 0 for a miss, breaks that idiom.
     var status: u8 = 0;
-    for (args[1..]) |name| {
+    for (args[start..]) |name| {
         if (shell.lookupCommand(name) == null) {
             try shell.stderr().print("hash: {s}: not found\n", .{name});
             status = 1;
@@ -2678,15 +2693,17 @@ fn bg(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn wait(shell: *Shell, args: []const []const u8) !u8 {
-    if (args.len > 1 and std.mem.eql(u8, args[1], "-n")) {
+    var start: usize = 1;
+    if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
+    if (start < args.len and std.mem.eql(u8, args[start], "-n")) {
         const result = compat.posix.waitpid(-1, 0);
         if (result.pid <= 0) return 127;
         shell.job_table.markProcessStatus(result.pid, result.status);
         return @import("jobs.zig").JobTable.decodeStatus(result.status).code;
     }
-    if (args.len > 1) {
+    if (start < args.len) {
         // Wait for specific job/pid
-        const spec = args[1];
+        const spec = args[start];
         var pid: compat.posix.pid_t = 0;
 
         if (spec.len > 0 and spec[0] == '%') {
@@ -2722,17 +2739,20 @@ fn wait(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn kill(shell: *Shell, args: []const []const u8) !u8 {
-    if (args.len < 2) {
+    var start: usize = 1;
+    const end_of_options = start < args.len and std.mem.eql(u8, args[start], "--");
+    if (end_of_options) start += 1;
+    if (start >= args.len) {
         try shell.stderr().writeAll("kill: usage: kill [-signal] pid\n");
         return 1;
     }
 
     var sig: u8 = 15; // SIGTERM default
-    var pid_start: usize = 1;
+    var pid_start: usize = start;
 
     // -l lists signal names, derived from the one authoritative Signal enum
     // (shared with `trap`) so the list can never drift from what's accepted.
-    if (std.mem.eql(u8, args[1], "-l")) {
+    if (std.mem.eql(u8, args[start], "-l")) {
         inline for (@import("compat.zig").enumFields(Shell.TrapTable.Signal), 0..) |f, i| {
             if (i > 0) try shell.stdout().writeByte(' ');
             try shell.stdout().writeAll(f.name);
@@ -2742,15 +2762,16 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     // -SIG / -NN: resolve through the same Signal.fromName `trap` uses, so every
-    // name (USR1, WINCH, SIGHUP, …) and number works, not a hand-picked seven.
-    if (args[1][0] == '-') {
-        const sig_str = args[1][1..];
+    // name (USR1, WINCH, SIGHUP, …) and number works. After `--`, a leading `-`
+    // is a negative pid (process group), never a signal.
+    if (!end_of_options and args[start][0] == '-') {
+        const sig_str = args[start][1..];
         const parsed = Shell.TrapTable.Signal.fromName(sig_str) orelse {
             try shell.stderr().print("kill: {s}: invalid signal specification\n", .{sig_str});
             return 1;
         };
         sig = @intFromEnum(parsed);
-        pid_start = 2;
+        pid_start = start + 1;
     }
 
     for (args[pid_start..]) |pid_str| {
@@ -2852,6 +2873,10 @@ fn disown(shell: *Shell, args: []const []const u8) !u8 {
     // Parse flags
     while (job_specs_start < args.len) {
         const arg = args[job_specs_start];
+        if (std.mem.eql(u8, arg, "--")) {
+            job_specs_start += 1;
+            break;
+        }
         if (arg.len > 0 and arg[0] == '-') {
             for (arg[1..]) |c| {
                 switch (c) {
@@ -2942,7 +2967,9 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
 
     // trap -p [signals...] - print traps for specific signals
     if (args.len >= 2 and std.mem.eql(u8, args[1], "-p")) {
-        if (args.len == 2) {
+        var sig_start: usize = 2;
+        if (sig_start < args.len and std.mem.eql(u8, args[sig_start], "--")) sig_start += 1;
+        if (sig_start >= args.len) {
             // print all traps (same as no args)
             inline for (@import("compat.zig").enumFields(TrapTable.Signal)) |field| {
                 const sig: TrapTable.Signal = @enumFromInt(field.value);
@@ -2952,7 +2979,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
             }
         } else {
             // print specific signals
-            for (args[2..]) |sig_name| {
+            for (args[sig_start..]) |sig_name| {
                 if (TrapTable.Signal.fromName(sig_name)) |sig| {
                     if (shell.traps.get(sig)) |cmd| {
                         try shell.stdout().print("trap -- '{s}' {s}\n", .{ cmd, @tagName(sig) });
@@ -2966,15 +2993,17 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
         return 0;
     }
 
-    // trap cmd signal [signal...]
+    // trap [--] cmd signal [signal...]
     // trap '' signal - ignore signal
     // trap - signal - reset to default
-    if (args.len < 3) {
+    var cmd_start: usize = 1;
+    if (cmd_start < args.len and std.mem.eql(u8, args[cmd_start], "--")) cmd_start += 1;
+    if (cmd_start + 1 >= args.len) {
         try shell.stdout().writeAll("trap: usage: trap [-lp] [cmd] [signal ...]\n");
         return 1;
     }
 
-    const cmd_arg = args[1];
+    const cmd_arg = args[cmd_start];
 
     // handle reset case: trap - SIGNAL
     const cmd: ?[]const u8 = if (std.mem.eql(u8, cmd_arg, "-"))
@@ -2983,7 +3012,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
         cmd_arg;
 
     // set trap for each signal
-    for (args[2..]) |sig_name| {
+    for (args[cmd_start + 1 ..]) |sig_name| {
         if (TrapTable.Signal.fromName(sig_name)) |sig| {
             try shell.traps.set(shell.allocator, sig, cmd);
             Shell.installSignalDisposition(sig, cmd);
@@ -3052,9 +3081,11 @@ fn builtinCmd(shell: *Shell, args: []const []const u8) !u8 {
     // `builtin NAME [args]` runs NAME as a builtin only, bypassing any function
     // or alias of the same name. Re-dispatch through the builtin table (which is
     // exactly "builtins only, no alias/function"); error if NAME isn't a builtin.
-    if (args.len < 2) return 0;
-    if (try dispatch(shell, args[1], args[1..])) |rc| return rc;
-    try shell.stderr().print("builtin: {s}: not a shell builtin\n", .{args[1]});
+    var start: usize = 1;
+    if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
+    if (start >= args.len) return 0;
+    if (try dispatch(shell, args[start], args[start..])) |rc| return rc;
+    try shell.stderr().print("builtin: {s}: not a shell builtin\n", .{args[start]});
     return 1;
 }
 
@@ -3063,9 +3094,19 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
     // (`if command -v foo >/dev/null; then ...`). `command NAME [args]` runs NAME
     // ignoring functions/aliases; the builtin case is handled here, the external
     // case still falls through to eval (see below).
-    if (args.len < 2) return 0;
+    var start: usize = 1;
+    var opt: []const u8 = "";
+    if (start < args.len and
+        (std.mem.eql(u8, args[start], "-p") or std.mem.eql(u8, args[start], "-v") or
+        std.mem.eql(u8, args[start], "-V")))
+    {
+        opt = args[start];
+        start += 1;
+    }
+    if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
+    if (start >= args.len) return 0;
 
-    if (std.mem.eql(u8, args[1], "-p") and args.len > 2) {
+    if (std.mem.eql(u8, opt, "-p")) {
         // -p executes NAME with the default PATH, ignoring shell functions.
         const saved_path = shell.variables.get("PATH");
         const saved_copy: ?[]u8 = if (saved_path) |p| shell.allocator.dupe(u8, p) catch null else null;
@@ -3082,19 +3123,18 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
             }
         }
         try setVar(shell, "PATH", "/usr/bin:/bin");
-        const target = args[2];
+        const target = args[start];
         if (isBuiltin(target)) {
-            return (try dispatch(shell, target, args[2..])) orelse 0;
+            return (try dispatch(shell, target, args[start..])) orelse 0;
         }
-        // External command: eval should strip both "command" and "-p".
-        shell.command_skip = 2;
+        // External command: eval should strip "command", any option, and "--".
+        shell.command_skip = start + 1;
         return error.RunAsCommand;
     }
 
-    if (std.mem.eql(u8, args[1], "-v") or std.mem.eql(u8, args[1], "-V")) {
-        if (args.len < 3) return 1;
-        const verbose = std.mem.eql(u8, args[1], "-V");
-        const name = args[2];
+    if (std.mem.eql(u8, opt, "-v") or std.mem.eql(u8, opt, "-V")) {
+        const verbose = std.mem.eql(u8, opt, "-V");
+        const name = args[start];
         if (shell.aliases.get(name)) |val| {
             if (verbose)
                 try shell.stdout().print("{s} is aliased to `{s}'\n", .{ name, val })
@@ -3128,12 +3168,13 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     // `command NAME args` where NAME is a builtin: dispatch it directly.
-    if (isBuiltin(args[1])) {
-        if (try dispatch(shell, args[1], args[1..])) |rc| return rc;
+    if (isBuiltin(args[start])) {
+        if (try dispatch(shell, args[start], args[start..])) |rc| return rc;
     }
     // External NAME: eval owns the fork/exec + foreground discipline, and the
     // function/alias-bypass belongs in its resolution order. Signal that eval
-    // should run args[1..] as an external command, not treat "command" as one.
+    // should run args[start..] as an external command, not treat "command" as one.
+    shell.command_skip = start + 1;
     return error.RunAsCommand;
 }
 
@@ -3156,6 +3197,8 @@ fn timesCmd(shell: *Shell, _: []const []const u8) !u8 {
 }
 
 fn compgenCmd(shell: *Shell, args: []const []const u8) !u8 {
+    // bash's compgen takes `-b` as an option and treats `--` as a normal word
+    // (completing builtin names starting with "-b"), not an option terminator.
     if (args.len < 2 or !std.mem.eql(u8, args[1], "-b")) {
         try shell.stderr().writeAll("compgen: usage: compgen -b\n");
         return 2;
