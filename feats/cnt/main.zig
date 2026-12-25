@@ -72,9 +72,7 @@ pub fn main(init: std.process.Init) void {
         if (path == null) path = a;
     }
 
-    const n = countIt(init.io, alloc, path, want) catch return;
-    // never block an agent on a terminal: no file + stdin is a tty
-    // NOTE: checked after countIt currently; move before countIt to avoid blocking on a tty
+    // Never block an agent on a terminal: check before countIt reads stdin.
     if (path == null and std.Io.File.stdin().isTty(init.io) catch false) {
         var eb: [256]u8 = undefined;
         var ew = std.Io.File.stderr().writer(init.io, &eb);
@@ -82,6 +80,8 @@ pub fn main(init: std.process.Init) void {
         ew.flush() catch {};
         std.process.exit(2);
     }
+
+    const n = countIt(init.io, alloc, path, want) catch return;
 
     var ob: [4096]u8 = undefined;
     var nb: [32]u8 = undefined;

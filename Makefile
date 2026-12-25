@@ -65,6 +65,7 @@ test: build-all
 	./tests/budget_test.sh
 	./tests/verify_test.sh
 	./tests/ask_test.sh
+	./tests/cnt_test.sh
 	./tests/team_test.sh
 	./tests/bus_test.sh
 	./tests/web_test.sh
