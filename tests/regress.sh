@@ -1632,6 +1632,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'declare -a creates an array (#124)' \
+    'declare -a a=(1 2); echo "[${a@a}][${#a[@]}][${a[1]}]"; declare -a b; echo "[${b@a}][${#b[@]}]"; declare -a c=foo; echo "[${c@a}][${c[0]}]"'
 same_as_bash '$(pwd) keeps logical $PWD through symlinks (#118)' \
     'mkdir -p pwd118/real; ln -s "$PWD/pwd118/real" "$PWD/pwd118/link"; cd "$PWD/pwd118/link"; echo "builtin:$(pwd)"; echo "subst:$(pwd)"; echo "phys:$(pwd -P)"'
 same_as_bash '${VAR@a} reports variable attributes (#117)' \

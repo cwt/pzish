@@ -1794,12 +1794,14 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
     var attrs = Shell.VarAttrs{};
     var export_attr = false;
     var readonly_attr = false;
+    var array_attr = false;
     var idx: usize = 1;
     while (idx < args.len) : (idx += 1) {
         const arg = args[idx];
         if (arg.len > 1 and arg[0] == '-') {
             for (arg[1..]) |flag| {
                 switch (flag) {
+                    'a' => array_attr = true,
                     'i' => attrs.integer = true,
                     'l' => {
                         attrs.lower = true;
@@ -1830,6 +1832,17 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
         // prior (global) value is restored on return. Outside a function this
         // returns false and `local` degrades to a plain assignment.
         _ = try eval_mod.declareLocal(shell, name);
+        if (array_attr) {
+            try shell.setVarAttrs(name, attrs);
+            if (eq_pos) |pos| {
+                _ = try eval_mod.assignArrayValue(shell, name, arg[pos + 1 ..], false);
+            } else {
+                try shell.setArray(name, &.{});
+            }
+            if (export_attr) try shell.markExported(name);
+            if (readonly_attr) _ = try shell.markReadonly(name);
+            continue;
+        }
         try shell.setVarAttrs(name, attrs);
         if (eq_pos) |pos| {
             try setVar(shell, name, arg[pos + 1 ..]);

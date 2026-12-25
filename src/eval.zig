@@ -2725,6 +2725,78 @@ fn appendArrayFields(
     }
 }
 
+/// Shared array-literal assignment (`arr=(a b c)`, `arr+=(x)`, sparse
+/// `a=([2]=x)`), also used by `declare -a`/`local -a` so both entry points
+/// go through the same owner. `value` is the raw, still-unexpanded RHS.
+pub fn assignArrayValue(shell: *Shell, name: []const u8, value: []const u8, is_append: bool) !u8 {
+    if (value.len < 2 or value[0] != '(' or value[value.len - 1] != ')') {
+        // `declare -a arr=foo` makes a one-element array in bash.
+        if (is_append) try shell.appendArray(name, &.{value}) else try shell.setArray(name, &.{value});
+        return 0;
+    }
+    const array_content = value[1 .. value.len - 1];
+
+    // Split the raw body into fields, honouring quotes / substitutions and
+    // applying IFS word-splitting for unquoted expansions.
+    var elements: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer {
+        for (elements.items) |elem| shell.allocator.free(elem);
+        elements.deinit(shell.allocator);
+    }
+
+    // Sparse assignment: a=([2]=x y) — explicit [index]=value entries.
+    if (!is_append and std.mem.indexOf(u8, array_content, "[") != null and
+        hasIndexedArrayAssign(array_content))
+    {
+        try shell.setArray(name, &.{});
+        var pos: usize = 0;
+        var next_idx: usize = 0;
+        while (pos < array_content.len) {
+            while (pos < array_content.len and isArraySpace(array_content[pos])) pos += 1;
+            if (pos >= array_content.len) break;
+            var idx: ?usize = null;
+            if (array_content[pos] == '[') {
+                const close = std.mem.indexOfScalarPos(u8, array_content, pos, ']') orelse return 1;
+                const sub = std.mem.trim(u8, array_content[pos + 1 .. close], " \t");
+                const v = arith.evaluateArithSource(shell, sub) catch return 1;
+                if (v < 0) return 1;
+                idx = @intCast(v);
+                pos = close + 1;
+                while (pos < array_content.len and isArraySpace(array_content[pos])) pos += 1;
+                if (pos >= array_content.len or array_content[pos] != '=') return 1;
+                pos += 1;
+            }
+            const elem_start = pos;
+            pos = scanArrayElementEnd(array_content, pos);
+            var fields: std.ArrayListUnmanaged([]const u8) = .empty;
+            defer {
+                for (fields.items) |f| shell.allocator.free(f);
+                fields.deinit(shell.allocator);
+            }
+            try appendArrayFields(shell, array_content[elem_start..pos], &fields);
+            for (fields.items) |field| {
+                const target = idx orelse next_idx;
+                try shell.setArrayElement(name, target, field);
+                if (idx != null) {
+                    idx = null;
+                    next_idx = target + 1;
+                } else {
+                    next_idx += 1;
+                }
+            }
+        }
+        return 0;
+    }
+
+    try expandArrayContent(shell, array_content, &elements);
+    if (is_append) {
+        try shell.appendArray(name, elements.items);
+    } else {
+        try shell.setArray(name, elements.items);
+    }
+    return 0;
+}
+
 pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len != 2) return 1;
 
@@ -2767,68 +2839,7 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
 
     // check for array assignment: arr=(a b c)
     if (value.len >= 2 and value[0] == '(' and value[value.len - 1] == ')') {
-        const array_content = value[1 .. value.len - 1];
-
-        // Split the raw body into fields, honouring quotes / substitutions and
-        // applying IFS word-splitting for unquoted expansions.
-        var elements: std.ArrayListUnmanaged([]const u8) = .empty;
-        defer {
-            for (elements.items) |elem| shell.allocator.free(elem);
-            elements.deinit(shell.allocator);
-        }
-
-        // Sparse assignment: a=([2]=x y) — explicit [index]=value entries.
-        if (!is_append and std.mem.indexOf(u8, array_content, "[") != null and
-            hasIndexedArrayAssign(array_content))
-        {
-            try shell.setArray(name, &.{});
-            var pos: usize = 0;
-            var next_idx: usize = 0;
-            while (pos < array_content.len) {
-                while (pos < array_content.len and isArraySpace(array_content[pos])) pos += 1;
-                if (pos >= array_content.len) break;
-                var idx: ?usize = null;
-                if (array_content[pos] == '[') {
-                    const close = std.mem.indexOfScalarPos(u8, array_content, pos, ']') orelse return 1;
-                    const sub = std.mem.trim(u8, array_content[pos + 1 .. close], " \t");
-                    const v = arith.evaluateArithSource(shell, sub) catch return 1;
-                    if (v < 0) return 1;
-                    idx = @intCast(v);
-                    pos = close + 1;
-                    while (pos < array_content.len and isArraySpace(array_content[pos])) pos += 1;
-                    if (pos >= array_content.len or array_content[pos] != '=') return 1;
-                    pos += 1;
-                }
-                const elem_start = pos;
-                pos = scanArrayElementEnd(array_content, pos);
-                var fields: std.ArrayListUnmanaged([]const u8) = .empty;
-                defer {
-                    for (fields.items) |f| shell.allocator.free(f);
-                    fields.deinit(shell.allocator);
-                }
-                try appendArrayFields(shell, array_content[elem_start..pos], &fields);
-                for (fields.items) |field| {
-                    const target = idx orelse next_idx;
-                    try shell.setArrayElement(name, target, field);
-                    if (idx != null) {
-                        idx = null;
-                        next_idx = target + 1;
-                    } else {
-                        next_idx += 1;
-                    }
-                }
-            }
-            return 0;
-        }
-
-        try expandArrayContent(shell, array_content, &elements);
-
-        if (is_append) {
-            try shell.appendArray(name, elements.items);
-        } else {
-            try shell.setArray(name, elements.items);
-        }
-        return 0;
+        return assignArrayValue(shell, name, value, is_append);
     }
 
     // fast path for pure arithmetic assignments like i=$((i+1))
