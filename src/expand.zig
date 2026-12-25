@@ -21,6 +21,7 @@ const glob = @import("glob.zig");
 const builtins = @import("builtins.zig");
 const paramexp = @import("paramexp.zig");
 const lexer = @import("lexer.zig");
+const unicode_case = @import("unicode_case.zig");
 
 /// Append the positional parameters ($1, $2, ...) joined for `which`:
 /// $@ joins with a space; $* joins with the first character of IFS (a space
@@ -907,12 +908,19 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                                     try result.append(sh.allocator, '\'');
                                 }
                             },
-                            'U' => for (v) |c| try result.append(sh.allocator, std.ascii.toUpper(c)),
-                            'L' => for (v) |c| try result.append(sh.allocator, std.ascii.toLower(c)),
+                            'U' => try unicode_case.appendMapped(sh.allocator, &result, v, .upper),
+                            'L' => try unicode_case.appendMapped(sh.allocator, &result, v, .lower),
                             'u' => {
                                 if (v.len > 0) {
-                                    try result.append(sh.allocator, std.ascii.toUpper(v[0]));
-                                    try result.appendSlice(sh.allocator, v[1..]);
+                                    const clen = std.unicode.utf8ByteSequenceLength(v[0]) catch 1;
+                                    const n = @min(clen, v.len);
+                                    const cp = std.unicode.utf8Decode(v[0..n]) catch v[0];
+                                    var buf: [4]u8 = undefined;
+                                    const upper = unicode_case.toUpper(cp);
+                                    const enc_len = std.unicode.utf8Encode(upper, &buf) catch 0;
+                                    if (enc_len > 0) try result.appendSlice(sh.allocator, buf[0..enc_len])
+                                    else try result.appendSlice(sh.allocator, v[0..n]);
+                                    try result.appendSlice(sh.allocator, v[n..]);
                                 }
                             },
                             'A' => {
@@ -943,16 +951,28 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
 
                     if (var_value) |v| {
                         const upper = op == '^';
-                        for (v, 0..) |ch, idx| {
-                            const candidate = all or (idx == 0);
+                        var pos: usize = 0;
+                        var cp_idx: usize = 0;
+                        while (pos < v.len) {
+                            const ch = glob.decodeUtf8At(v, pos);
+                            const candidate = all or (cp_idx == 0);
                             const selected = if (candidate)
-                                (if (pat) |p| glob.matchGlob(p, &[_]u8{ch}) else true)
+                                (if (pat) |p| glob.matchGlob(p, v[pos .. pos + ch.len]) else true)
                             else
                                 false;
-                            try result.append(sh.allocator, if (selected)
-                                (if (upper) std.ascii.toUpper(ch) else std.ascii.toLower(ch))
-                            else
-                                ch);
+                            if (selected and ch.valid) {
+                                const mapped = if (upper) unicode_case.toUpper(ch.cp) else unicode_case.toLower(ch.cp);
+                                var buf: [4]u8 = undefined;
+                                if (std.unicode.utf8Encode(mapped, &buf)) |n| {
+                                    try result.appendSlice(sh.allocator, buf[0..n]);
+                                } else |_| {
+                                    try result.appendSlice(sh.allocator, v[pos .. pos + ch.len]);
+                                }
+                            } else {
+                                try result.appendSlice(sh.allocator, v[pos .. pos + ch.len]);
+                            }
+                            pos += ch.len;
+                            cp_idx += 1;
                         }
                     }
                 } else {

@@ -5,6 +5,7 @@ const compat = @import("compat.zig");
 const paramexp = @import("paramexp.zig");
 const prompt_mod = @import("prompt.zig");
 const arith = @import("arith.zig");
+const unicode_case = @import("unicode_case.zig");
 const posix = compat.posix;
 const types = @import("types.zig");
 const lexer = @import("lexer.zig");
@@ -1692,13 +1693,13 @@ pub fn applyVarAttrs(self: *Shell, name: []const u8, value: []const u8) ![]u8 {
         const s = std.fmt.bufPrint(&buf, "{d}", .{n}) catch return self.allocator.dupe(u8, "0");
         return self.allocator.dupe(u8, s);
     }
-    const out = try self.allocator.dupe(u8, value);
     if (attrs.lower or attrs.upper) {
-        for (out) |*c| {
-            c.* = if (attrs.upper) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
-        }
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(self.allocator);
+        try unicode_case.appendMapped(self.allocator, &out, value, if (attrs.upper) .upper else .lower);
+        return out.toOwnedSlice(self.allocator);
     }
-    return out;
+    return self.allocator.dupe(u8, value);
 }
 
 /// Record declare attributes for `name`.
