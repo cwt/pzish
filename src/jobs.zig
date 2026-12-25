@@ -117,6 +117,12 @@ pub const Job = struct {
     }
 };
 
+/// Shell-visible status for a job stopped by Ctrl+Z: 128 + SIGTSTP on this
+/// target (148 on Linux, 146 on macOS/BSD where SIGTSTP is 18).
+pub fn stoppedStatus() u8 {
+    return @truncate(128 + @as(u32, @intCast(@intFromEnum(posix.SIG.TSTP))));
+}
+
 pub const JobTable = struct {
     jobs: std.ArrayListUnmanaged(Job),
     allocator: std.mem.Allocator,
@@ -563,4 +569,9 @@ pub fn resetChildSignals() void {
     _ = posix.sigaction(posix.SIG.TTIN, &default_action, null);
     _ = posix.sigaction(posix.SIG.TTOU, &default_action, null);
     _ = posix.sigaction(posix.SIG.CHLD, &default_action, null);
+}
+
+test "stoppedStatus derives 128+SIGTSTP per target" {
+    const want: u8 = @truncate(128 + @as(u32, @intCast(@intFromEnum(posix.SIG.TSTP))));
+    try std.testing.expectEqual(want, stoppedStatus());
 }

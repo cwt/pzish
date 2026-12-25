@@ -111,7 +111,7 @@ pub const SigintGuard = struct {
 
 /// Decoded result of a foreground wait.
 pub const Outcome = struct {
-    /// Shell-visible status: exit code, 128+signal, or 148 (128+SIGTSTP).
+    /// Shell-visible status: exit code, 128+signal, or 128+SIGTSTP.
     code: u8,
     /// Child was stopped (Ctrl+Z); it has been registered as a stopped job
     /// and the "[n]+ Stopped" notice printed.
@@ -323,14 +323,14 @@ pub fn resumeJobForeground(shell: *Shell, job: *jobs.Job, cont: bool) u8 {
     if (job.isStopped()) {
         // Stopped again (Ctrl+Z): capture the modes it was running with
         // BEFORE end()'s restoreRaw, mark it background so future state
-        // changes notify, print our own notice, return 148 (Linux 128+SIGTSTP(20)) like bash (TODO: derive per target).
+        // changes notify, print our own notice, return 128+SIGTSTP like bash.
         if (fg.ttyFd()) |fd| job.tmodes = compat.posix.tcgetattr(fd) catch null;
         job.state = .stopped;
         job.foreground = false;
         job.notified = true; // we print our own Stopped notice
         shell.stdout().print("\n[{d}]+  Stopped\t\t{s}\n", .{ job.id, job.command }) catch {};
         shell.stdout().flush() catch {};
-        return 148;
+        return jobs.stoppedStatus();
     }
 
     return @intCast(@max(0, status));

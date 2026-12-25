@@ -359,6 +359,18 @@ def _(sh):
     assert "Stopped" in out or "stopped" in out, f"no Stopped notice; got {out[-300:]!r}"
 
 
+@test("stopped job status is 128+SIGTSTP on this target (#119)")
+def _(sh):
+    import signal
+    want = str(128 + int(signal.SIGTSTP))
+    sh.sendline("sleep 30")
+    time.sleep(0.4)
+    sh.send("\x1a")
+    sh.read(timeout=8)
+    sh.sendline("echo status=$?")
+    expect_soon(sh, "status=" + want)
+
+
 @test("jobs lists the stopped job")
 def _(sh):
     sh.sendline("sleep 30")

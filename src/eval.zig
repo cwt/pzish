@@ -1949,7 +1949,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             // below. bash behaves the same way.
             any_stopped = true;
             stage_stopped[idx] = true;
-            status = 148; // NOTE: Linux 128+SIGTSTP(20); TODO: derive 128 + SIGTSTP per target (146 on macOS/BSD)
+            status = jobs.stoppedStatus();
         } else if (compat.posix.W.IFEXITED(result.status)) {
             status = compat.posix.W.EXITSTATUS(result.status);
         } else if (compat.posix.W.IFSIGNALED(result.status)) {
@@ -1967,11 +1967,11 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
 
     // Some stage was stopped by Ctrl+Z: register the whole pipeline as a
     // stopped job so it can be resumed with fg/bg, print the notice, and
-    // return 148 (Linux 128+SIGTSTP(20)) like bash (TODO: derive per target for macOS/BSD). The foreground defer above reclaims
+    // return 128+SIGTSTP like bash. The foreground defer above reclaims
     // the terminal and restores the editor's raw mode on return.
     if (any_stopped) {
         registerStoppedPipeline(shell, node, pids, stage_stopped, stage_status);
-        return 148;
+        return jobs.stoppedStatus();
     }
 
     // Expose the per-stage exit statuses as $PIPESTATUS.
