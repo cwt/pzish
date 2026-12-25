@@ -906,6 +906,7 @@ same_as_bash "noglob literal for-words"    'mkdir -p ng3 && touch ng3/a.zz; set 
 same_as_bash "noglob stays in its subshell" 'mkdir -p ng4 && touch ng4/a.zz; ( set -f; echo ng4/*.zz ); echo ng4/*.zz'
 same_as_bash "noglob shows f in \$-"       'set -f; case $- in *f*) echo on;; *) echo off;; esac'
 same_as_bash "noglob cleared from \$-"     'set -f; set +f; case $- in *f*) echo on;; *) echo off;; esac'
+same_as_bash "noclobber shows C in \$- (#112)" 'set -C; case $- in *C*) echo on;; *) echo off;; esac; set +C; case $- in *C*) echo on;; *) echo off;; esac'
 same_as_bash "for custom IFS split"       'IFS=:; for x in a:b:c; do printf "[%s]" "$x"; done'
 same_as_bash "for quoted word one field"  'for x in "a b" c; do printf "[%s]" "$x"; done'
 same_as_bash "for empty word list"        'for x in; do echo no; done'

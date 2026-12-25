@@ -427,7 +427,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
             // $- - the shell's option letters (an empty string when none are
             // set, like bash). Never a variable lookup: `-` is not a name.
             if (i < input.len and input[i] == '-') {
-                var flags_buf: [4]u8 = undefined;
+                var flags_buf: [16]u8 = undefined;
                 try result.appendSlice(sh.allocator, sh.optionFlags(&flags_buf));
                 i += 1;
                 continue;
@@ -509,7 +509,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
 
                 // ${-} is the same parameter as $-, in braced form.
                 if (i + 1 < input.len and input[i] == '-' and input[i + 1] == '}') {
-                    var flags_buf: [4]u8 = undefined;
+                    var flags_buf: [16]u8 = undefined;
                     try result.appendSlice(sh.allocator, sh.optionFlags(&flags_buf));
                     i += 2;
                     continue;

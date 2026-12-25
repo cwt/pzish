@@ -855,10 +855,8 @@ pub fn isExported(self: *Shell, name: []const u8) bool {
 }
 
 /// `$-`: the single-letter shell options currently set, one letter each, in a
-/// fixed order. bash reports only the options it has on, and currently reports
-/// `e`, `u`, `x`, `f` (`C`/`noclobber` is implemented in `set` but not yet
-/// emitted in `$-`).
-pub fn optionFlags(self: *Shell, buf: *[4]u8) []const u8 {
+/// fixed order matching bash: `e`, `u`, `x`, `f`, `C`.
+pub fn optionFlags(self: *Shell, buf: *[16]u8) []const u8 {
     var n: usize = 0;
     if (self.opt_errexit) {
         buf[n] = 'e';
@@ -874,6 +872,10 @@ pub fn optionFlags(self: *Shell, buf: *[4]u8) []const u8 {
     }
     if (self.opt_noglob) {
         buf[n] = 'f';
+        n += 1;
+    }
+    if (self.opt_noclobber) {
+        buf[n] = 'C';
         n += 1;
     }
     return buf[0..n];
