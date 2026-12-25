@@ -634,6 +634,7 @@ fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8
     const format = args[1];
     var arg_idx: usize = 2;
     var invalid = false;
+    var out_of_range = false;
 
     // POSIX: the format is reused as often as necessary to consume all the
     // arguments (`printf '%s\n' a b c` prints three lines). Repeat until every
@@ -673,7 +674,7 @@ fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8
                     if (arg_idx < args.len) arg_idx += 1;
                     // %b's \c aborts the whole printf: rest of the format,
                     // remaining arguments, and any format-reuse passes.
-                    if (try printfFormatArg(writer, spec, arg, &invalid)) return 0;
+                    if (try printfFormatArg(shell, writer, spec, arg, &invalid, &out_of_range)) return 0;
                 }
                 i += spec.len;
             } else {
@@ -686,8 +687,8 @@ fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8
     }
     if (invalid) {
         try shell.stderr().writeAll("printf: invalid number\n");
-        return 1;
     }
+    if (invalid or out_of_range) return 1;
     return 0;
 }
 
@@ -801,17 +802,18 @@ fn printfCharConst(arg: []const u8) ?u21 {
 
 /// Bash printf numeric arguments: optional sign, 0x/0 hex/octal (leading 0),
 /// base#digits, decimal, or 'c character constants. Returns ok=false on an
-/// invalid number so the caller can report the error and exit 1.
-fn printfParseInt(arg: []const u8) struct { val: i64, ok: bool } {
-    if (printfCharConst(arg)) |cp| return .{ .val = @intCast(cp), .ok = true };
+/// invalid number, and range=true on overflow (saturating like bash's
+/// strtoimax/strtoumax instead of trapping in ReleaseSafe).
+fn printfParseInt(arg: []const u8, signed: bool) struct { val: i64, ok: bool, range: bool } {
+    if (printfCharConst(arg)) |cp| return .{ .val = @intCast(cp), .ok = true, .range = false };
     const trimmed = std.mem.trim(u8, arg, " \t\n\r");
-    if (trimmed.len == 0) return .{ .val = 0, .ok = false };
+    if (trimmed.len == 0) return .{ .val = 0, .ok = false, .range = false };
     var neg = false;
     var body = trimmed;
     if (body[0] == '+' or body[0] == '-') {
         neg = body[0] == '-';
         body = body[1..];
-        if (body.len == 0) return .{ .val = 0, .ok = false };
+        if (body.len == 0) return .{ .val = 0, .ok = false, .range = false };
     }
     var base: u8 = 10;
     if (body.len >= 2 and body[0] == '0' and (body[1] == 'x' or body[1] == 'X')) {
@@ -821,11 +823,12 @@ fn printfParseInt(arg: []const u8) struct { val: i64, ok: bool } {
         base = 8;
     }
     if (std.mem.indexOfScalar(u8, body, '#')) |h| {
-        base = std.fmt.parseInt(u8, body[0..h], 10) catch return .{ .val = 0, .ok = false };
-        if (base < 2 or base > 64) return .{ .val = 0, .ok = false };
+        base = std.fmt.parseInt(u8, body[0..h], 10) catch return .{ .val = 0, .ok = false, .range = false };
+        if (base < 2 or base > 64) return .{ .val = 0, .ok = false, .range = false };
         body = body[h + 1 ..];
     }
-    if (body.len == 0) return .{ .val = 0, .ok = true };
+    if (body.len == 0) return .{ .val = 0, .ok = true, .range = false };
+    var range = false;
     var v: u64 = 0;
     for (body) |c| {
         const d: u64 = if (c >= '0' and c <= '9')
@@ -836,17 +839,43 @@ fn printfParseInt(arg: []const u8) struct { val: i64, ok: bool } {
             c - 'A' + 10
         else if (c == '@') 62
         else if (c == '_') 63
-        else return .{ .val = 0, .ok = false };
-        if (d >= base) return .{ .val = 0, .ok = false };
-        v = v * base + d; // NOTE: uses checked * and + (traps on overflow in ReleaseSafe; TODO: wrapping *% / +%)
+        else return .{ .val = 0, .ok = false, .range = false };
+        if (d >= base) return .{ .val = 0, .ok = false, .range = false };
+        if (range) continue; // keep validating digits after saturation
+        const mul = @mulWithOverflow(v, base);
+        if (mul[1] != 0) {
+            range = true;
+            v = std.math.maxInt(u64);
+            continue;
+        }
+        const add = @addWithOverflow(mul[0], d);
+        if (add[1] != 0) {
+            range = true;
+            v = std.math.maxInt(u64);
+            continue;
+        }
+        v = add[0];
     }
-    const s: i64 = @bitCast(v);
-    return .{ .val = if (neg) -% s else s, .ok = true };
+    if (signed) {
+        const limit: u64 = if (neg) (@as(u64, 1) << 63) else std.math.maxInt(i64);
+        if (v > limit) {
+            return .{ .val = if (neg) std.math.minInt(i64) else std.math.maxInt(i64), .ok = true, .range = true };
+        }
+        if (neg) {
+            const val = if (v == (@as(u64, 1) << 63))
+                std.math.minInt(i64)
+            else
+                -% @as(i64, @intCast(v));
+            return .{ .val = val, .ok = true, .range = range };
+        }
+        return .{ .val = @intCast(v), .ok = true, .range = range };
+    }
+    return .{ .val = @bitCast(if (neg) 0 -% v else v), .ok = true, .range = range };
 }
 
 /// Format strftime-style directives for bash's `printf '%(FMT)T' EPOCH`.
 fn printfFormatTime(writer: anytype, fmt: []const u8, arg: []const u8) !void {
-    const secs_i = printfParseInt(arg);
+    const secs_i = printfParseInt(arg, true);
     const secs: u64 = @bitCast(secs_i.val);
     const es = std.time.epoch.EpochSeconds{ .secs = secs };
     const ds = es.getDaySeconds();
@@ -929,7 +958,7 @@ fn cStyleExponent(out: []u8, s: []const u8, upper: bool) []const u8 {
 
 /// Format one argument per `spec`. Returns true when a %b argument hit `\c`,
 /// which aborts the entire printf invocation (bash semantics).
-fn printfFormatArg(writer: anytype, spec: PrintfSpec, arg: []const u8, invalid: *bool) !bool {
+fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []const u8, invalid: *bool, out_of_range: *bool) !bool {
     var buf: [64]u8 = undefined;
     var output: []const u8 = "";
 
@@ -947,13 +976,21 @@ fn printfFormatArg(writer: anytype, spec: PrintfSpec, arg: []const u8, invalid: 
             return false;
         },
         'd', 'i' => {
-            const parsed = printfParseInt(arg);
+            const parsed = printfParseInt(arg, true);
             if (!parsed.ok) invalid.* = true;
+            if (parsed.range) {
+                out_of_range.* = true;
+                try shell.stderr().print("printf: {s}: Numerical result out of range\n", .{arg});
+            }
             output = std.fmt.bufPrint(&buf, "{d}", .{parsed.val}) catch "";
         },
         'u', 'x', 'X', 'o' => {
-            const parsed = printfParseInt(arg);
+            const parsed = printfParseInt(arg, false);
             if (!parsed.ok) invalid.* = true;
+            if (parsed.range) {
+                out_of_range.* = true;
+                try shell.stderr().print("printf: {s}: Numerical result out of range\n", .{arg});
+            }
             const val: u64 = @bitCast(parsed.val);
             output = switch (spec.specifier) {
                 'u' => std.fmt.bufPrint(&buf, "{d}", .{val}) catch "",
@@ -3604,10 +3641,16 @@ test "printfCharConst, printfParseInt, and printfParseFloat" {
     try std.testing.expectEqual(@as(?u21, 0xed), printfCharConst("'\xed\xa0\x80"));
     try std.testing.expectEqual(@as(?u21, 0xc0), printfCharConst("'\xc0\x80"));
 
-    try std.testing.expectEqual(@as(i64, 3585), printfParseInt("'ก").val);
-    try std.testing.expectEqual(@as(i64, 129408), printfParseInt("\"🦀").val);
-    try std.testing.expectEqual(@as(i64, 0), printfParseInt(" 'A").val);
-    try std.testing.expectEqual(@as(i64, 42), printfParseInt("42").val);
+    try std.testing.expectEqual(@as(i64, 3585), printfParseInt("'ก", true).val);
+    try std.testing.expectEqual(@as(i64, 129408), printfParseInt("\"🦀", true).val);
+    try std.testing.expectEqual(@as(i64, 0), printfParseInt(" 'A", true).val);
+    try std.testing.expectEqual(@as(i64, 42), printfParseInt("42", true).val);
+    const big = printfParseInt("999999999999999999999", true);
+    try std.testing.expect(big.range);
+    try std.testing.expectEqual(std.math.maxInt(i64), big.val);
+    const neg_big = printfParseInt("-999999999999999999999", true);
+    try std.testing.expect(neg_big.range);
+    try std.testing.expectEqual(std.math.minInt(i64), neg_big.val);
     try std.testing.expectEqual(@as(f64, 3585.0), printfParseFloat("'ก"));
     try std.testing.expectEqual(@as(f64, 0.0), printfParseFloat(" 'A"));
     try std.testing.expectEqual(@as(f64, 3.5), printfParseFloat("3.5"));
