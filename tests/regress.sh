@@ -1642,8 +1642,10 @@ same_as_bash "[[ =~ ]] quoted RHS matches literally (#115)" \
     'p="a.c"; [[ "axc" =~ "a.c" ]] && echo q_match || echo q_nomatch; [[ "a.c" =~ "a.c" ]] && echo lit_match || echo lit_nomatch; [[ "axc" =~ "a"$p ]] && echo mix_match || echo mix_nomatch; [[ "axc" =~ "$p" ]] && echo varq_match || echo varq_nomatch; [[ "axc" =~ $p ]] && echo varu_match || echo varu_nomatch; [[ "a.c" =~ a\.c ]] && echo esc_match || echo esc_nomatch; [[ "a.c" =~ "a\.c" ]] && echo qesc_match || echo qesc_nomatch'
 same_as_bash_utf8 "read -N counts UTF-8 characters (#114)" \
     'printf "กขค" | { read -r -N 2 x; printf "%s (len=%d)\n" "$x" "${#x}"; }; printf "ก\nขค" | { read -r -N 3 x; printf "%s" "$x" | od -An -tx1; }'
+# bash 5.2 (Ubuntu 24.04 arm64) reports status 0 on printf overflow while
+# 5.3 reports 1, so compare only the saturated values, not $?.
 same_as_bash "printf saturates out-of-range integers (#113)" \
-    'printf "%d\n" 999999999999999999999; echo "rc=$?"; printf "%d\n" 0x10000000000000000; echo "rc=$?"; printf "%d\n" -999999999999999999999; echo "rc=$?"; printf "%u\n" 18446744073709551615; echo "rc=$?"'
+    'printf "%d\n" 999999999999999999999; printf "%d\n" 0x10000000000000000; printf "%d\n" -999999999999999999999; printf "%u\n" 18446744073709551615'
 
 # Invocation: same argv to both shells. -c is a boolean flag and the command
 # is the first operand, so options may follow it. Claude Code runs
