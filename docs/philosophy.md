@@ -39,7 +39,8 @@ The test that this is not squatting: list what the agent layer would have to
 - a command language + evaluator (pipes, globs, redirections, arithmetic)
 - fork-based per-call state isolation
 - process-group / signal / controlling-terminal management
-- a sandbox (Landlock + seccomp), inherited across `exec`, fail-closed
+- a sandbox (Landlock + seccomp on Linux, Seatbelt on macOS, unveil + pledge
+  on OpenBSD), inherited across `exec`, fail-closed
 - an event loop multiplexing many child processes without threads
 - a language-agnostic extension model
 
@@ -61,10 +62,13 @@ The shell earns the execution layer with real, load-bearing primitives:
 - **The poll-multiplexed event loop.** stdin + session pipes + tool pidfds in
   one loop — single-threaded concurrency without threads (which `fork` forbids).
   The shell already had this to wait for keystrokes; the session host extends it.
-- **pidfd-pollable children** — slow tools that do not freeze the prompt.
+- **pidfd-pollable children** on Linux — slow tools that do not freeze the
+  prompt (with an inline wait fallback where `pidfd_open` is unavailable, such
+  as macOS/BSD).
 - **tty / signal / process-group ownership** — the shell owns the terminal by
   construction, so agents-as-processes inherit correct discipline.
-- **The sandbox** — Landlock + seccomp, fail-closed, inherited across `exec`,
+- **The sandbox** — Landlock + seccomp on Linux, Seatbelt on macOS, unveil +
+  pledge (`readonly`) on OpenBSD, fail-closed, inherited across `exec`,
   plus the unforgeable fd-3 trace. Contained, attested execution as a primitive.
 - **Feats as the extension ABI** — `fork + exec + argv + stdio`, no plugin ABI,
   no-shadowing. A capability model that is just "programs on a path."
@@ -132,13 +136,14 @@ not drift:
    one greppable object per line and minimal — a protocol that stops being
    line-oriented has started becoming a runtime.
 
-   Evidence it has held: the wire vocabulary is **nine frame types**
-   (`hello` / `run` / `say` / `stream` / `prompt` / `done` / `result` /
-   `event` / `error`), plus two control-FIFO commands (`answer` / `kill`),
-   stable across protocol v0.1 → v0.3. The package manager, agent review, and
-   the ledger added **zero** new frame types — `run` is universal, so new
-   capability arrives as feats and files, not protocol surface. The day a new
-   feature needs a tenth frame type is the day to be suspicious.
+   Evidence it has held: the wire vocabulary is **nine core request/reply frame
+   types** (`hello` / `run` / `say` / `stream` / `prompt` / `done` / `result` /
+   `event` / `error`), stable across protocol v0.1 → v0.3, plus one additive
+   `usage` announcement in v0.4 (ten total wire frames), and two control-FIFO
+   commands (`answer` / `kill`). The package manager, agent review, and the
+   ledger added **zero** new hostcall frame types — `run` is universal, so new
+   capability arrives as feats and files, not protocol surface. Keep any future
+   frame addition held to that same bar.
 2. **Session-hosting-with-capabilities.** "Run a command and wait" is pure
    shell. "Host a long-lived guest, mediate its hostcalls through a capability
    mask" is job control *extended* — the seam where "run and wait" grows into

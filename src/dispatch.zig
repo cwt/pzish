@@ -15,11 +15,9 @@ const Action = input.Action;
 const CTRL_C = input.CTRL_C;
 const CTRL_Z = input.CTRL_Z;
 
-// Normal-mode key dispatch. Most keys map to a single self-contained Action
-// via normalModeAction. Multi-key vi sequences (operators like dw/d$/cc/dd,
-// numeric counts, r<char>, the g-prefix) can't be expressed as one Action, so
-// those are driven through the vim.zig state machine, which mutates the edit
-// buffer directly and tracks pending state across keystrokes.
+// Normal-mode key dispatch. All vi editing (single- and multi-key) is owned
+// by the vim.zig state machine; only shell-integration keys (history j/k,
+// search / ?, submit Enter, Ctrl-C/Ctrl-Z) map directly via normalModeAction.
 pub fn normalModeDispatch(self: *Shell, char: u8) !Action {
     const v = &self.vi;
     // Visual / visual-line mode has its own selection-aware key handling in

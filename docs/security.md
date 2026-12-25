@@ -37,8 +37,10 @@ and — more usefully — what it does not.
 
 Releases build with `--release=safe`. Zig's bounds, overflow and alignment
 checks turn the bug classes they cover into an immediate abort instead of a
-corrupted heap. This costs roughly 10% of throughput against `--release=fast`,
-which is a trade worth making here.
+corrupted heap. On typical shell workloads this costs roughly 0–15% on static
+musl release builds (10–20% on dynamically-linked glibc builds), and ~1.5x in a
+tight pure arithmetic loop where ReleaseSafe still beats bash — a trade worth
+making here.
 
 `pzish --version` prints the mode, so this is checkable rather than assumed:
 
@@ -115,7 +117,7 @@ bounding syscalls; OpenBSD uses native `pledge(2)` (with write-free
 path/operation-based; no separate syscall filter is layered on top. It is a small curated *denylist*, not an allowlist: a shell execs
 arbitrary programs (a compiler, git, python) and the filter is inherited across
 exec, so an allowlist would kill legitimate tools and rot with every kernel
-release. The denylist is `ptrace`, `process_vm_readv`/`writev` and `kexec` —
+release. The denylist is `ptrace`, `process_vm_readv`/`writev`, `pidfd_getfd`, and `kexec` —
 things a shell's children have no legitimate need for. Denied calls return
 `EPERM` (fail gracefully), except a non-native syscall ABI, which is killed
 (the arch guard that stops a number-keyed filter being bypassed via x32/compat).
@@ -130,7 +132,7 @@ silent default. See [agents.md](agents.md) for the network design.
 
 With fd 3 open, pzish writes one JSON record per submitted command. A harness
 that reads exit status from a JSON field cannot be fooled by a command that
-prints something resembling a prompt. See the README section.
+prints something resembling a prompt. See [agents.md](agents.md) and `man pzish` (TRACING).
 
 ## What has been found and fixed
 
@@ -227,7 +229,7 @@ run wherever a restrictive profile starts; `workdir`/`--allow-write` subtests
 skip where the backend deliberately refuses path-scoped writes (OpenBSD), and
 the whole block skips where restrictive profiles fail closed (FreeBSD/NetBSD).
 The suite runs under the platform's bash 5 in native macOS and BSD VM CI jobs
-alongside the five-target cross-build matrix; see
+alongside the six-target cross-build matrix; see
 [portable-plan.md](portable-plan.md).
 
 Every case in `tests/regress.sh` is a bug that was once real, including the

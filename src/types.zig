@@ -1,4 +1,4 @@
-// secure_types.zig - memory-safe core types and bounds
+// types.zig - memory-safe core types and bounds
 
 const std = @import("std");
 const compat = @import("compat.zig");

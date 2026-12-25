@@ -9,7 +9,8 @@
 # - Each benchmark runs with warmup to stabilize caches
 #
 # Why pzish is faster:
-# - Static binary: no dynamic linker, no shared library loading
+# - Static musl release builds: no dynamic linker, no shared library loading
+#   (default native glibc builds link libc dynamically for cross-POSIX compat)
 # - Stack-allocated buffers: echo/test builtins avoid malloc in loops
 # - Minimal initialization: no readline, job control setup for -c mode
 

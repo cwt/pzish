@@ -16,7 +16,7 @@
 //   parent, after fork:    setpgid(pid,pgid) (race avoidance - both sides set)
 //   parent, wait:          SIGINT ignored around waitpid(W.UNTRACED)
 //   parent, decode:        exited -> code; signaled -> 128+sig;
-//                          stopped -> register stopped job, print notice, 148
+//                          stopped -> register stopped job, print notice, 128+STOPSIG
 //   parent, reclaim:       tcsetpgrp back to the shell's pgroup
 //   parent, at scope exit: restoreRaw (line editor's raw mode) -> release
 //
@@ -131,7 +131,7 @@ pub const Outcome = struct {
 ///     const pid = fork();
 ///     if (pid == 0) { fg.setupChild(); ...child body... }
 ///     fg.registerChild(pid);
-///     const out = fg.reap(pid, cmd_display_string);
+///     const out = fg.reap(pid, cmd_display_string, null);
 ///     return out.code;
 ///
 /// end() restores the line editor's raw mode and releases the tty; reap()
@@ -259,7 +259,7 @@ pub const Session = struct {
 
         self.reclaim();
 
-        // Shared decoder (jobs.decodeStatus) so foreground and job waits report
+        // Shared decoder (jobs.JobTable.decodeStatus) so foreground and job waits report
         // $? identically: 128+signo for a signaled/stopped child, never 0.
         const oc = jobs.JobTable.decodeStatus(status);
         if (oc.stopped) {
@@ -323,7 +323,7 @@ pub fn resumeJobForeground(shell: *Shell, job: *jobs.Job, cont: bool) u8 {
     if (job.isStopped()) {
         // Stopped again (Ctrl+Z): capture the modes it was running with
         // BEFORE end()'s restoreRaw, mark it background so future state
-        // changes notify, print our own notice, return 148 like bash.
+        // changes notify, print our own notice, return 148 (Linux 128+SIGTSTP(20)) like bash (TODO: derive per target).
         if (fg.ttyFd()) |fd| job.tmodes = compat.posix.tcgetattr(fd) catch null;
         job.state = .stopped;
         job.foreground = false;

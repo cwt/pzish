@@ -21,7 +21,7 @@ fi
 
 # Audited platform layer and already-guarded Linux branches. Linux-specific
 # backends are allowed; everything else must use portable std.Io/std.posix.
-linux_allow='^src/(compat|eval|completion|sandbox|sandbox_linux|seccomp)\.zig:'
+linux_allow='^src/(compat|sandbox_linux|seccomp)\.zig:'
 
 findings=0
 
@@ -67,5 +67,5 @@ if [ "$mode" = "fail" ]; then
     exit 1
 fi
 
-echo "warn: Linux-only API usage found (warn-only until Phase 1 completes)" >&2
+echo "warn: Linux-only API usage found (warn-only by default; pass --fail to enforce)" >&2
 exit 0

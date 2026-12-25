@@ -61,8 +61,7 @@ printf 'const std = @import("std");\npub fn main() void { _ = std; }\n' | "$V" z
 
 echo "== lake: whole-project mode fails closed on holes in OWN sources, not .lake/ =="
 # Toolchain-independent: an empty PATH makes onPath("lake") false, so a project that
-# passes the hole gate deterministically reaches exit 4 instead of a real build
-# (`verify` execs /usr/bin/env by absolute path, so nothing else needs PATH).
+# passes the hole gate deterministically reaches exit 4 before spawning anything.
 mkdir -p "$T/emptybin"
 P="$T/lakeproj"; mkdir -p "$P/Foo" "$P/.lake/packages/mathlib/Mathlib"
 printf 'name = "foo"\n' > "$P/lakefile.toml"

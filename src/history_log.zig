@@ -7,7 +7,7 @@ const posix = compat.posix;
 
 const CryptoContext = crypto_mod.CryptoContext;
 
-// log entry header (unencrypted, 32 bytes)
+// log entry header (unencrypted; extern struct, 40 bytes on 64-bit targets due to u64 alignment padding)
 const MAGIC = "ZENT"; // pzish entry
 const VERSION: u8 = 1;
 
@@ -256,7 +256,7 @@ pub const LogReader = struct {
         self.allocator.free(self.log_dir);
     }
 
-    /// read all entries from all log files
+    /// read all entries from current.log.enc
     pub fn readAll(self: *LogReader) ![]EntryData {
         var end_offset: u64 = 0;
         return self.readAllTracked(&end_offset);

@@ -20,7 +20,7 @@ mkdir -p "$T/.zish"
 unset ZISH_AGENT_ENDPOINT ZISH_AGENT_BACKEND ZISH_AGENT_MODEL ZISH_AGENT_MAX_TURNS \
       ZISH_AGENT_TIMEOUT ZISH_AGENT_MAX_TOKENS ZISH_ASK_META
 
-echo "building agent..."
+echo "staging agent..."
 # The feat under test is the one `zig build` installed — a suite that picks its
 # own compile flags can validate a differently linked binary than ships, which
 # is what every suite here used to do.

@@ -1,4 +1,4 @@
-// git.zig - git integration for prompt and completion
+// git.zig - git integration for tab completion
 const std = @import("std");
 const compat = @import("compat.zig");
 
@@ -57,7 +57,10 @@ pub fn getStatus(allocator: std.mem.Allocator) ?GitStatus {
     stdout.close(compat.io());
     child.stdout = null;
     const term = child.wait(compat.io()) catch return null;
-    if (!term.success()) return null;
+    switch (term) {
+        .exited => |code| if (code != 0) return null,
+        else => return null,
+    }
 
     // parse porcelain output
     var lines = std.mem.splitScalar(u8, out.items, '\n');

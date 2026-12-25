@@ -1,9 +1,9 @@
 //! jevx, built on its own: `zig build` in this directory.
 //!
 //! Inside pzish, jevx is also built by pzish's root build.zig as a feat; this
-//! file exists so the directory stands alone — the read-only mirror
-//! (rotkonetworks/jevx) is this directory, published by pzish's
-//! scripts/mirror-jevx.sh.
+//! file exists so the directory stands alone (rotkonetworks/jevx is upstream
+//! rotkonetworks/zish's standalone mirror; scripts/mirror-jevx.sh can generate
+//! the same layout from this tree).
 //!
 //!   zig build                         zig-out/bin/jevx
 //!   zig build -Doptimize=ReleaseSafe  the shipped build

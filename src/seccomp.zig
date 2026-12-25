@@ -1,6 +1,6 @@
 //! Syscall restriction via seccomp-BPF — the "pledge" half of the sandbox.
 //!
-//! Landlock (see sandbox.zig) is the "unveil" half: it bounds which files a
+//! Landlock (see sandbox_linux.zig) is the "unveil" half: it bounds which files a
 //! process may touch. This bounds which *syscalls* it may make. The two are
 //! complementary and both are needed — Landlock cannot stop `ptrace`, and
 //! seccomp cannot express "write only under /home/x".
@@ -203,8 +203,7 @@ pub fn apply() Error!void {
     }
 
     // TSYNC applies the filter to every thread of the process, not just this
-    // one. pzish is single-threaded at this point (the filter is installed at
-    // startup, before any worker thread is spawned) — but a plain
+    // one. pzish is single-threaded — but a plain
     // SET_MODE_FILTER covers only the calling thread, so relying on that
     // invariant means a future thread-spawn moved earlier would silently leave
     // threads unfiltered. With TSYNC the kernel either syncs all threads or

@@ -5,7 +5,6 @@ name: release
 # the tag and build.zig.zon disagree, if tests fail, or if any build fails —
 # then creates the GitHub release with the pzish binaries and the feat catalog.
 # (AUR is published by hand from packaging/PKGBUILD — see issue #6.)
-# The .debs feed the apt repo at repo.rotko.net, which pulls them from here.
 on:
   push:
     tags: ['v*']

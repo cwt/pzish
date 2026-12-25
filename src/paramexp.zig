@@ -124,7 +124,7 @@ pub fn patternReplace(allocator: std.mem.Allocator, str: []const u8, pattern: []
     var i: usize = 0;
     var replaced = false;
 
-    // Without a '*' or extglob, a pattern can match at most pattern.len bytes
+    // Without a '*' or extglob, a pattern can match at most pattern.len * 4 bytes (UTF-8)
     // of text — bounding the inner scan makes replace_all O(n * m) instead of
     // O(n^2) for the common literal/character-class case.
     const unbounded = std.mem.indexOfScalar(u8, pattern, '*') != null or

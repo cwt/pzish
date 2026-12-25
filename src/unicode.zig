@@ -3,8 +3,8 @@
 //!
 //! Display-width tables and the deduplicated 2-level BMP lookup table are
 //! adapted from szn's char_width.zig; ANSI-aware width/truncation helpers are
-//! adapted from szn's status.zig. Zero dependencies beyond `std`, zero heap
-//! allocations, zero mutable globals.
+//! adapted from szn's status.zig. Zero heap allocations, zero mutable globals
+//! (shares escape skipping with `sanitize.zig`).
 
 const std = @import("std");
 

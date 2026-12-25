@@ -410,7 +410,7 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                 try self.stdout().flush();
 
                 if (command.len > 0) {
-                    // Preprocess heredoc: convert << DELIM ... DELIM to <<< "content"
+                    // Preprocess heredoc: rewrite << DELIM ... DELIM into a temp-file input redirect (< /tmp/zish_heredoc_...)
                     const processed_cmd = if (heredoc.findDelimiter(command)) |delim|
                         heredoc.preprocess(self.allocator, &self.heredoc_temps, command, delim) catch command
                     else

@@ -39,17 +39,16 @@ macos_preview=0
 case "$os" in
     Linux) ;;
     Darwin)
-        # macOS is a source-build preview: the shell and all feats cross-build,
-        # and CI runs build + unit tests + regress.sh with Homebrew bash. There
-        # are no prebuilt macOS binaries yet — shipping one would imply a
-        # runtime-support promise we only make after the native CI matrix is
-        # green. Interactive job control is checked by the target CI track.
+        # macOS is a source-build preview: the shell and all feats build, and
+        # native macOS CI (arm64 + Intel) is green (build + unit tests + smoke +
+        # regress.sh with Homebrew bash). There are no prebuilt macOS release
+        # binaries yet, so install.sh builds from source.
         macos_preview=1
         if ! have zig; then
-            die "macOS support is a preview and needs to be built from source.
+            die "macOS support needs to be built from source (no prebuilt binaries yet).
 
-There are no prebuilt macOS binaries yet: pzish builds from source and is
-validated by the macOS CI job before binaries are published.
+Native macOS CI (arm64 and Intel) is green, but prebuilt macOS release
+binaries are not published yet.
 
 Install Zig 0.16.0 or 0.17.x and re-run:
   brew install zig
@@ -83,7 +82,7 @@ if have nix && [ "${ZISH_FORCE_BINARY:-}" != "1" ]; then
 fi
 
 if have pacman && [ "${ZISH_FORCE_BINARY:-}" != "1" ]; then
-    say "Arch detected. Build pzish from source with Zig 0.17+:"
+    say "Arch detected. Build pzish from source with Zig 0.16.0 or 0.17.x:"
     say ""
     say "    zig build --release=safe"
     say ""

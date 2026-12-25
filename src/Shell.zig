@@ -86,7 +86,7 @@ pub fn installSignalDisposition(sig: TrapTable.Signal, cmd: ?[]const u8) void {
 }
 
 // Trap table for signal handlers
-// Signals 1-31 are real signals, 0 is EXIT pseudo-signal
+// Signals 1-31 are target-derived real signals; 0 is EXIT, and 250-252 are ERR/RETURN/DEBUG pseudo-signals
 pub const TrapTable = struct {
     // trap commands indexed by signal number (0=EXIT, 1=HUP, 2=INT, etc.)
     // null = default behavior, empty string = ignore, other = command to run
@@ -344,7 +344,7 @@ cache: completion_mod.CacheState = .{},
 // ghost text autosuggestion state (grouped sub-struct)
 ghost: GhostState = .{},
 
-// git info display (set via .pzishrc: set git_prompt on)
+// Legacy option storage for `set git_prompt` (currently unused; prompt.zig does not gate on it)
 show_git_info: bool = false,
 
 // track displayed command lines for proper clearing
@@ -855,9 +855,9 @@ pub fn isExported(self: *Shell, name: []const u8) bool {
 }
 
 /// `$-`: the single-letter shell options currently set, one letter each, in a
-/// fixed order. bash reports only the options it has on, and only the ones
-/// pzish actually implements are reported here (`e`, `u`, `x`, `f`) — printing
-/// a letter for an option nothing honours would be a lie a script could test.
+/// fixed order. bash reports only the options it has on, and currently reports
+/// `e`, `u`, `x`, `f` (`C`/`noclobber` is implemented in `set` but not yet
+/// emitted in `$-`).
 pub fn optionFlags(self: *Shell, buf: *[4]u8) []const u8 {
     var n: usize = 0;
     if (self.opt_errexit) {
@@ -1029,8 +1029,8 @@ fn setupResizeHandler(self: *Shell) void {
 /// run(), so scripts keep default dispositions. Forked children reset all of
 /// these to SIG_DFL before exec (jobs.resetChildSignals), so foreground
 /// programs still receive Ctrl+C/Ctrl+Z normally. The `suspend_shell` action
-/// and the executeExternal spawn path temporarily restore defaults around
-/// their specific needs.
+/// and foreground child spawning (foreground.Session.setupChild / jobs.resetChildSignals)
+/// temporarily restore defaults around their specific needs.
 fn setupJobControlSignals() void {
     const ignore_action = posix.Sigaction{
         .handler = .{ .handler = posix.SIG.IGN },
@@ -1350,13 +1350,6 @@ pub fn enableRawMode(self: *Shell) !void {
     }
 }
 
-/// Re-assert raw mode — termios only, no escape sequences (unlike
-/// enableRawMode, which also toggles bracketed paste). A backstop: called after
-/// every command so the line editor is guaranteed to read a raw terminal, even
-/// if a command left it cooked or otherwise altered its modes. Without this the
-/// prompt could get stuck echoing "^C" and line-buffering input — the shell
-/// must own its input mode by construction, not trust every child to restore
-/// it. Cheap enough to run per command; no per-keystroke cost.
 /// Preserve a partial last line of command output before a fresh prompt.
 /// render() starts with `\r\x1b[J`, so output that didn't end in a newline
 /// (e.g. a JSON error body from curl) was drawn and then erased by the prompt.
@@ -1381,6 +1374,13 @@ pub fn preservePartialLine(self: *Shell) void {
     _ = posix.write(fd, "\r\x1b[K") catch {};
 }
 
+/// Re-assert raw mode — termios only, no escape sequences (unlike
+/// enableRawMode, which also toggles bracketed paste). A backstop: called after
+/// every command so the line editor is guaranteed to read a raw terminal, even
+/// if a command left it cooked or otherwise altered its modes. Without this the
+/// prompt could get stuck echoing "^C" and line-buffering input — the shell
+/// must own its input mode by construction, not trust every child to restore
+/// it. Cheap enough to run per command; no per-keystroke cost.
 pub fn ensureRawMode(self: *Shell) void {
     const orig = self.original_termios orelse return;
     posix.tcsetattr(posix.STDIN_FILENO, .NOW, rawTermios(orig)) catch {};
@@ -1579,7 +1579,6 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     return exit_code;
 }
 
-// Delete and forget heredoc temp files recorded at or after `mark`.
 /// Reap finished background jobs and print their "[N]+ Done ..." notices,
 /// matching bash's behavior of checking job status right before a fresh
 /// prompt. There is no SIGCHLD handler — the core is single-threaded and a
@@ -1916,7 +1915,6 @@ pub const ExpandResult = struct {
     }
 };
 
-/// Expand variables without allocation when possible
 // Expansion character lookup table
 const expansion_char_table: [256]bool = blk: {
     var table: [256]bool = @splat(false);
@@ -1932,6 +1930,7 @@ const expansion_char_table: [256]bool = blk: {
     break :blk table;
 };
 
+/// Expand variables without allocation when possible
 fn expandVars(self: *Shell, input: []const u8, tilde: bool) !ExpandResult {
     if (tilde and input.len > 0 and input[0] == '~') {
         // Tilde needs expansion.

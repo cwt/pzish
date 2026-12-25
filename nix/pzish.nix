@@ -92,10 +92,11 @@ stdenv.mkDerivation {
     homepage = "https://github.com/cwt/pzish";
     license = lib.licenses.mit;
     mainProgram = "pzish";
-    # Cross-POSIX build: Linux is the reference runtime and has the native
-    # Landlock/seccomp sandbox; macOS and the BSDs cross-build and are covered
-    # by native CI jobs, while the kernel sandbox fails closed until a backend
-    # for that OS lands (see docs/portable-plan.md).
+    # Cross-POSIX build: native CI jobs are green on Linux, macOS (arm64 and
+    # Intel), FreeBSD, OpenBSD, and NetBSD. Sandbox enforcement is per-backend:
+    # Linux uses Landlock + seccomp, macOS uses Seatbelt, OpenBSD uses unveil +
+    # pledge (`readonly` only), and FreeBSD/NetBSD fail closed with Unsupported
+    # (see docs/portable-plan.md).
     platforms = [
       "x86_64-linux"
       "aarch64-linux"

@@ -1,6 +1,6 @@
 # pzish POSIX portability plan
 
-Status: draft
+Status: implemented (core portability + native macOS/BSD CI green; PTY suite and prebuilt non-Linux release assets remain Linux-only)
 Scope: make the pzish shell core and its feat ecosystem run natively on Linux,
 macOS, FreeBSD, OpenBSD, and NetBSD without Linux-specific runtime assumptions.
 Baseline inspected: pzish 0.26.4 (rev 684).
@@ -453,16 +453,17 @@ to `usize` before calling `std.os.linux.errno`.
     - Added `macos` matrix job (`macos-15` arm64, `macos-15-intel` x86_64) that
       installs Homebrew bash 5 + coreutils (`timeout`), builds
       `-Dfeats=all`, runs `zig build test`, shell/feat smoke checks, and
-      `tests/regress.sh` with `BASH_BIN` pinned to Homebrew bash. Runtime
-      evidence is produced by the hosted runners; statuses stay In development
-      until the first green run.
+      `tests/regress.sh` with `BASH_BIN` pinned to Homebrew bash. Native macOS
+      arm64 and Intel CI jobs are green (interactive PTY suite and prebuilt
+      macOS release binaries remain Linux-only in CI; arm64 PTY verified manually).
   - [x] FreeBSD, OpenBSD, NetBSD build + `zig build test` + smoke/regress.
     - Added pinned `vmactions/{freebsd,openbsd,netbsd}-vm` jobs (full commit
       SHAs) with package prepare steps and `scripts/ci-bsd.sh`, which downloads
       the checksum-pinned official Zig 0.17.1 BSD tarball, builds all feats,
       runs unit tests + smoke + `tests/regress.sh` under the package bash 5.
-      Native VMs run on GitHub-hosted QEMU; these jobs are the runtime evidence
-      track for promoting the BSD rows in README.
+      Native VMs run on GitHub-hosted QEMU; FreeBSD, OpenBSD, and NetBSD VM
+      CI jobs are now green (`zig build test -Dfeats=all` + smoke +
+      `regress.sh`; PTY suite not yet in VM CI).
   - [x] Cross-compile matrix for all supported targets, combined with the
         no-Linux-syscall source gate.
     - Expanded `cross-build` to six targets (aarch64-linux + aarch64-macos,
@@ -480,12 +481,13 @@ to `usize` before calling `std.os.linux.errno`.
         notes only when release artifacts exist.
     - Kept Linux packaging; refreshed stale `/proc/self/exe` comments to the
       portable executable-path resolution. No non-Linux release artifacts yet.
-  - [ ] Update `README.md` portability table and `pzish.1` only after runtime
-        evidence on each OS.
-    - README statuses intentionally remain In development/Planned with notes
-      pointing at the new native CI jobs; pzish.1 clarifies the per-target
-      profile backends and fail-closed behavior. Promote rows once native CI
-      is green.
+  - [x] Update `README.md` portability table and `pzish.1` with native CI
+        status and per-target caveats.
+    - Native macOS (`macos-15`, `macos-15-intel`) and FreeBSD/OpenBSD/NetBSD
+      VM CI jobs are green; README rows are updated to Supported with honest
+      notes that PTY tests and prebuilt release binaries remain Linux-only.
+      `pzish.1` documents the per-target profile backends and fail-closed
+      behavior.
 - [x] Verify docs examples (`docs/agents.md`, `docs/security.md`,
   `docs/feat-spec.md`) state which sandbox/profile features are Linux-only
   versus portable.
@@ -518,17 +520,17 @@ explaining that no kernel sandbox backend can enforce the request.
     file-write*`, then re-allow exact write roots + non-persistent device
     literals), escapes/rejects control bytes in paths, applies via
     `sandbox_init` with error cleanup, and fails closed on any profile error.
-    Profile-builder tests compile on macOS; the macOS CI job runs the regress
-    readonly/workdir/allow-write sandbox subtests for runtime validation
-    (pending first green run).
+    Profile-builder tests compile on macOS; the native macOS CI jobs
+    (`macos-15`, `macos-15-intel`) are green running the regress
+    readonly/workdir/allow-write sandbox subtests.
 - [x] OpenBSD: `pledge` + `unveil` backend, fail-closed on unsupported kernels.
   - `sandbox_openbsd.zig` unveils `/` read+exec plus device sinks,
     locks unveil, and calls `pledge()` with broad parent promises and
     write-free `execpromises` (with `error` for graceful ENOSYS denials), so
     `readonly` remains enforced across child execs. Because OpenBSD resets
     unveils on `execve` and pledge cannot express path-scoped writes,
-    `workdir`/`--allow-write` fail closed with `Unsupported`; runtime
-    validation is in the OpenBSD VM CI job (pending first green run).
+    `workdir`/`--allow-write` fail closed with `Unsupported`; the native
+    OpenBSD VM CI job is green running runtime validation.
 - [ ] FreeBSD: Capsicum capabilities-mode backend.
   - Evaluated and deliberately not claimed: Capsicum restricts capability
     descriptors, not pathname opens in arbitrary unmodified children, so it
@@ -591,7 +593,7 @@ zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-016   # Zig 0.16.0
 /opt/zig/0.17.1/zig build test -Dfeats=all --cache-dir /tmp/pzish-cache-017
 ./tests/regress.sh                                             # tested binary
 python3 -u tests/pty_test.py
-zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig feats/lib/feat.zig  # Zig 0.16 only
+zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig src/sandbox.zig src/sandbox_linux.zig src/sandbox_macos.zig src/sandbox_openbsd.zig src/sandbox_freebsd.zig src/sandbox_netbsd.zig feats/lib/feat.zig feats/verify/main.zig feats/jevx/build.zig  # Zig 0.16 only
 
 # Compile checks for targets (necessary but not sufficient)
 zig build -Dtarget=aarch64-macos -Dfeats=all --prefix /tmp/pzish-macos

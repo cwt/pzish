@@ -30,11 +30,11 @@
 //! Keep the name exactly `lib/feat.zig`: one convention, verifiable at a glance.
 //!
 //! `build.zig` is the only build site now, so the module form
-//! (`-Mroot`/`--dep`) is viable too and would delete the sixteen symlinks. That
+//! (`-Mroot`/`--dep`) is viable too and would delete the per-feat symlinks. That
 //! is a migration to make deliberately, not a prerequisite for anything here.
 //!
-//! Take the full `std.process.Init` and use `init.io` / `init.gpa`. `init.arena`
-//! is the right home for values from `env` — and for the argv slice, so
+//! Take the full `std.process.Init` and use `init.io` / `init.gpa` /
+//! `init.environ_map`. `init.arena` is the right home for the argv slice, so
 //! `toSlice(init.arena.allocator())` is the idiom. `toSlice(init.gpa)` leaks:
 //! harmless for a process that is about to exit, but ReleaseSafe's
 //! DebugAllocator reports it on every run (stderr noise a caller reads as an

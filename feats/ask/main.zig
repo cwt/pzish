@@ -21,7 +21,8 @@
 //! as the message, so the sidebar lights it up like an agent permission prompt —
 //! including on remote machines. The report is released on every exit path
 //! (answer, timeout, SIGINT/SIGTERM). It is best-effort: the reporter child gets
-//! /dev/null for all three fds so it can never pollute the answer on stdout, and
+//! /dev/null on stdin/stderr and a drained pipe on stdout so it can never pollute
+//! the answer on stdout, and
 //! a hung Herdr socket is killed after a bound instead of delaying the ask.
 //! Herdr keeps one hook authority per pane, last writer wins; releasing hands
 //! the pane back to screen detection or the previous integration's next report.
@@ -104,8 +105,8 @@ const HerdrPane = struct {
         self.exec(init, &.{ "pane", "release-agent", self.pane, "--source", HERDR_SOURCE, "--agent", HERDR_AGENT }, false);
     }
 
-    /// fork+execve(bin, argv), the reporter inheriting our environment, all
-    /// three fds on /dev/null, reaped within HERDR_REPORT_WAIT_MS or killed.
+    /// Spawn (bin, argv) inheriting our environment, stdin/stderr on /dev/null
+    /// and stdout piped (drained for EOF), reaped within HERDR_REPORT_WAIT_MS or killed.
     /// Every failure is silently ignored: the report is a courtesy to the
     /// sidebar, the ask itself must still work.
     fn exec(self: HerdrPane, init: std.process.Init, args: []const []const u8, honor_interrupt: bool) void {

@@ -1,6 +1,7 @@
 // pk - peek file lines, terse. One question, one answer.
 //   pk FILE              first 10 lines
 //   pk -n 3 FILE         first 3 lines
+//   pk -t 3 FILE         last 3 lines
 //   pk 4..10 FILE        lines 4..9 (Rust exclusive upper)
 //   pk 4..=10 FILE       lines 4..10 (inclusive)
 //   pk ..10 FILE         lines 1..9
@@ -29,7 +30,7 @@ fn parseRange(tok: []const u8) ?LineRange {
 fn printUsage(io: std.Io) void {
     var eb: [256]u8 = undefined;
     var ew = std.Io.File.stderr().writer(io, &eb);
-    ew.interface.writeAll("usage: pk [-n N] | [RANGE] FILE [FILE...]\n") catch {};
+    ew.interface.writeAll("usage: pk [-n N] | -t N | [RANGE] FILE [FILE...]\n") catch {};
     ew.interface.writeAll("  RANGE: 4..10 (exclusive) | 4..=10 (inclusive) | ..10 | 4.. | ..\n") catch {};
     ew.flush() catch {};
 }

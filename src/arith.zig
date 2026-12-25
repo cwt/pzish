@@ -387,7 +387,7 @@ const ArithParser = struct {
         }
         return v;
     }
-    // exponentiation (right-assoc, higher than unary in bash)
+    // exponentiation (right-assoc; lower precedence than unary, higher than * / % in bash)
     fn parsePower(self: *ArithParser) Error!i64 {
         const base = try self.parseUnary();
         if (self.eat("**")) {

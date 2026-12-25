@@ -20,7 +20,8 @@
 //!
 //! **Top-level commands only.** `executeCommand` recurses for command
 //! substitution and PROMPT_COMMAND; recording those would bury the command the
-//! user or agent actually ran under its own internals. The caller passes depth.
+//! user or agent actually ran under its own internals. The caller gates
+//! recording on `exec_depth == 0`.
 //!
 //! **Best-effort.** A failed write is dropped. The trace must never be able to
 //! break or block the shell — if the harness stops reading, the shell keeps

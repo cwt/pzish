@@ -14,10 +14,14 @@ pub fn build(b: *std.Build) void {
     // an agent drives, those checks are the difference between a crash and an
     // exploitable primitive.
     //
-    // Releases build with `--release=safe`. Measured cost: still 1.19-1.80x
-    // faster than bash across the whole bench.sh suite, versus 1.30-2.01x
-    // unchecked. The large penalty (1.78x) shows up only in a tight pure
-    // arithmetic loop, which is not a shape real shell work takes.
+    // Releases build with `--release=safe`. Measured against bash 5.3 on
+    // x86_64-linux across bench.sh: static musl release builds
+    // (`-Dtarget=x86_64-linux-musl`) are 1.38-4.12x faster than bash (typical
+    // ~2.0-2.4x, essentially tied with `--release=fast` on short commands);
+    // dynamically-linked native glibc builds (`.link_libc = true`) are
+    // 1.03-2.13x faster than bash versus 1.08-2.47x unchecked. The largest
+    // safety-check penalty (~1.51x vs `--release=fast`) shows up only in a
+    // tight pure arithmetic loop, where ReleaseSafe still beats bash (~1.5x).
     const optimize = b.standardOptimizeOption(.{});
 
     // Zig 0.16 spells the optimize tags with capitals (`.Debug`); 0.17 uses
@@ -32,7 +36,7 @@ pub fn build(b: *std.Build) void {
     // Strip debug symbols. Off by default so local/dev builds stay debuggable;
     // release artifacts pass -Dstrip=true — release=safe's runtime checks are
     // unaffected (strip removes symbols, not check code), it just drops the
-    // debug info end users don't need (~8.3M -> ~1.5M).
+    // debug info end users don't need (~9.9M -> ~1.8M native glibc, ~11M -> ~1.8M static musl).
     const strip_symbols = b.option(bool, "strip", "Strip debug symbols (for release artifacts)") orelse false;
 
     const exe = b.addExecutable(.{
@@ -76,7 +80,7 @@ pub fn build(b: *std.Build) void {
     //
     // Which set ships: "core" (default), "tooling" (core + the tooling tier),
     // or "all". ONE list, one owner — this is
-    // the only place that decides a feat exists, whether it links libc, and
+    // the only place that decides a feat exists, (all feats compile with link_libc = false) and
     // where it installs.
     //
     // It has to be: the Makefile carried a second copy and the suites a third,
@@ -230,6 +234,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_fuzz_tests.step);
     test_step.dependOn(&run_feat_lib_tests.step);
     // The feats' own unit tests live here too: they were two hand-written lines
-    // in the Makefile, which is why only two of sixteen feats had any.
+    // in the Makefile, which is why only two of the original sixteen feats had any (all 19 feats now run here).
     test_step.dependOn(test_feats);
 }

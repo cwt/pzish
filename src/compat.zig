@@ -5,8 +5,8 @@
 //! shell that does raw fd work for job control, so:
 //!
 //! - `compat.io()` exposes one global `std.Io` for the whole process,
-//!   wired from `std.process.Init` in main (lazy `Io.Threaded` fallback
-//!   for tests).
+//!   wired from `std.process.Init` in main (`std.testing.io` in unit tests,
+//!   lazy `Io.Threaded` fallback for pre-init paths).
 //! - `compat.posix` re-exports what survives in `std.posix` and lifts the
 //!   removed functions from the 0.15.2 stdlib (libc-backed, with Linux
 //!   raw-syscall fast paths where the platform supports them), keeping the
@@ -39,9 +39,8 @@ pub fn setIo(io_: std.Io) void {
     io_initialized = true;
 }
 
-/// Global Io accessor. Lazy Threaded fallback covers unit tests and any
-/// code path that runs before main wires up Init.io. Not thread-safe on
-/// first call — main calls setIo before threads spawn.
+/// Global Io accessor. Uses std.testing.io in unit tests; lazy Threaded
+/// fallback covers any code path that runs before main calls setIo().
 pub fn io() std.Io {
     // The test runner's Io carries argv0/environ, which OpenBSD's
     // processExecutablePath needs; the lazy fallback below has neither.
@@ -187,7 +186,7 @@ pub const posix = struct {
     pub const sigprocmask = std.posix.sigprocmask;
     pub const sigemptyset = std.posix.sigemptyset;
     pub const termios = std.posix.termios;
-    // Terminal attributes through the raw TCGETS/TCSETS ioctls, never libc.
+    // Terminal attributes: raw TCGETS/TCSETS ioctls on Linux (never glibc), libc tcgetattr/tcsetattr elsewhere.
     // Zig 0.17's std.c.termios on Linux is the 44-byte *kernel* struct, but
     // glibc's tcgetattr fills its own 60-byte struct termios: linking libc
     // and calling it smashed the caller's stack (the interactive shell died
@@ -328,7 +327,7 @@ pub const posix = struct {
         return mem.sliceTo(dir, 0);
     }
 
-    // --- lifted from zig 0.15.2 std.posix (libc-backed, linux only) ---
+    // --- lifted from zig 0.15.2 std.posix (libc-backed, with Linux raw-syscall paths) ---
 
     pub fn getenv(key: []const u8) ?[:0]const u8 {
         if (mem.indexOfScalar(u8, key, '=') != null) return null;
@@ -817,7 +816,7 @@ pub const posix = struct {
                 // `wait` builtin's reap loop); crashing here aborted the whole
                 // shell on `sleep 0.1 & wait`.
                 .CHILD => return .{ .pid = -1, .status = 0 },
-                .INVAL => unreachable, // invalid flags (we only pass 0 / NOHANG)
+                .INVAL => unreachable, // invalid flags (we only pass 0 / NOHANG / UNTRACED)
                 else => return .{ .pid = -1, .status = 0 },
             }
         }

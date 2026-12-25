@@ -31,7 +31,7 @@
 //
 // Not in v1: {.}/{/}/{//} replacements, completion-order output, retries,
 // remote execution, --halt-on-error. Each is a real feature; none is needed to
-// be useful. PATH resolution and environment come from libc's execvp.
+// be useful. PATH resolution and environment come from std.process.spawn.
 
 const std = @import("std");
 const feat = @import("lib/feat.zig");

@@ -8,7 +8,7 @@
 //! uses), and writes result frames back. Single-threaded; a session feat's
 //! stdio is pipes, never the terminal.
 //!
-//! Frame protocol v0.3 (one JSON object per line):
+//! Frame protocol v0.4 (one JSON object per line):
 //!   pzish → feat, once at session start
 //!     {"t":"hello","proto":0,"caps":["say","stream","done",...]}
 //!         the session's hostcall capability mask — the guest knows its world
@@ -20,6 +20,8 @@
 //!     {"t":"prompt","text":"<question>"}    ask the human; answer arrives as an
 //!                                           event frame (async: via the
 //!                                           `session answer` builtin)
+//!     {"t":"usage","in":<int>,"out":<int>}  announce turn token usage (additive;
+//!                                           accumulated into `.meta`)
 //!     {"t":"done"}                          end the session
 //!   pzish → feat
 //!     {"t":"result","code":<int>,"out":"<captured stdout>"}   reply to "run"
@@ -66,10 +68,11 @@
 //!     A `prompt` frame is answered `cancelled` (nobody is there to ask).
 //!
 //! Hostile-input discipline (the feat is untrusted):
-//!   - EVERY feat-supplied byte that reaches the terminal or the transcript
-//!     passes through sanitize.writeSanitized — no raw ANSI/OSC, ever. Echoed
-//!     lines carry a pzish-drawn dim `[id:name]` provenance prefix the feat
-//!     cannot forge (SGR is stripped from its text).
+//!   - EVERY feat-supplied byte echoed to the terminal passes through
+//!     sanitize.writeSanitized — no raw ANSI/OSC, ever — and transcript
+//!     records are JSON-escaped (control bytes stored as \u00XX). Echoed
+//!     lines carry a pzish-drawn dim `[sess id:name]` provenance prefix the
+//!     feat cannot forge (SGR is stripped from its text).
 //!   - Frame lines are capped (MAX_FRAME); an oversized line ends the session.
 //!   - Writes to the feat are bounded by a poll timeout; a feat that stops
 //!     reading its stdin is killed, never waited on.
@@ -78,14 +81,9 @@
 //!   - done/EOF is end-of-session by protocol: the child is reaped WNOHANG and
 //!     SIGKILLed if still alive — no blocking waitpid on an untrusted child.
 //!
-//! KNOWN v1 LIMIT (named in AGENT_ARMOR_PLAN.md): servicing a `run` frame
-//! executes the command synchronously inside the input loop; the prompt is
-//! unresponsive until it returns. The fix is pidfd-pollable tool-children in
-//! the poll set — the next slice, not optional hardening.
-//!
-//! v0.1 inherits pzish's environment into the feat and applies no extra sandbox
-//! narrowing — per-exec Landlock/seccomp and the secrets channel land with the
-//! model loop.
+//! Standard-tier session feats inherit pzish's environment; untrusted
+//! extra-tier feats receive `strippedEnv` (`HOME` + shrunk `PATH`). Neither
+//! applies extra per-exec sandbox narrowing beyond the shell's own profile.
 
 const std = @import("std");
 const Shell = @import("Shell.zig");
@@ -520,7 +518,8 @@ fn openCtlFifo(alloc: std.mem.Allocator, id: u32) Ctl {
 
 /// The org registry record for one session: a single-line JSON file any
 /// process can read (`session list` scans the dir). Rewritten on every state
-/// change, removed on finish. State is derived from tool/pending fields.
+/// change and kept as `"state":"ended"` for `ENDED_META_TTL_SECS` after finish.
+/// State is derived from `ended`, `pending_q`, and `tool`.
 fn writeMeta(shell: *Shell, s: *const Session) void {
     const alloc = shell.allocator;
     const path = metaPath(alloc, s.id) orelse return;
@@ -574,8 +573,9 @@ fn writeMeta(shell: *Shell, s: *const Session) void {
 }
 
 /// Transcripts live flat under ~/.zish/sessions/, named
-/// <shellpid>-<id>-<name>.log so concurrent shells never collide. Everything
-/// written to one is already sanitized: `cat transcript` is terminal-safe.
+/// <shellpid>-<id>-<name>.jsonl so concurrent shells never collide. Every
+/// record is JSON-escaped (control bytes emitted as \u00XX), so `cat` is
+/// terminal-safe without a separate sanitize pass.
 fn openTranscript(shell: *Shell, id: u32, name: []const u8) !Transcript {
     const alloc = shell.allocator;
     var dbuf: [std.fs.max_path_bytes]u8 = undefined;

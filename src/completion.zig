@@ -1592,8 +1592,6 @@ fn tryGitCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !boo
     }
 }
 
-/// Suggest full commands from history matching the current input prefix.
-/// Shows unique matching commands, most recent first.
 /// Pipe completion: suggest common pipe targets (grep, sort, head, jq, etc.)
 /// Triggers when user types `| <tab>` or `| gr<tab>` with short prefix.
 fn tryPipeCompletion(self: *Shell, word_result: WordResult) !bool {
@@ -1626,6 +1624,8 @@ fn tryPipeCompletion(self: *Shell, word_result: WordResult) !bool {
     return true;
 }
 
+/// Suggest full commands from history matching the current input prefix.
+/// Shows unique matching commands, most recent first.
 fn tryHistoryCompletion(self: *Shell, current_input: []const u8) !bool {
     const h = self.history orelse return false;
     const prefix = std.mem.trimStart(u8, current_input, " \t");
@@ -2184,7 +2184,6 @@ fn augmentFlagsFromMan(self: *Shell, base_cmd: []const u8, count: usize, desc_po
 ///   -f, --flag          Description text here
 ///   -f, --flag=VALUE    Description text here
 ///   --flag              Description text here
-///       Description continues on next indented line
 fn extractFlagDescription(text: []const u8, flag_end: usize) []const u8 {
     var i = flag_end;
 
@@ -2870,10 +2869,8 @@ pub fn displayCompletions(self: *Shell) !void {
     self.completion.displayed = true;
 }
 
-// Log accepted/rejected completions to ~/.zish/completion_log.jsonl for training.
-// Accepted: user pressed Tab/Right to accept ghost text → positive signal
-// Rejected: user typed a different character while ghost text was visible → negative signal
-// Format: {"ctx":"text","pfx":"prefix","cmp":"completion","src":"ghost_h","act":"accept|reject","ts":N}
+// Log accepted completions to ~/.zish/completion_log.jsonl.
+// Format: {"ctx":"text","pfx":"prefix","cmp":"completion","src":"tab|ghost_h|hist","ts":N}
 const CompletionSource = enum { tab, ghost_history, history_menu };
 
 fn logCompletionWith(cmd: []const u8, word_start: usize, prefix: []const u8, completion: []const u8, source: CompletionSource) void {
@@ -2940,8 +2937,6 @@ fn writeJsonEscaped(buf: *[4096]u8, start: usize, s: []const u8) usize {
 // Ghost text autosuggestion (fish-style)
 // ============================================================
 
-/// Update ghost text suggestion based on current input.
-/// Searches history for a prefix match and stores the suffix in ghost_buf.
 /// Try to suggest a file path from CWD as ghost text.
 /// Returns true if a suggestion was found and set.
 fn ghostFileSuggestion(self: *Shell, partial: []const u8) bool {
@@ -2991,6 +2986,9 @@ fn ghostFileSuggestion(self: *Shell, partial: []const u8) bool {
     return false;
 }
 
+/// Update ghost text suggestion based on current input.
+/// Tries CWD file path completion, then frecency-ranked history prefix match,
+/// storing the suffix in `self.ghost.buf`.
 pub fn updateGhostText(self: *Shell) void {
     self.ghost.len = 0;
 
@@ -3002,7 +3000,7 @@ pub fn updateGhostText(self: *Shell) void {
     if (self.completion.mode) return;
 
     // Strategy 0: CWD-aware file path completion
-    // If user is typing a path-like thing (contains / or starts with . or after space)
+    // If user is typing a path-like word (starts with ., /, or ~)
     if (cmd.len > 0) {
         const last_space = std.mem.lastIndexOfScalar(u8, cmd, ' ');
         const word_start = if (last_space) |s| s + 1 else 0;

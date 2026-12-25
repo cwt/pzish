@@ -11,7 +11,7 @@ const types = @import("types.zig");
 pub const LIT_DOLLAR: u8 = 0x01;
 pub const LIT_BACKTICK: u8 = 0x02;
 
-// Sentinel bytes bracketing a double-quoted region inside a *mixed* word
+// Sentinel bytes bracketing any quoted region (single, double, $'...', or backslash-escaped) inside a *mixed* word
 // (`a"$x"b`, `$y"$x"`, `"*"$z`). Once the quotes are stripped, nothing else
 // records which bytes were quoted, and field splitting and globbing must apply
 // only outside them. The field builder (eval.zig, walkWord) honours them;
@@ -114,7 +114,7 @@ const State = enum {
     comment,
     // escape
     esc,
-    // URL (e.g., https://example.com?a=1&b=2)
+    // Unused: URLs are lexed as ordinary words (see .normal state).
     url,
     test_rhs, // pattern/regex RHS of ==/!=/=~ inside [[ ]]
 };
@@ -1622,7 +1622,7 @@ pub const Lexer = struct {
                 },
 
                 .url => {
-                    // URL mode: allow &, ?, =, etc. until whitespace or shell-specific operators
+                    // Unused: URLs are lexed as ordinary words (see .normal state).
                     if (c == null) {
                         self.state = .normal;
                         return self.makeToken(.Word);

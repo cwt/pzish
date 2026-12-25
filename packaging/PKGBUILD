@@ -1,9 +1,9 @@
 # Maintainer: Chaiwat Suttipongsakul <cwt@bashell.com>
 #
-# Canonical, in-repo source of truth for the AUR package. The release workflow
-# (.github/workflows/release.yaml) copies this into the AUR repo on each tag,
-# sets pkgver from the tag, and runs `updpkgsums` to fill sha256sums from the
-# actual GitHub tarball. Do not hand-edit pkgver/sha256sums here.
+# Canonical, in-repo source of truth for the AUR package. AUR is published by
+# hand (see .github/workflows/release.yaml); set pkgver from the tag and run
+# `updpkgsums` to fill sha256sums from the actual GitHub tarball. Do not
+# hand-edit pkgver/sha256sums here.
 pkgname=pzish
 pkgver=0.0.0
 pkgrel=1
@@ -12,9 +12,9 @@ arch=('x86_64')
 url="https://github.com/cwt/pzish"
 license=('MIT')
 depends=('glibc')
-# pzish requires the Zig 0.17 std/build API.
-makedepends=('zig>=0.17.0')
-source=("$pkgname-$pkgver.tar.gz::https://github.com/rotkonetworks/$pkgname/archive/v$pkgver.tar.gz")
+# pzish supports Zig 0.16.0 and 0.17.x.
+makedepends=('zig>=0.16.0')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/cwt/$pkgname/archive/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {
@@ -22,8 +22,8 @@ build() {
     zig build --release=safe
 
     # Standard feats, staged into $srcdir by the build system that owns them:
-    # build.zig decides which feats exist, which link libc, and the registry
-    # layout. `-Dfeat-layout=registry` writes <root>/standard/<name>/{bin,feat.toml},
+    # build.zig decides which feats exist and the registry layout (all feats
+    # compile with link_libc = false). `-Dfeat-layout=registry` writes <root>/standard/<name>/{bin,feat.toml},
     # which is the shape the shell resolves. A feat's rubrics are compiled into
     # its binary, the same way the shared library is, so there is no data file
     # for a package to carry and no way to ship a feat without one.

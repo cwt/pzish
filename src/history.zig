@@ -131,7 +131,7 @@ pub const History = struct {
         // 65535 covers the 14-byte header + 40-byte nonce/tag overhead.
         if (command.len > 65000) return;
 
-        // Security: Sanitize command - remove control characters except tab/newline
+        // Security: Reject commands containing disallowed control characters (allow tab/newline)
         if (!isCommandSafe(command)) return error.UnsafeCommand;
 
         // Calculate hash for deduplication
@@ -262,7 +262,7 @@ pub const History = struct {
         for (command) |c| {
             switch (c) {
                 // Printable ASCII, tab, newline, and UTF-8 bytes (>= 0x80).
-                // Only C0 control characters are rejected (escape-injection
+                // Only C0 control characters (except tab/newline) and DEL (0x7F) are rejected (escape-injection
                 // into the history display); accented/CJK/emoji commands are
                 // valid and must be recorded now that UTF-8 input is accepted.
                 32...126, '\t', '\n', 0x80...0xFF => {},

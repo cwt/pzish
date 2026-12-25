@@ -3,8 +3,8 @@
 //! The whole design rests on one rule: **spawning is subdivision, not creation.**
 //! A child agent gets a SLICE of its parent's budget, never a fresh grant, so a
 //! spawn tree of arbitrary depth and fan-out can never spend more than its ROOT
-//! grant. This is the fork-bomb / cost-explosion defense for recursive agents
-//! (see docs/agent-cloud.md §3): the LLM-call metering an agent goes through is
+//! grant. This is the fork-bomb / cost-explosion defense for recursive agents:
+//! the LLM-call metering an agent goes through is
 //! `budget spend`, and the act of spawning a child is `budget split`.
 //!
 //!   budget new   <id> <credits>              create a root pool (the grant)
@@ -26,14 +26,13 @@ const std = @import("std");
 const alloc = std.heap.page_allocator;
 // Shared feat primitives. Zig confines imports to the root file's own
 // directory, so this feat dir carries a `lib/feat.zig` symlink to
-// ../lib/feat.zig. build.zig is the only thing that compiles this file —
-// including whether it links libc.
+// ../../lib/feat.zig. build.zig is the only thing that compiles this file.
 const feat = @import("lib/feat.zig");
 
 const MAX_STATE = 16 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
-// small helpers (feats are standalone; kept syscall-shaped like aur/gf)
+// small helpers (thin wrappers over feats/lib/feat.zig)
 // ---------------------------------------------------------------------------
 
 // Environment lookups go through `feat.env`, the shared zero-libc reader (Zig

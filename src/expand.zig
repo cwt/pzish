@@ -408,7 +408,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                 continue;
             }
 
-            // $@ and $* - all positional parameters joined with a space
+            // $@ (joined with space) and $* (joined with first char of $IFS)
             if (i < input.len and (input[i] == '@' or input[i] == '*')) {
                 try appendPositionalParams(sh, &result, input[i]);
                 i += 1;
@@ -908,7 +908,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                                 }
                                 try result.append(sh.allocator, '\'');
                             },
-                            'a' => {}, // no variable attributes tracked for display
+                            'a' => {}, // TODO: format attribute flags from Shell.var_attrs / readonly_names / exported / arrays
                             else => try result.appendSlice(sh.allocator, v),
                         }
                     }
@@ -1115,7 +1115,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
 //
 // $(...) and `...` capture a command's stdout. These live here because command
 // substitution is part of expansion; they drive the shell's own evaluator
-// (sh.executeCommandInternal) so shell-local variables, functions, and builtins
+// (sh.executeCommand) so shell-local variables, functions, and builtins
 // behave exactly as in an interactive session, and only fall back to /bin/sh
 // when the internal path errors.
 // ---------------------------------------------------------------------------
@@ -1127,7 +1127,7 @@ pub fn executeCommandAndCapture(sh: *Shell, command: []const u8) ![]const u8 {
     const trimmed_cmd = std.mem.trim(u8, command, " \t\n\r");
     if (trimmed_cmd.len == 0) return sh.allocator.dupe(u8, "");
 
-    // pwd fast path (pure builtin, no output-affecting state)
+    // pwd fast path (NOTE: returns physical getcwd rather than logical $PWD)
     if (std.mem.eql(u8, trimmed_cmd, "pwd")) {
         var buf: [4096]u8 = undefined;
         const cwd = compat.posix.getcwd(&buf) catch return sh.allocator.dupe(u8, "");
@@ -1139,22 +1139,6 @@ pub fn executeCommandAndCapture(sh: *Shell, command: []const u8) ![]const u8 {
         sh.allocator.dupe(u8, "");
 }
 
-/// Run a command through pzish's own evaluator with stdout captured, returning
-/// the output. stdout is restored afterwards.
-///
-/// The capture sink is an unlinked temp file, not a pipe. This is the whole
-/// point: a regular file never blocks on `write`, so a command emitting more
-/// than a pipe buffer (64 KiB) cannot deadlock — which a pipe would, because
-/// `executeCommandInternal` runs the command and `waitpid`s for it on this same
-/// thread, with nothing draining the pipe until after it returns. Draining the
-/// pipe on a background thread would make the shell briefly multi-threaded while
-/// it `fork`s to exec — a latent deadlock (a child inheriting a mutex the
-/// vanished reader thread held). No thread means the bug class cannot occur.
-///
-/// The file is created O_EXCL with a random name and unlinked immediately, so
-/// there is no on-disk artifact and no symlink/TOCTOU window: after the create
-/// only our fd reaches the inode. It costs no more than the pipe+thread it
-/// replaces — an unlinked tmpfs file versus a `clone` per substitution.
 /// An unlinked O_EXCL temp file for capturing command output. A regular file
 /// never blocks on `write`, so a command emitting more than a pipe buffer
 /// cannot deadlock a single-threaded reader-after-the-fact; unlinked
@@ -1179,6 +1163,22 @@ pub fn createCaptureFile() !compat.posix.fd_t {
     }
 }
 
+/// Run a command through pzish's own evaluator with stdout captured, returning
+/// the output. stdout is restored afterwards.
+///
+/// The capture sink is an unlinked temp file, not a pipe. This is the whole
+/// point: a regular file never blocks on `write`, so a command emitting more
+/// than a pipe buffer (64 KiB) cannot deadlock — which a pipe would, because
+/// `executeCommand` runs the command and `waitpid`s for it on this same
+/// thread, with nothing draining the pipe until after it returns. Draining the
+/// pipe on a background thread would make the shell briefly multi-threaded while
+/// it `fork`s to exec — a latent deadlock (a child inheriting a mutex the
+/// vanished reader thread held). No thread means the bug class cannot occur.
+///
+/// The file is created O_EXCL with a random name and unlinked immediately, so
+/// there is no on-disk artifact and no symlink/TOCTOU window: after the create
+/// only our fd reaches the inode. It costs no more than the pipe+thread it
+/// replaces — an unlinked tmpfs file versus a `clone` per substitution.
 fn captureInternal(sh: *Shell, command: []const u8) ![]const u8 {
     const capfd = try createCaptureFile();
     defer compat.posix.close(capfd);

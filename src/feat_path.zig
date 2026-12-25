@@ -1,6 +1,6 @@
 //! Portable executable-relative feat path discovery.
 //!
-//! One owner for the shipped system feat root: eval/zish feat resolution and
+//! One owner for the shipped system feat root: eval/pzish feat resolution and
 //! completion must derive the same `<prefix>/share/pzish/feats` path from the
 //! running binary. `std.process.executableDirPath` resolves the executable
 //! portably (Linux procfs, macOS `_NSGetExecutablePath`, BSD sysctl) instead of

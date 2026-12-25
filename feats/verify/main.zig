@@ -6,10 +6,10 @@
 //!   echo "<code>" | verify zig  → compile-check stdin as zig; exit 0 ok / 1 fail
 //!   verify rust < file.rs       → same, from a file on stdin
 //!
-//! It compiles/checks only — it never runs the code. Each checker child is
-//! `timeout`-wrapped so a pathological input can't hang. Exit: 0 compiles, 1 does
-//! not (diagnostics on stdout), 3 no checker for that language (skip, not fail),
-//! 2 usage error.
+//! It compiles/checks only — it never runs the code. Each checker child runs
+//! under a std.Io timeout so a pathological input can't hang. Exit: 0 compiles,
+//! 1 does not (diagnostics on stdout), 2 usage error, 3 unknown language,
+//! 4 known language with no checker installed.
 
 const std = @import("std");
 const feat = @import("lib/feat.zig");
@@ -395,7 +395,7 @@ fn printCaps(init: std.process.Init) void {
 fn usage() void {
     warn(
         \\verify — compile-check code, or check a PROOF with its assistant.
-        \\  verify caps            list installable checkers (compilers + proof oracles)
+        \\  verify caps            list installed checkers (compilers + proof oracles)
         \\  verify <lang> < code   check stdin; exit 0 ok / 1 fail / 3 unknown / 4 no checker
         \\  verify lake <dir>      `lake build` a Lean 4 project; its own *.lean (not .lake/)
         \\                         must be hole-free; exit 0 built / 1 hole|fail / 2 no lakefile / 4 no lake

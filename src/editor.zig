@@ -266,7 +266,7 @@ pub const EditBuffer = struct {
         return count;
     }
 
-    /// column offset within current line (chars since last \n or start)
+    /// byte offset within current line (bytes since last \n or start)
     pub fn currentCol(self: *const Self) u16 {
         var col: u16 = 0;
         var i = self.cursor;
@@ -430,8 +430,8 @@ pub const TermState = struct {
     row: u16 = 0, // cursor row relative to prompt
     col: u16 = 0, // cursor column
     rows_owned: u16 = 1, // rows our content spans
-    width: u16 = 0, // must be set via resize()
-    height: u16 = 0, // must be set via resize()
+    width: u16 = 0, // set via TermView.updateSize()
+    height: u16 = 0, // set via TermView.updateSize()
 };
 
 /// zero-allocation syntax highlighter - state machine
@@ -860,7 +860,7 @@ pub const TermView = struct {
         // track rendering position as we emit (seeded identically to cursor_pos)
         var render_pos = prompt_pos;
 
-        // emit content with syntax highlighting and continuation markers
+        // emit content with syntax highlighting
         var hl = SyntaxHighlighter{};
         var ti: usize = 0;
         while (ti < text.len) {
@@ -1048,7 +1048,7 @@ test "EditBuffer undo" {
     try std.testing.expect(buf.undo());
     try std.testing.expectEqualStrings("hello world", buf.slice());
 
-    // Second undo fails (single level)
+    // Second undo fails (only one snapshot saved)
     try std.testing.expect(!buf.undo());
 }
 

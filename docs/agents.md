@@ -128,9 +128,10 @@ sandboxed and read the denials.
   rather than weakening the guarantee).
 - Needs no root, no container, no image, no `LD_PRELOAD`.
 - Bounds pzish itself, so a bug in the shell is contained by the same limit.
-- Denies `ptrace`/`process_vm_*` (and `kexec`) via a seccomp filter, so a
-  sandboxed process can't attach to or read another process's memory — closing
-  the yama-`ptrace_scope=0` escape below regardless of the sysctl.
+- On Linux, denies `ptrace`/`process_vm_*`/`pidfd_getfd` (and `kexec`) via a
+  seccomp filter, so a sandboxed process can't attach to or read another
+  process's memory (or steal open fds) — closing the yama-`ptrace_scope=0`
+  escape below regardless of the sysctl.
 - Costs nothing at runtime — a one-time syscall at startup, inherited across
   exec.
 

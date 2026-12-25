@@ -633,8 +633,9 @@ pub const IfsSplitter = struct {
     }
 };
 
-/// Match a shell glob against `text` in O(|pattern| * |text|) time using
-/// iterative star backtracking (no recursion, no exponential blowup on `*a*a*...`).
+/// Match a shell glob against `text`. Standard globs run in O(|pattern| * |text|)
+/// using iterative star backtracking (no recursion, no exponential blowup on `*a*a*...`);
+/// extglob groups (`?(...)`, `*(...)`, `+(...)`, `@(...)`, `!(...)`) recurse via `matchExtGlob`.
 pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
     var p: usize = 0;
     var t: usize = 0;

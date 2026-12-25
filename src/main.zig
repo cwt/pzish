@@ -146,10 +146,10 @@ pub fn main(init: std.process.Init) void {
         // Without that, a stale binary looks exactly like a broken feature.
         if (res.isSet("json")) {
             var jbuf: [256]u8 = undefined;
-            // Advertise sandbox only when this build/target can actually
-            // enforce a profile (Landlock available). On macOS/BSD the profile
-            // fails closed until a native backend lands, so claiming the
-            // feature here would make the capability probe lie.
+            // Advertise sandbox only when this target has an enforceable backend
+            // (Linux Landlock+seccomp, macOS Seatbelt, OpenBSD unveil+pledge). On
+            // targets without a native backend (FreeBSD, NetBSD, etc.) the profile
+            // fails closed, so claiming the feature here would make the probe lie.
             const json = if (sandbox.available())
                 std.fmt.bufPrint(
                     &jbuf,
@@ -284,9 +284,9 @@ const params = [_]cli.Flag{
 /// is describing a policy that wants a file, not a flag.
 const max_write_roots = 8;
 
-/// Best-effort "which argument was bad" for the error message. cli.parse
-/// reports it in the Result, but the Result is gone on the error path, so
-/// find the first thing that looks like an unknown option.
+/// Best-effort "which argument was bad" for the error message: cli.parse
+/// only returns an error tag without the offending argv element, so scan
+/// for the first option-like argument.
 fn firstOptionLikeArg(argv: []const []const u8) []const u8 {
     for (argv[1..]) |a| {
         if (a.len >= 2 and a[0] == '-' and !std.mem.eql(u8, a, "--")) return a;

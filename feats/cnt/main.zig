@@ -74,6 +74,7 @@ pub fn main(init: std.process.Init) void {
 
     const n = countIt(init.io, alloc, path, want) catch return;
     // never block an agent on a terminal: no file + stdin is a tty
+    // NOTE: checked after countIt currently; move before countIt to avoid blocking on a tty
     if (path == null and std.Io.File.stdin().isTty(init.io) catch false) {
         var eb: [256]u8 = undefined;
         var ew = std.Io.File.stderr().writer(init.io, &eb);

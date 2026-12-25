@@ -1,4 +1,4 @@
-// secure_ast.zig - immutable ast with arena allocation
+// ast.zig - immutable AST with arena allocation
 
 const std = @import("std");
 

@@ -1,6 +1,6 @@
 # pzish frames — the session-feat hostcall protocol
 
-Status: draft v0.1 (tracks frame protocol v0.3)
+Status: draft v0.1 (tracks frame protocol v0.4; `hello.proto = 0`)
 Scope: the **complete** wire contract between pzish and a **session feat**.
 Anything not specified here does not exist. See [feat-spec.md](feat-spec.md)
 for what a feat *is* (the `fork + exec + argv + stdio` boundary and the trust
@@ -77,7 +77,7 @@ v1 derivation from the feat's trust tier:
   spawned with a **stripped environment**.
 
 The mask is a **policy gate, not containment**: a guest denied `run` still sits
-inside its Landlock/seccomp jail. Denials are loud and attested — a structured
+inside its platform sandbox (Landlock+seccomp on Linux, Seatbelt on macOS, unveil+pledge on OpenBSD). Denials are loud and attested — a structured
 `error` frame **plus** a transcript line — never a silent drop. The mask
 *enables* delegation-narrowing (a parent agent hands a child a strictly
 narrower mask), though inheritance is not yet wired: today caps derive from
@@ -157,7 +157,7 @@ The guest is untrusted. The host enforces:
 
 - **Every guest byte that reaches the terminal passes through the sanitizer**
   (`sanitize.zig`) — no raw ANSI/OSC ever. Echoed lines carry a pzish-drawn dim
-  `[id:name]` provenance prefix the feat cannot forge (its own SGR is stripped).
+  `[sess id:name]` provenance prefix the feat cannot forge (its own SGR is stripped).
 - **Frame lines are capped** (`MAX_FRAME`); an oversized line ends the session.
 - **Writes to the guest are bounded** by a poll timeout; a guest that stops
   reading its stdin is killed, never waited on.

@@ -35,7 +35,7 @@ On the unmodified tree, Zig 0.17.0/0.17.1 build and pass `zig build test
 | `build.zig:184` | `addPassthruArgs` does not exist on `std.Build.Step.Run` | Use `@hasField(std.Build, "args")`: on 0.16 `b.args` + `run_cmd.addArgs(args)`, on 0.17 `run_cmd.addPassthruArgs()` |
 | `src/compat.zig:785-795` | `@typeInfo(T).@"enum"` has `.fields` in 0.16, not `.field_names` / `.field_values` | Branch inside `comptime` on `@hasField(@TypeOf(info), "field_names")`: 0.17 uses parallel name/value arrays; 0.16 uses `info.fields` |
 | `src/main.zig:264-271` | `builtin.mode` tags are `.Debug/.ReleaseSafe/.ReleaseFast/.ReleaseSmall` in 0.16, not lowercase | Reuse ordinal-based `compat.optimize_mode_name` (from `../szn/src/compat.zig`): `switch (@intFromEnum(builtin.mode)) { 0..3 => ... }` |
-| `feats/verify/main.zig:379` | `linux.errno(sub)` takes `usize` on 0.16, while `sub` is `isize`; 0.17 accepts `anytype` | Cast explicitly: `linux.errno(@as(usize, @bitCast(sub)))` |
+| `feats/verify/main.zig:379` | `linux.errno(sub)` takes `usize` on 0.16, while `sub` is `isize`; 0.17 accepts `anytype` | Cast explicitly: `linux.errno(@as(usize, @bitCast(sub)))` (Phase 5 later removed `std.os.linux` from `feats/verify/main.zig` entirely) |
 | `feats/jevx/build.zig:22` | Standalone jevx build also compares `optimize != .debug` | Same optimize-mode gate as `build.zig` |
 
 Temporary-copy probe after applying only those gates:
@@ -101,7 +101,8 @@ Temporary-copy probe after applying only those gates:
   - [x] Apply the same optimize-mode gate for `.strip`.
 - [x] `feats/verify/main.zig`
   - [x] Cast `linux.errno(sub)` to `usize` via
-        `linux.errno(@as(usize, @bitCast(sub)))`.
+        `linux.errno(@as(usize, @bitCast(sub)))` (Phase 5 later removed
+        `std.os.linux` from `feats/verify/main.zig` entirely).
 - [x] `build.zig.zon` and `feats/jevx/build.zig.zon`
   - [x] Set `.minimum_zig_version = "0.16.0"`.
 
@@ -174,6 +175,8 @@ Temporary-copy probe after applying only those gates:
      always pass an explicit `@as(usize, @bitCast(result))`.
    - `std.process.openExecutable`: `File.OpenFlags` in 0.16 vs
      `Dir.OpenFileOptions` in 0.17 — wrap in `compat` or avoid in shared code.
+   - `std.process.Child.Term.success()`: 0.17-only method — match
+     `switch (term) { .exited => |c| c == 0, else => false }` instead.
    - `std.Io.File.isTty`, `std.Io.File.lock`, `std.process.spawn`,
      `std.process.executablePath*`, `std.Io.Dir.*`, `std.Io.random`,
      `std.Io.sleep`, `std.Io.Clock` are present in both 0.16.0 and 0.17.1.

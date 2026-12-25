@@ -838,7 +838,7 @@ fn printfParseInt(arg: []const u8) struct { val: i64, ok: bool } {
         else if (c == '_') 63
         else return .{ .val = 0, .ok = false };
         if (d >= base) return .{ .val = 0, .ok = false };
-        v = v * base + d; // wraps like bash
+        v = v * base + d; // NOTE: uses checked * and + (traps on overflow in ReleaseSafe; TODO: wrapping *% / +%)
     }
     const s: i64 = @bitCast(v);
     return .{ .val = if (neg) -% s else s, .ok = true };
@@ -1185,7 +1185,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     var prompt: ?[]const u8 = null;
     var timeout_secs: ?u32 = null;
     var nchars: ?usize = null;
-    var exact_chars: ?usize = null; // -N: read exactly N chars, keeping delimiters
+    var exact_chars: ?usize = null; // -N: read exactly N bytes, keeping delimiters
     var delim: u8 = '\n';
     var array_var: ?[]const u8 = null; // -a NAME
     var silent = false;
@@ -1343,7 +1343,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
 
     if (!used_fast) {
         if (exact_chars) |limit| {
-            // -N reads exactly `limit` characters, preserving delimiters.
+            // -N reads exactly `limit` bytes (raw readOneByte, not UTF-8 chars), preserving delimiters.
             var count: usize = 0;
             while (count < limit) {
                 var b: [1]u8 = undefined;
@@ -2332,10 +2332,9 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
     return ret;
 }
 
-/// shopt [-s|-u] [-q] [-p] [name...]. Only options pzish implements are
+/// shopt [-s|-u] [-q] [-p] [-o] [name...]. Only options pzish implements are
 /// accepted; anything else is an error rather than a silent no-op, so a
-/// script never believes it got behaviour it did not. `extglob` can be turned
-/// off (pzish has no extended globs) but not on.
+/// script never believes it got behaviour it did not.
 fn shopt(shell: *Shell, args: []const []const u8) !u8 {
     const Opt = struct { name: []const u8, ptr: ?*bool };
     const opts = [_]Opt{
@@ -2364,7 +2363,7 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
             'p' => print_cmd = true,
             'o' => o_mode = true,
             else => {
-                try shell.stderr().print("shopt: -{c}: invalid option\nshopt: usage: shopt [-pqsu] [optname ...]\n", .{f});
+                try shell.stderr().print("shopt: -{c}: invalid option\nshopt: usage: shopt [-opqsu] [optname ...]\n", .{f});
                 return 2;
             },
         };
@@ -2496,15 +2495,19 @@ fn help(shell: *Shell, args: []const []const u8) !u8 {
     _ = args;
     try shell.stdout().writeAll(
         \\pzish builtins:
-        \\  cd, pwd, pushd, popd, dirs    directory navigation
-        \\  echo, printf, read            i/o
-        \\  export, unset, set, local     variables
-        \\  alias, unalias                aliases
-        \\  source, eval, exec            execution
-        \\  type, hash, history           info
-        \\  jobs, fg, bg, wait, disown    job control
-        \\  test, [, true, false          conditionals
-        \\  shift, getopts                argument handling
+        \\  cd, pwd, pushd, popd, dirs, .., ..., -  directory navigation
+        \\  echo, printf, read, mapfile, readarray  i/o
+        \\  export, unset, set, shopt, local        variables & options
+        \\  declare, readonly                       variables & attributes
+        \\  alias, unalias                          aliases
+        \\  source, ., eval, exec, builtin, command execution
+        \\  type, which, hash, history, help        info
+        \\  jobs, fg, bg, wait, kill, disown, trap  job control & signals
+        \\  test, [, true, :, false                 conditionals
+        \\  shift, getopts, compgen                 argument & completion helpers
+        \\  exit, return, break, continue           control flow
+        \\  time, times                             timing
+        \\  feat, session, chpw                     feats, sessions, history key
         \\
     );
     return 0;
@@ -2702,7 +2705,7 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
 
 /// `session` — inspect and drive async agent sessions (the file/command
 /// surface of the agent armor):
-///   session [list]              list live sessions
+///   session [list [--json]]     list live and recently ended sessions
 ///   session answer <id> <text>  answer a session's pending question
 ///   session kill <id>           end a session (SIGKILL if it lingers)
 ///   session log <id>            print a session's transcript path
@@ -2769,7 +2772,7 @@ fn sessionCmd(shell: *Shell, args: []const []const u8) !u8 {
         return 0;
     }
 
-    try shell.stderr().writeAll("session: usage: session [list | answer <id> <text> | kill <id> | log <id>]\n");
+    try shell.stderr().writeAll("session: usage: session [list [--json] | answer <id> <text> | kill <id> | log <id>]\n");
     return 1;
 }
 
@@ -3157,8 +3160,8 @@ fn timeCmd(shell: *Shell, args: []const []const u8) !u8 {
                 \\      --help           show this help
                 \\
                 \\examples:
-                \\  time ls              basic timing (bash-style)
-                \\  time -v ls           verbose with memory stats
+                \\  time ls              basic timing (one-line zsh-style with memory)
+                \\  time -v ls           multiline bash-style timing with memory stats
                 \\  time -n 100 ls       benchmark with statistics
                 \\  time -n 50 -w 5 cmd  benchmark with warmup
                 \\

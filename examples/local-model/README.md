@@ -90,9 +90,11 @@ pzish --profile workdir --allow-write "$HOME/.zish:/tmp" -c '<the agent>'
   the `sh -c` it forks, and by everything those spawn.
 - `$HOME/.zish` must be writable: `agent` writes its curl config and request
   body there with mode 0600, so the API key is never a process argument.
-- Landlock does not restrict the network, so the loopback request to the model
-  is unaffected. Which is also the honest caveat — see
-  [what it does not stop](../../README.md#what-it-does-not-stop). The reason
+- The sandbox (Landlock on Linux, Seatbelt on macOS) does not restrict the
+  network, so the loopback request to the model is unaffected. Which is also
+  the honest caveat — see
+  [docs/agents.md](../../docs/agents.md#what-this-does-and-does-not-buy-you) and
+  [docs/security.md](../../docs/security.md). The reason
   that caveat bites less here is that the model *is* local: there is no remote
   endpoint in the loop to disclose to.
 

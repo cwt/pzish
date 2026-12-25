@@ -95,7 +95,7 @@ pub const Vim = struct {
         return c;
     }
 
-    /// handle key input, returns true if key was consumed
+    /// Handle a keystroke in the current vi mode and return the KeyResult.
     pub fn handleKey(self: *Self, buf: *editor.EditBuffer, key: u8) KeyResult {
         return switch (self.mode) {
             .normal => self.handleNormal(buf, key),
@@ -1360,7 +1360,7 @@ pub const KeyResult = enum {
     mode_changed, // mode changed, update prompt
     need_more, // waiting for more keys (e.g., 'g' prefix)
     unhandled, // key not handled by vim
-    execute, // enter pressed in normal mode - execute command
+    execute, // unused: dispatch.zig intercepts Enter before vim.zig
 };
 
 fn isWordChar(c: u8) bool {

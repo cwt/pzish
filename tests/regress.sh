@@ -198,7 +198,7 @@ printf '\n%s\n' "capability restriction (--profile)"
 # across exec and cannot be relaxed, so restricting the session restricts every
 # child — that inheritance is the property worth guarding.
 #
-# Skipped where the kernel has no Landlock (it is queried, not assumed).
+# Skipped where the target/kernel has no sandbox backend (probed, not assumed).
 if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
     # These must run *with* the flag, so they cannot use expect() (which shells
     # out without it). An earlier version of this block did, and passed by
@@ -1150,7 +1150,7 @@ if [ -x "$PAR" ]; then
     [ $? -eq 2 ] && report_pass "para: {} with -n>1 rejected" \
         || report_fail "para: {} with -n>1 rejected" "exit 2" "$?" "ambiguous combo"
     # no leftover temp files
-    ls /tmp/zish_para_* >/dev/null 2>&1 \
+    ls /tmp/.pzish-para-* >/dev/null 2>&1 \
         && report_fail "para: no leftover temp" "clean" "temp left" "cleanup" \
         || report_pass "para: no leftover temp"
 else
@@ -1216,9 +1216,7 @@ chmod +x "$WORK"/deps-*.zish
 # these need ZISH_FEAT_PATH set per case, with stderr kept: a refusal is
 # diagnosed there. `deps_run` pins exact stdout + status; `deps_refuse` pins a
 # non-zero status, a stderr diagnostic, and — the assertion that matters — that
-# the script body never ran. (pzish's `-c` shell also prints its own
-# "command not found" to stdout whenever the child's status is 127, so refusal
-# cases cannot assert an exact stdout.)
+# the script body never ran.
 deps_run() { # NAME WANT_OUT WANT_STATUS WANT_ERR SCRIPT
     local name="$1" want_out="$2" want_status="$3" want_err="$4" script="$5"
     selected "$name" || { SKIP=$((SKIP + 1)); return; }

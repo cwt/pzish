@@ -73,8 +73,8 @@
 //   .jevx (or `-x FILE` first) is script mode. Without jevx on PATH, pzish can
 //   run it: `#!/usr/bin/env -S pzish -c 'feat run jevx -x "$0" "$@"'`.
 //
-//   `set` lines are options, vim-style, several per line: lines probs quiet
-//   text invert json export[=PFX] model=M batch=N — an unknown name is an
+//   `set` lines are options, vim-style, several per line: lines nul probs quiet
+//   text invert json local export[=PFX] model=M batch=N — an unknown name is an
 //   error. They apply first; the command line adds to them, and its -m/-b win.
 //   Words left on the command line become the state, joined by spaces ("$*"),
 //   so a script reads stdin or its arguments, never both.
@@ -121,9 +121,10 @@
 //   services); -m still applies.
 //   Key: ~/.zish/openrouter.key, else ~/.config/jevx/openrouter.key (or under
 //   $XDG_CONFIG_HOME), else OPENROUTER_API_KEY; for the typesafe backend the
-//   same with typesafe.key / TYPESAFE_API_KEY. Key files must be 0600. The key and
-//   the body reach curl through open fds 3 and 4 — never argv, never a
-//   file, so a SIGKILL leaves nothing behind. 429/529 are retried with
+//   same with typesafe.key / TYPESAFE_API_KEY. Key files must be 0600. The key
+//   and the body are staged in fresh 0600 temp files under /tmp, opened onto
+//   fds 3 and 4, and unlinked by a /bin/sh wrapper before exec'ing curl —
+//   never in argv, and no path survives once curl starts. 429/529 are retried with
 //   backoff. `--mock FILE` replays canned {"status":N,"body":"..."} lines
 //   instead of the network, for tests.
 //
@@ -1215,8 +1216,8 @@ fn run(init: std.process.Init) !u8 {
     var srcs: std.ArrayListUnmanaged([]const u8) = .empty;
 
     // Script mode: `-x FILE` first, or a first argument named *.jevx — the
-    // shape a `#!/usr/bin/env jevx` (or `#!/usr/bin/env -S pzish feat run jevx
-    // -x`) line produces. The file's `set` options go first, then the command
+    // shape a `#!/usr/bin/env jevx` (or
+    // `#!/usr/bin/env -S pzish -c 'feat run jevx -x "$0" "$@"'`) line produces. The file's `set` options go first, then the command
     // line; leftover words on the command line are the state, like "$*".
     var script: ?[]const u8 = null;
     var rest_at: usize = 1;

@@ -4,14 +4,15 @@
 #
 #   packaging/deb/build.sh <x86_64|aarch64> [version] [outdir]
 #
-# The package carries the STATIC MUSL build, not the glibc-dynamic one the
-# release attaches: a static binary has no glibc symbol floor, so one .deb
-# installs unchanged on bookworm (Proxmox 8), trixie, 22.04 and 24.04, and
-# Depends stays empty. The musl binary passes the same regress + pty suites.
+# The package carries the STATIC MUSL build (matching the release binary): a
+# static binary has no glibc symbol floor, so one .deb installs unchanged on
+# bookworm (Proxmox 8), trixie, 22.04 and 24.04, and Depends stays empty. The
+# musl binary passes the same regress + pty suites.
 #
 # The core feat tier (build.zig's "ships with the shell" set; tooling and the
 # agent stack install through gf) ships at <prefix>/share/pzish/feats/standard, the
-# path the shell derives from /proc/self/exe. Without them the catalog is empty
+# path the shell derives portably from its executable location via
+# std.process.executableDirPath (src/feat_path.zig). Without them the catalog is empty
 # and cannot bootstrap (`gf`, which installs feats, is itself one), so an
 # empty feat stage is a build failure, never a hollow package.
 #
@@ -77,7 +78,7 @@ chmod 644 "$root/usr/share/doc/pzish/changelog.Debian.gz"
 
 # Both deliberate: static musl is what makes one .deb portable, and the feats
 # live under share/ because the shell resolves <prefix>/share/pzish/feats from
-# /proc/self/exe (same layout as the AUR package).
+# its executable path via std.process.executableDirPath (same layout as the AUR package).
 install -d "$root/usr/share/lintian/overrides"
 cat > "$root/usr/share/lintian/overrides/pzish" <<'EOF'
 pzish: statically-linked-binary [*]

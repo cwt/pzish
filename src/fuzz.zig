@@ -174,11 +174,11 @@ fn smithBytes(smith: *Smith, out: []u8) []u8 {
 
 /// A long unbroken token followed by an escape.
 ///
-/// Targets the MAX_TOKEN_LENGTH (1024) boundary specifically: the
-/// escape-continuation paths in lexer.zig @memcpy an already-accumulated token
-/// without re-checking it against the destination array, so the bug only
-/// appears once a token has grown past the limit. Neither driver would
-/// stumble onto a 1024-character run of non-metacharacters on its own.
+/// Regression test for the former MAX_TOKEN_LENGTH (1024) boundary bug when
+/// lexer.zig used fixed token buffers and escape-continuation paths @memcpy'd
+/// without re-checking the destination array (lexer.zig now heap-allocates
+/// input.len * 2 + 64). Neither driver would stumble onto a 1024-character run
+/// of non-metacharacters on its own.
 fn buildLongToken(buf: []u8, run_len: usize, tail: u8) []const u8 {
     @memset(buf[0..run_len], 'a');
     buf[run_len] = '\\';
@@ -296,16 +296,11 @@ fn fuzzArith(shell: *Shell, smith: *Smith) !void {
 // Deeply nested expressions — stack exhaustion
 // ---------------------------------------------------------------------------
 //
-// Both the arithmetic evaluator and the command parser are recursive descent
-// with no depth counter. Hostile input is a single long run of opening
-// brackets; there is no matching close required to blow the stack, because the
-// recursion happens on the way down. A shell that segfaults on a pasted string
-// is a denial of service, and in the "model output reaches the shell" threat
-// model it is trivially reachable.
-//
-// Depth is capped well below what a default 8 MiB stack tolerates so a *pass*
-// is meaningful. If these start crashing, the fix is an explicit depth limit
-// returning a syntax error, the way bash caps expansion nesting.
+// Both ArithParser (max_parse_depth = 256) and Parser (MAX_RECURSION_DEPTH = 32)
+// enforce explicit recursion limits returning syntax/recursion errors instead of
+// overflowing the stack. Hostile input is a single long run of opening brackets;
+// there is no matching close required to hit the depth cap. These sweeps verify
+// deeply nested input fails cleanly without crashing.
 
 const max_nest_depth = 2_000;
 

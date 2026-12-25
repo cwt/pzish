@@ -6,8 +6,8 @@
 Everything in tests/regress.sh runs `pzish -c`, which never touches the line
 editor, job control signals, or terminal handover. That is most of what an
 interactive shell *is*, and none of it had any coverage — the tab-completion
-RCE lived there, and so does the TIOCSPGRP path that the macOS port computes
-but has never exercised.
+RCE lived there, and so does the TIOCSPGRP path that the macOS port computed
+and had never exercised.
 
 A pty is the only way to test it. Piping stdin makes isatty() false and the
 shell takes an entirely different path, which is exactly why the earlier
@@ -1146,8 +1146,7 @@ def _(sh):
 
 @test("UTF-8 ctrl-r reverse search accepts and backspaces multibyte queries")
 def _(sh):
-    # crypto.zig creates ~/.config/zish non-recursively, so give this shell a
-    # HOME whose .config/zish already exists so history initializes cleanly.
+    # Isolate history state for this shell.
     hist_home = tempfile.mkdtemp(prefix="zish-pty-hist-")
     os.makedirs(os.path.join(hist_home, ".config", "zish"), exist_ok=True)
     small = Shell(env_extra={"HOME": hist_home})

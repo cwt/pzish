@@ -1,7 +1,6 @@
 //! team — orchestrate a swarm of agents on one task (the Grok-Heavy shape),
-//! bounded by the budget conservation primitive. This is sequencing brick #2 of
-//! docs/agent-cloud.md §5: the Captain / worker / critic pattern over the shared
-//! agent-to-agent substrate.
+//! bounded by the budget conservation primitive: the Captain / worker / critic
+//! pattern over the shared agent-to-agent substrate.
 //!
 //!   team run <root-budget> <task...>
 //!
@@ -32,7 +31,7 @@
 //!   budget split <parent> <child> <credits>   (nonzero if parent short)
 //!   budget spend <id> <credits>               (nonzero if id short)
 //!   budget balance <id>                        (prints an integer)
-//!   agent [--mock <file>] <prompt>             (stdout = the agent's text)
+//!   agent [--mock <file>] --ask <prompt>       (stdout = the agent's text; or `agent solo` with ZISH_TEAM_TOOLS=1)
 //! The blackboard — a shared file under ~/.zish — is the collaboration medium:
 //! workers append, critic+captain read (the structured agent-to-agent shared file).
 
@@ -250,7 +249,7 @@ fn jesc(s: []const u8, max: usize) []u8 {
 }
 
 // ---------------------------------------------------------------------------
-// small helpers (syscall-shaped, matching feats/aur & feats/gf)
+// small helpers (thin wrappers over feats/lib/feat.zig)
 // ---------------------------------------------------------------------------
 
 fn getEnv(name: []const u8) ?[]const u8 {
@@ -905,8 +904,8 @@ fn verifyAndGate(io: std.Io, agent_bin: []const u8, budget_bin: []const u8, veri
 
 fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) u8 {
     // A dispatched run can carry the topic's prior conversation for continuity.
-    // It is prepended to the decompose + synth prompts (workers get only their
-    // subtask). Rendered into the {context} slot; empty = no preamble.
+    // Rendered into the {context} slot of decompose, worker, and synth prompts;
+    // empty = no preamble.
     const ctx_block: []const u8 = if (context.len > 0)
         std.fmt.allocPrint(alloc, "PRIOR CONVERSATION (context for continuity; the NEW request is last, act on it):\n{s}\n\n", .{context}) catch ""
     else
@@ -1291,10 +1290,8 @@ pub fn main(init: std.process.Init) u8 {
     // Full Init installs a no-op SIGPIPE handler; a filter must die on a closed
     // stdout like every other CLI, so restore the default before doing anything.
     feat.restoreSigpipe();
-    // `std.process.Init` is the only io this feat has: everything that reads an
-    // environment variable takes it as an argument. The environment block itself
-    // is captured once — it is a kernel-provided constant, not a service with a
-    // lifetime — because execve needs it verbatim to give each child its env.
+    // Capture `init.environ_map` and `init.io` once for `getEnv` and our I/O
+    // helpers; child processes inherit the environment via `std.process.spawn`.
     env_map = init.environ_map;
     g_io = init.io;
     return run(init.io, init.minimal.args);

@@ -300,7 +300,7 @@ pub fn preprocess(
     try temps.append(allocator, owned_path.?);
     owned_path = null;
 
-    // Build new command: prefix < /tmp/zish_heredoc_TS <line_rest>; suffix
+    // Build new command: prefix< /tmp/zish_heredoc_{e|q}_{hex}<line_rest>\n<suffix>
     const need_suffix = suffix.len > 0;
     const total_len = prefix.len + 2 + tmp_path.len + line_rest.len + if (need_suffix) 1 + suffix.len else 0;
     const result = try allocator.alloc(u8, total_len);

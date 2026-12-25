@@ -29,7 +29,7 @@ The three tiers exist to assign **trust and capability**, not to organize files.
 ### 1.2 standard
 - Separate static Zig binary, shipped with pzish, installed by default into the
   registry under `standard/`.
-- Present by default, **omit-able** in a minimal build (`-Dno-standard-feats`).
+- Present by default, selectable at build time via `-Dfeats=core|tooling|all|<names>`.
 - Trusted-ish: authored and shipped by you, exec'd (so a bug is contained).
 - This is where Python-replacement shell/harness tooling lives.
 
@@ -99,8 +99,8 @@ Wired into `builtins.zig` via `isBuiltin`/`dispatch` under the name `feat`.
                           (prints nothing when all resolve). The runtime half
                           of §12: a dependency that depends on a mode has no
                           declaration to read
-    pzish feat install <src>     install an extra tier feat (copies dir into extra/)
-    pzish feat uninstall <name>  remove an extra feat (refuses core/standard)
+    (Installation and removal are handled by the `gf` feat, not subcommands of
+    the `feat` builtin; `feat` implements `list`, `help`, `run`, `deps`, and `need`.)
 
 Resolution order: `standard` before `extra` on name collision; an explicit
 `standard/name` or `extra/name` qualified path always wins.
@@ -152,7 +152,7 @@ request, but that is out of this contract and must not be relied upon.
 
 1. **extra is untrusted.** Exec it in a stripped environment, never as root by
    default, and only via explicit `feat run`.
-2. **Manifest is hostile input** for extra; read only the five fields, reject
+2. **Manifest is hostile input** for extra; read only the documented manifest fields (§3), reject
    the rest.
 3. **Never elevate.** pzish does not grant a feat privileges beyond the user; a
    feat gets exactly the user's ambient permissions.
@@ -215,9 +215,9 @@ These seven are literally the operations I used Python for this session.
 - Feats live under `feats/<name>/` in the repo: `main.zig`, its `feat.toml`, and
   any data it owns under `rubrics/`.
 - **`build.zig` is the only thing that compiles a feat.** One list decides which
-  feats exist, whether each links libc, and where it installs — `-Dfeats` takes
-  `core` (default), `all`, or an explicit comma-separated list, and
-  `-Dfeat-layout` selects the install shape. There is no Makefile loop and no
+  feats exist and where they install (all feats compile with `link_libc = false`) —
+  `-Dfeats` takes `core` (default), `tooling`, `all`, or an explicit comma-separated
+  list, and `-Dfeat-layout` selects the install shape. There is no Makefile loop and no
   per-suite `zig build-exe`: a second build site is a second answer to "what is
   a feat", and those answers had already drifted apart.
 - The registry tree the shell reads is
@@ -246,16 +246,16 @@ carries a relative symlink and imports through it:
 
 Keep the name exactly `lib/feat.zig`. The module form (`-Mroot` / `--dep`) is
 also viable now that `build.zig` is the only build site — it would delete the
-sixteen symlinks — but it is a migration to make deliberately, not a
+per-feat symlinks (currently 13 across 19 feats) — but it is a migration to make deliberately, not a
 prerequisite for anything here.
 
 **Zero libc.** Zig 0.16 removed `std.posix.getenv` and
 `std.process.getEnvVarOwned`, which is why feats used to link libc for one
 lookup; `feat.env` instead reads the startup `std.process.Init.environ_map`
-passed in by the feat's `main` (no `/proc` and no libc). The `feat_libc` list
-in `build.zig` names only the feats that still need libc for something real
-(`para`, for `execvp`), with the reason noted there. A feat that newly needs
-libc is a change to that list *and* to its justification — not a quiet `-lc`.
+passed in by the feat's `main` (no `/proc` and no libc). No feat links libc:
+`build.zig` sets `.link_libc = false` unconditionally for every feat (including
+`para`, which uses `std.process.spawn`). A feat that newly needs libc would be
+a deliberate change to `build.zig` with justification — not a quiet `-lc`.
 
 ## 12. Script feat dependencies (`zish-deps`)
 

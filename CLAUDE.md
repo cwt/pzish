@@ -46,11 +46,14 @@ code the deidrec/redshiftzero lenses.
   not threads — a shell forks constantly and `fork` + live threads is a
   deadlock hazard. Parallelism belongs in a feat (a process orchestrator), not
   the interpreter.
-- **Fail-closed containment.** `--profile` applies Landlock (`sandbox.zig`) and
-  a seccomp denylist (`seccomp.zig`) once at startup on Linux (aiming for
-  fail-closed native backends on other POSIX OSes), inherited across exec,
-  refusing to run rather than degrading. The fd-3 trace (`trace.zig`) is
-  unforgeable (relocated + CLOEXEC) and attests the enforced profile.
+- **Fail-closed containment.** `--profile` dispatches through `src/sandbox.zig`
+  to per-OS backends (`sandbox_linux.zig` Landlock + `seccomp.zig` denylist on
+  Linux, `sandbox_macos.zig` Seatbelt on macOS, `sandbox_openbsd.zig`
+  `unveil`+`pledge` for `readonly` on OpenBSD, and fail-closed
+  `sandbox_freebsd.zig`/`sandbox_netbsd.zig` elsewhere) once at startup,
+  inherited across exec, refusing to run rather than degrading. The fd-3 trace
+  (`trace.zig`) is unforgeable (relocated + CLOEXEC) and attests the enforced
+  profile.
 - **Feats are the extension model** — standalone binaries the shell execs
   (`fork+exec+argv+stdio`, no plugin ABI). A feat never shadows a real binary;
   its name must not collide with an installed command. See `docs/feat-spec.md`.
@@ -68,7 +71,7 @@ for duplicates, measure before claiming a performance gap).
   is a bug that was once real. Use `same_as_bash` when bash pins the semantics.
 - `python3 tests/pty_test.py` — the interactive layer (line editor, job control,
   signals, terminal handover) that `pzish -c` never exercises.
-- `make test` runs regress + `zig build test`; `make test-pty` runs the pty suite.
+- `make test` runs `regress.sh`, `zig build test -Dfeats=all`, all 10 feat test scripts, and `./benchmark/run.sh --selftest`; `make test-pty` runs the pty suite.
 - Ship builds with `--release=safe` (bounds/overflow/alignment checks on).
 - A change to the interactive/job-control layer needs a pty regression that
   fails red on the old binary and passes green on the new one.

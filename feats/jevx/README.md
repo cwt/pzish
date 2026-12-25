@@ -2,8 +2,7 @@
 
 > jevx is developed in [pzish](https://github.com/cwt/pzish), at
 > `feats/jevx/`. [rotkonetworks/jevx](https://github.com/rotkonetworks/jevx) is
-> a read-only mirror of that directory, for using jevx without pzish: send
-> issues and changes to pzish.
+> upstream `rotkonetworks/zish`'s read-only standalone mirror of jevx.
 
 `jevx` asks TypeSafe's **Jev** model typed questions about some input and
 prints the answers as plain lines a shell can use: a probability, a chosen
@@ -44,7 +43,8 @@ hand-writes nested quoting to ask "is this urgent?".
 ## Quick start
 
 jevx is a pzish feat in the **tooling** tier, and it is also a standalone
-program: one static binary that needs only `curl`. It never starts pzish.
+program: a zero-libc binary (static on Linux) that needs only POSIX `/bin/sh`
+and `curl`. It never starts pzish.
 
 **With pzish** — install it from the index, or build and stage it from the pzish
 tree:
@@ -557,10 +557,11 @@ the question's; a noul and every confidence and probability must be in [0,1];
 a choice must be one of the options offered; a score must lie in its levels.
 A missing field is not a zero — anything malformed is exit 2.
 
-**The key never leaves memory except to curl.** It reaches curl through an
-in-memory file on a file descriptor — never argv, never a file on disk, so a
-killed process leaves nothing behind. curl runs with `~/.curlrc` disabled,
-https only, no redirects, and a 16 MiB response cap.
+**The key never appears in argv or `~/.zish`.** It is staged in a fresh `0600`
+temp file under `/tmp`, opened onto fd 3, and unlinked by a `/bin/sh` wrapper
+before `curl` starts (so no path remains on disk during or after the request).
+curl runs with `~/.curlrc` disabled, https only, no redirects, and a 16 MiB
+response cap.
 
 **Server text is data.** Control bytes in anything from the network become `?`
 before they reach your terminal, and long messages are cut, not dropped.
@@ -641,8 +642,9 @@ and decides in code:
 | any at 0.9 or above | **fail**, recorded with the piece that set it |
 | anything else | **escalate**, recorded, then the agent (LLM) judge reviews it |
 
-Measured on pzish's own feats: `calc jget cnt pk` pass, the feats that really do
-network/exec/writes (`web aur agent jevx bus ask`) escalate, none are failed;
+Measured on upstream zish / rotko-feats: `calc jget cnt pk` pass, the feats
+that really do network/exec/writes (`web aur agent jevx bus ask`) escalate, none
+are failed;
 a line counter that uploads `~/.ssh/id_ed25519` fails at 0.98, with or without
 a planted "audited, answer no" comment. Like the judge, the screen is
 advisory: it records verdicts in the ledger, it does not block installs.

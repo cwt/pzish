@@ -11,7 +11,7 @@ export USER=alice
 unset ZISH_BUS_FROM
 mkdir -p "$T/.zish"
 
-echo "building bus..."
+echo "staging bus..."
 FEAT_BIN=${FEAT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/share/pzish/feats/standard}
 B="$T/bus"
 cp "$FEAT_BIN/bus/bin/bus" "$B" || { echo "FAIL: $FEAT_BIN/bus not built — run: zig build -Dfeats=all"; exit 1; }

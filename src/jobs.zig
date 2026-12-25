@@ -27,7 +27,7 @@ const tiocspgrp: u32 = blk: {
 /// hardcoded. It was `0x5410`, the Linux value: on any other platform that
 /// number names a *different* ioctl, so the call would compile and then do
 /// something unrelated at runtime — the worst kind of portability bug, because
-/// the build stays green. Same pattern as TIOCGWINSZ in Shell.zig.
+/// the build stays green. Same pattern as TIOCGWINSZ in compat.zig.
 pub fn tcsetpgrp(fd: posix.fd_t, pgrp: posix.pid_t) posix.TermioSetPgrpError!void {
     // The request is bit-cast because macOS types the ioctl request as a
     // signed c_int, and 0x80047476 does not fit in one as a positive value.
@@ -425,7 +425,6 @@ pub const JobTable = struct {
         }
     }
 
-    /// Wait for a job to stop or complete
     /// Decoded child wait(2) status. One owner so the foreground reap and job
     /// waits report $? identically — a signaled or stopped child is 128+signo,
     /// never a bare exit code.

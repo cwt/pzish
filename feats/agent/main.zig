@@ -200,7 +200,7 @@ const Message = struct {
 };
 
 // Tool-sets. The shell loop offers run_command (executed via the session frame
-// protocol); the captain offers dispatch_team + ask_human (executed by forking
+// protocol); the captain offers dispatch_team + ask_human (executed by spawning
 // the `team` and `ask` feats). Both are plain OpenAI function-tool arrays.
 const SHELL_TOOLS =
     "[{\"type\":\"function\",\"function\":{\"name\":\"run_command\"," ++
@@ -449,10 +449,8 @@ pub fn main(init: std.process.Init) void {
     // Full Init installs a no-op SIGPIPE handler; a filter must die on a closed
     // stdout like every other CLI, so restore the default before doing anything.
     feat.restoreSigpipe();
-    // `std.process.Init` is the only io this feat has: every function below that
-    // reads an environment variable goes through `getEnv`. Both the startup
-    // environment map and the raw envp block (execve hands it to children
-    // verbatim) are captured once, not a service with a lifetime.
+    // Capture `init.environ_map` and `init.io` once for `getEnv` and our I/O
+    // helpers; child processes inherit the environment via `std.process.spawn`.
     const io = init.io;
     env_map = init.environ_map;
     g_io = io;
@@ -472,7 +470,7 @@ pub fn main(init: std.process.Init) void {
     // captain: the conversational front. `agent captain --thread <file> <msg>` —
     // holds a topic thread (OpenAI messages in a JSONL file), runs the tool loop
     // with the captain tool-set (dispatch_team, ask_human), appends the turn back.
-    // No session host, no hello frame — it forks its tools directly.
+    // No session host, no hello frame — it spawns its tools directly.
     if (hasCaptainFlag(args)) {
         std.process.exit(runCaptain(io, args));
     }
@@ -682,8 +680,8 @@ fn appendToolResult(io: std.Io, history: *std.ArrayListUnmanaged(Message), id: [
     }) catch {};
 }
 
-/// One request with bounded exponential backoff on 429/5xx. Deterministic
-/// jitter (no clock in a feat): jitter derived from the attempt number.
+/// One request with bounded exponential backoff on 429/5xx, using
+/// deterministic per-attempt jitter.
 fn fetchWithBackoff(io: std.Io, mock: *?Mock, home: []const u8, endpoint: []const u8, key: []const u8, request: []const u8) ?HttpReply {
     var attempt: usize = 0;
     while (attempt < MAX_RETRIES) : (attempt += 1) {
@@ -1007,8 +1005,8 @@ fn runAsk(io: std.Io, args: std.process.Args) u8 {
     var model: []const u8 = getEnv("ZISH_AGENT_MODEL") orelse DEFAULT_MODEL;
     var mock_path: ?[]const u8 = null;
     // system prompt: --system <text> wins, else $ZISH_AGENT_SYSTEM, else the
-    // default team-member instruction. Lets a caller (e.g. the `captain` feat)
-    // reuse this plain-completion transport with its own persona.
+    // default team-member instruction. Lets a caller reuse this
+    // plain-completion transport with its own persona.
     var system: []const u8 = getEnv("ZISH_AGENT_SYSTEM") orelse ASK_SYSTEM;
     var prompt: std.ArrayListUnmanaged(u8) = .empty;
     defer prompt.deinit(alloc);
@@ -1461,7 +1459,7 @@ fn renderThreadText(home: []const u8, path: []const u8) []u8 {
 
 const ToolOutcome = struct { result: []const u8, run: []const u8 };
 
-/// Execute one captain tool by forking the relevant feat. Returns the tool-result
+/// Execute one captain tool by spawning the relevant feat. Returns the tool-result
 /// content fed back to the model, plus a run id when it dispatched a team run.
 fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8, name: []const u8, args_json: []const u8) ToolOutcome {
     if (std.mem.eql(u8, name, "dispatch_team")) {
@@ -1488,7 +1486,7 @@ fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8
         defer call.deinit(alloc);
         call.append(alloc, ask_bin) catch {};
         call.append(alloc, q) catch {};
-        // up to 4 options
+        // NOTE: call starts with [ask_bin, q], so < 5 currently caps at 3 options (TODO: < 6 for 4)
         const p = std.json.parseFromSlice(std.json.Value, alloc, args_json, .{}) catch null;
         if (p) |pp| if (pp.value == .object) if (pp.value.object.get("options")) |ov| if (ov == .array) {
             for (ov.array.items) |opt| if (opt == .string and call.items.len < 5) {
@@ -1635,7 +1633,7 @@ fn usageCaptain() u8 {
 
 // ===========================================================================
 // solo — a self-contained tool-using worker. Same model loop as the live-shell
-// agent, but it executes run_command itself (fork+exec, no session host) so it
+// agent, but it executes run_command itself (std.process.spawn, no session host) so it
 // can be a team worker: `agent solo <prompt>` gathers real evidence (read files,
 // `web search`/`web fetch`, run checkers) and prints a findings report. Turns
 // tool-less `--ask` workers into agents that gather real evidence.
@@ -1643,7 +1641,7 @@ fn usageCaptain() u8 {
 
 const SOLO_SYSTEM =
     \\You are a focused worker agent with ONE tool, run_command: it runs a shell
-    \\command in a real Linux shell and returns its combined stdout+stderr (bounded)
+    \\command in a real POSIX shell and returns its combined stdout+stderr (bounded)
     \\and exit code. USE it to gather real evidence — read files (cat, rg, sed),
     \\search/read the web (`web search <query>`, `web fetch <url>`), run builds and
     \\checkers — never guess when you can check. Keep commands small and targeted;
@@ -1801,7 +1799,7 @@ fn runSolo(io: std.Io, args: std.process.Args) u8 {
             },
         }
     }
-    // ran out of turns — emit whatever the last assistant text would be as a stub
+    // ran out of turns — record summed usage and emit a turn-limit notice
     writeSoloMeta(io, pt_sum, ct_sum, model, "");
     emit("agent solo: reached the turn limit without a final answer\n");
     return 0;

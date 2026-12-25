@@ -1,12 +1,13 @@
 // bus — a durable, offset-addressable message log between agents.
 //
-//   bus pub <channel> [--from LABEL] [text...]    append one message
-//   bus read <channel> [flags]                    print messages, oldest first
+//   bus pub <channel> [--from LABEL] [--thread ID] [text...]  append one message
+//   bus read <channel> [flags]                                print messages, oldest first
 //
 // read flags:
 //   --after <name>     only messages after this one (resume a cursor)
+//   --thread <id>      only messages in this thread
 //   --follow           keep printing as new messages arrive
-//   --json             the stored record verbatim, instead of ts/from/text
+//   --json             the stored record verbatim, instead of ts/from/thread/text
 //   --print-cursor     write the last message's name to stderr
 //
 // Why a log and not a socket: a subscriber that was not connected still gets the
@@ -22,7 +23,7 @@
 // order and a cursor is just "the last name I saw".
 //
 // A channel is a directory, so `ls ~/.zish/bus` is the channel list and
-// `ls ~/.zish/bus/#tasks` is that channel's history. No index to keep in sync.
+// `ls ~/.zish/bus/tasks` is that channel's history. No index to keep in sync.
 
 const std = @import("std");
 const feat = @import("lib/feat.zig");
@@ -283,8 +284,8 @@ fn lessThanName(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
 
-/// One stored message, rendered. Returns false when it was filtered out, so the
-/// caller's cursor still advances past messages it chose not to show.
+/// One stored message, rendered. Returns false when it was filtered out or
+/// could not be read/parsed (in which case `cmdRead` does not advance `last`).
 /// `--json` emits the bytes exactly as stored: a consumer that speaks JSON pays
 /// no re-encoding and loses no precision.
 fn printMessage(arena: std.mem.Allocator, io: std.Io, path: []const u8, json: bool, want_thread: ?[]const u8) bool {

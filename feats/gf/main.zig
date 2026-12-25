@@ -39,8 +39,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 // Shared feat primitives. Zig confines imports to the root file's own
 // directory, so this feat dir carries a `lib/feat.zig` symlink to
-// ../lib/feat.zig. build.zig is the only thing that compiles this file —
-// including whether it links libc.
+// ../../lib/feat.zig. build.zig is the only thing that compiles this file.
 const feat = @import("lib/feat.zig");
 
 const alloc = std.heap.page_allocator;
@@ -50,11 +49,12 @@ const MAX_ARCHIVE = 64 * 1024 * 1024; // download size cap
 const MAX_MANIFEST = 64 * 1024;
 const MAX_NAME = 32;
 
-// The built-in feat index: rotko's release channel. `gf install/list/search`
-// resolve against this with zero config; `ZISH_FEAT_INDEX` overrides it. The
-// index URL is the rolling `latest/download` pointer, but each entry inside it
-// pins an IMMUTABLE `releases/download/<tag>/…` tarball URL + sha256 (see
-// `make dist-all`), so a release cut mid-fetch can never 404 a pinned artifact.
+// The built-in feat index: currently still points to upstream
+// rotkonetworks/zish's release channel (not yet switched to cwt/pzish, which
+// has no releases published yet). `gf install/list/search` resolve against this
+// with zero config; `ZISH_FEAT_INDEX` overrides it. The index URL is the
+// rolling `latest/download` pointer, and each entry pins an IMMUTABLE
+// `releases/download/<tag>/…` tarball URL + sha256 (see `make dist-all`).
 const DEFAULT_FEAT_INDEX = "https://github.com/rotkonetworks/zish/releases/latest/download/index.jsonl";
 
 // This host's arch, matched against an index entry's optional `arch` field so a
@@ -68,7 +68,8 @@ const HOST_ARCH: []const u8 = switch (builtin.target.cpu.arch) {
 
 /// The feat index to use: the caller's `ZISH_FEAT_INDEX` if set, else the
 /// built-in default. `is_default` is the trust signal — only the built-in
-/// default (rotko's own release channel) earns a standard-tier install; a
+/// default (currently upstream rotkonetworks/zish's release channel) earns a
+/// standard-tier install; a
 /// user-pointed index or a bare URL stays quarantined in extra/.
 fn indexUrl(init: std.process.Init) struct { url: []const u8, is_default: bool } {
     if (feat.env(init.environ_map, "ZISH_FEAT_INDEX")) |u| return .{ .url = u, .is_default = false };
@@ -195,7 +196,7 @@ test "forceTier rewrites or appends the tier line" {
 }
 
 // ===========================================================================
-// syscall plumbing
+// process and filesystem helpers
 // ===========================================================================
 
 // Environment lookups go through `feat.env`, the shared zero-libc reader (Zig
@@ -250,8 +251,8 @@ fn termCode(term: std.process.Child.Term) u8 {
     };
 }
 
-/// Spawn via /usr/bin/env (or the explicit argv), inherit stdio, return the
-/// child's exit code (255 on spawn/abnormal-exit).
+/// Spawn `argv`, inherit stdio, and return the child's exit code (255 on
+/// spawn/abnormal exit).
 fn execStatus(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) u8 {
     var avbuf: [64][]const u8 = undefined;
     const av = cArgvSlices(argv, &avbuf) orelse return 255;
@@ -318,8 +319,8 @@ fn writeFile(path: []const u8, bytes: []const u8, mode: std.posix.mode_t) bool {
     return feat.writeFileMode(g_io, path, bytes, mode);
 }
 
-/// Spawn via /usr/bin/env, capturing stdout (for sha256sum). Returns null on
-/// spawn failure or non-zero exit.
+/// Spawn `argv` and capture stdout. Returns null on spawn failure or non-zero
+/// exit.
 fn execCapture(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) ?[]u8 {
     var avbuf: [64][]const u8 = undefined;
     const av = cArgvSlices(argv, &avbuf) orelse return null;
@@ -915,7 +916,7 @@ fn validateTree(init: std.process.Init, tmp: []const u8, payload_dir: []const u8
     return null;
 }
 
-/// List a directory's entries (skipping . and ..) via libc opendir/readdir.
+/// List a directory's entries (skipping . and ..) via std.Io.Dir.
 /// Names are duped into `alloc`; more than names.len entries fails closed
 /// (null) — a legitimate feat archive is tiny.
 fn listDir(init: std.process.Init, path: []const u8, names: [][]u8) ?[][]u8 {
@@ -1739,7 +1740,7 @@ fn run(init: std.process.Init) u8 {
 
     if (std.mem.eql(u8, first, "settings")) {
         const key = args.next();
-        if (key == null) return cmdSettings(init); // interactive checklist
+        if (key == null) return cmdSettings(init); // list all settings (ZFS-style)
         const val = args.next();
         if (args.next() != null) return usage("usage: gf settings [<key> [true|false]]", .{});
         return cmdSetting(init, key.?, val); // scriptable get/set
@@ -1811,12 +1812,12 @@ fn run(init: std.process.Init) u8 {
             switch (r.kind) {
                 .tarball => {
                     expected_sha = r.pin;
-                    // A sha-verified tarball from gf's OWN default index (rotko's
-                    // release channel) installs to standard/, callable at once.
+                    // A sha-verified tarball from gf's OWN default index (currently
+                    // upstream rotkonetworks/zish's release channel, until cwt/pzish
+                    // publishes releases) installs to standard/, callable at once.
                     // A user-pointed ZISH_FEAT_INDEX or a bare `gf <url>` stays
                     // quarantined in extra/ — quarantine protects against
-                    // third-party publishers, not against the same release
-                    // channel that ships pzish itself.
+                    // third-party publishers.
                     if (ix.is_default) to_standard = true;
                 },
                 .git => {
@@ -1984,7 +1985,7 @@ fn run(init: std.process.Init) u8 {
         if (shadowsPath(init, name)) return fail("name {s} collides with an installed command — a feat never shadows a real binary", .{name});
     }
 
-    // force the quarantine tier in the manifest, mark the binary executable
+    // force the install tier in the manifest, mark the binary executable
     const rewritten = forceTier(manifest, tier_name) catch return fail("out of memory", .{});
     if (!writeFile(mf_path, rewritten, 0o600)) return fail("cannot rewrite manifest", .{});
     {

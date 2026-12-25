@@ -1,4 +1,4 @@
-.TH PZISH 1 "August 2026" "pzish 0.26.4" "User Commands"
+.TH PZISH 1 "December 2026" "pzish 0.26.4" "User Commands"
 .SH NAME
 pzish \- Portable Zig Shell, a fast UTF-8 native shell with vim editing and job control
 .SH SYNOPSIS
@@ -104,10 +104,11 @@ unknown profile name exits with status 2, and a kernel that cannot enforce the
 requested profile exits with status 1. \fBnone\fR needs no kernel support and
 always starts.
 .PP
-Every restrictive profile additionally installs a seccomp syscall filter that
+On Linux, every restrictive profile also installs a seccomp syscall filter that
 denies
 .BR ptrace ,
-.BR process_vm_readv / process_vm_writev
+.BR process_vm_readv / process_vm_writev ,
+.BR pidfd_getfd
 and
 .B kexec
 \(em syscalls a shell's children have no legitimate use for. Denied calls
@@ -241,7 +242,7 @@ Literal string, no expansion
 Variables and command substitution expanded
 .TP
 .B $'escape sequences'
-Supports \\n, \\t, \\e, \\xHH, etc.
+Supports \\n, \\t, \\e, \\xHH, \\uXXXX, \\UXXXXXXXX, \\cX, etc.
 .TP
 .B \e
 Escape next character
@@ -261,6 +262,12 @@ echo ${VAR#pat}   # remove shortest prefix
 echo ${VAR##pat}  # remove longest prefix
 echo ${VAR%pat}   # remove shortest suffix
 echo ${VAR%%pat}  # remove longest suffix
+echo ${VAR:off:len} # substring (character-aware)
+echo ${VAR/pat/rep} # pattern substitution (// for all)
+echo ${VAR^^}     # uppercase (${VAR,,} for lowercase)
+echo ${VAR@Q}     # transformation (@Q/@U/@u/@L/@A)
+echo ${!prefix@}  # variable names matching prefix
+echo ${!arr[@]}   # array indices
 .fi
 .RE
 .SS Arrays
@@ -273,6 +280,8 @@ echo ${arr[@]}         # all elements
 echo ${#arr[@]}        # array length
 arr+=(four)            # append
 arr[1]=TWO             # modify element
+echo ${arr[@]:1:2}     # array slice
+arr=([2]=two)          # sparse indexed assignment
 .fi
 .RE
 .SS Command Substitution
@@ -329,6 +338,8 @@ done
 
 case word in
     pattern) commands ;;
+    pattern) commands ;&    # fall through to next arm
+    pattern) commands ;;&   # continue testing remaining arms
     *) default ;;
 esac
 .fi
@@ -398,15 +409,19 @@ Print arguments. \fB\-n\fR omits newline, \fB\-e\fR enables escapes.
 .B printf \fIformat\fR [\fIargs\fR...]
 Formatted output. Supports %s, %d, %x, %o, %f, %c, %b, %q and width/precision.
 .TP
-.B read \fR[\fB\-r\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-t\fR \fIsec\fR] [\fB\-n\fR \fIcount\fR] [\fB\-s\fR] [\fB\-d\fR \fIdelim\fR] [\fB\-a\fR \fIarray\fR] [\fIvar\fR...]
+.B read \fR[\fB\-r\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-t\fR \fIsec\fR] [\fB\-n\fR \fIcount\fR] [\fB\-N\fR \fIcount\fR] [\fB\-s\fR] [\fB\-d\fR \fIdelim\fR] [\fB\-a\fR \fIarray\fR] [\fIvar\fR...]
 Read line into variables.
 \fB\-r\fR raw mode (no backslash escapes),
 \fB\-p\fR display prompt,
 \fB\-t\fR timeout in seconds,
-\fB\-n\fR read exactly N characters,
+\fB\-n\fR read up to N characters,
+\fB\-N\fR read exactly N bytes (preserving delimiters),
 \fB\-s\fR silent (no echo),
 \fB\-d\fR use delimiter instead of newline,
 \fB\-a\fR read into array.
+.TP
+.B mapfile \fR[\fIoptions\fR] [\fIarray\fR], readarray
+Read lines from stdin into an array.
 .SS Conditionals
 .TP
 .B test \fIexpr\fR, [ \fIexpr\fR ]
@@ -425,14 +440,17 @@ Remove variables.
 .B local \fIname\fR[=\fIvalue\fR]...
 Declare local variables in functions.
 .TP
-.B declare \fR[\fB\-a\fR] \fIname\fR[=\fIvalue\fR]...
-Declare variables. \fB\-a\fR declares array.
+.B declare \fR[\fB\-ailuxrp\fR] \fIname\fR[=\fIvalue\fR]...
+Declare variables and attributes (\fB\-a\fR array, \fB\-i\fR integer, \fB\-l\fR lower, \fB\-u\fR upper, \fB\-x\fR export, \fB\-r\fR readonly, \fB\-p\fR print).
 .TP
 .B readonly \fIname\fR[=\fIvalue\fR]...
 Declare read-only variables.
 .TP
-.B set \fR[\fB\-euxo\fR] [\fB\-\-\fR \fIargs\fR...]
+.B set \fR[\fB\-eufCxo\fR] [\fB\-\-\fR \fIargs\fR...]
 Set shell options or positional parameters.
+.TP
+.B shopt \fR[\fB\-opqsu\fR] [\fIoptname\fR...]
+Set or display shell options (\fBexpand_aliases\fR, \fBnullglob\fR, \fBfailglob\fR, \fBdotglob\fR, \fBnocaseglob\fR, \fBglobstar\fR, \fBextglob\fR, and \fB\-o\fR \fIset\fR options).
 .TP
 .B shift \fR[\fIn\fR]
 Shift positional parameters left by n (default 1).
@@ -441,7 +459,7 @@ Shift positional parameters left by n (default 1).
 Parse positional parameters.
 .SS Aliases
 .TP
-.B alias \fR[\fIname\fR[=\fIvalue\fR]...]
+.B alias \fR[\fB\-p\fR] [\fIname\fR[=\fIvalue\fR]...]
 Define or list aliases.
 .TP
 .B unalias \fIname\fR...
@@ -457,21 +475,21 @@ Concatenate arguments and execute as command.
 .B exec \fIcommand\fR
 Replace shell with command.
 .TP
-.B command \fIcmd\fR
+.B command \fR[\fB\-p\fR] [\fB\-v\fR|\fB\-V\fR] \fIcmd\fR
 Run cmd bypassing functions and aliases.
 .TP
 .B builtin \fIcmd\fR
 Run builtin bypassing functions and aliases.
 .SS Information
 .TP
-.B type \fIname\fR...
+.B type \fR[\fB\-a\fR] [\fB\-t\fR] \fIname\fR...
 Show how names would be interpreted.
 .TP
 .B which \fIname\fR...
 Show path to executables.
 .TP
-.B hash
-Command hash table (currently no-op).
+.B hash \fR[\fB\-r\fR] [\fB\-d\fR \fIname\fR] [\fIname\fR...]
+Display or manage the cached command path table (prints hit counts and paths; supports \fB\-r\fR to clear, \fB\-d\fR \fIname\fR to delete, and \fIhash name\fR to cache).
 .TP
 .B history \fR[\fB\-c\fR]
 Show or clear command history.
@@ -489,7 +507,7 @@ Bring job to foreground.
 .B bg \fR[\fI%job\fR]
 Resume job in background.
 .TP
-.B wait \fR[\fIpid\fR...]
+.B wait \fR[\fB\-n\fR] [\fIpid\fR...]
 Wait for background processes.
 .TP
 .B kill \fR[\fB\-\fIsignal\fR] \fIpid\fR...
@@ -499,7 +517,7 @@ Send signal to process. Supports %jobid.
 Remove job from job table.
 .TP
 .B trap \fR[\fIaction\fR] [\fIsignal\fR...]
-Set signal handlers. Signals: EXIT, INT, TERM, HUP, etc.
+Set signal handlers. Signals: EXIT, ERR, RETURN, DEBUG, INT, TERM, HUP, etc.
 .SS Shell Control
 .TP
 .B exit \fR[\fIn\fR]
@@ -525,8 +543,17 @@ Default output format:
 With \fB\-n\fR, shows statistics: mean, median, stddev, min, max, percentiles.
 .SS Miscellaneous
 .TP
-.B let \fIexpr\fR
-Evaluate arithmetic expression.
+.B times
+Print accumulated user and system times for the shell and its children.
+.TP
+.B compgen \fR[\fIoptions\fR] [\fIword\fR]
+Generate completion matches for scripts and tooling.
+.TP
+.B feat \fR[\fBlist\fR|\fBhelp\fR|\fBrun\fR|\fBdeps\fR|\fBneed\fR]
+Discover, inspect, verify dependencies for, and run installed feats.
+.TP
+.B session \fR[\fBlist\fR [\fB\-\-json\fR]|\fBanswer\fR|\fBkill\fR|\fBlog\fR]
+Inspect and control hosted session feats.
 .TP
 .B chpw
 Change password (handled internally).
@@ -539,6 +566,12 @@ Exit immediately if a command exits with non-zero status.
 .TP
 .BR nounset " (" \-u ")"
 Treat unset variables as an error.
+.TP
+.BR noglob " (" \-f ")"
+Disable pathname expansion (globbing).
+.TP
+.BR noclobber " (" \-C ")"
+Refuse to overwrite existing files with \fB>\fR (use \fB>|\fR to override).
 .TP
 .BR xtrace " (" \-x ")"
 Print commands and arguments as they are executed.
@@ -881,7 +914,6 @@ Benchmark a command with histogram:
 time \-n 100 \-w 5 \-H ./myprogram
 .fi
 .RE
-.RE
 .PP
 Process substitution:
 .RS
@@ -897,13 +929,6 @@ files=(*.txt)
 for f in "${files[@]}"; do
     echo "Processing $f"
 done
-.fi
-.RE
-.PP
-Natural language to command:
-.RS
-.nf
-?find all rust files larger than 1MB
 .fi
 .RE
 .SH SEE ALSO

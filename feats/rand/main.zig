@@ -3,9 +3,9 @@
 //   rand -j PCT         uniform integer in [-PCT, +PCT] (size jitter)
 //   rand -p PCT         true with probability PCT% (exit 0) else false (exit 1)
 //
-// Why a feat: `$RANDOM` is unbound in pzish, `16#hex` does not parse, and the
-// nanosecond clock is not a random source — a schedule that leans on it is
-// pretending. std.crypto.random is a CSPRNG seeded from the OS.
+// Why a feat: uniform draws in an arbitrary range, percentage jitter, and a
+// probability gate without modulo bias or leaning on the clock — uses
+// std.Random.DefaultPrng seeded from fresh OS entropy via std.Io.randomSecure.
 const std = @import("std");
 const feat = @import("lib/feat.zig");
 

@@ -932,7 +932,7 @@ pub const Parser = struct {
         }
         try self.nextToken(); // consume ')'
 
-        // parse body (command list until ';;' or 'esac'); may be empty
+        // parse body (command list until ';;', ';&', ';;&', or 'esac'); may be empty
         const body = try self.parsecasebody();
 
         // expect ';;', ';&' or ';;&' to terminate case item (optional before esac)

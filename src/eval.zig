@@ -325,8 +325,6 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
     return try shell.allocator.dupeSentinel(u8, path, 0);
 }
 
-// Build environment array merging system env with shell variables
-// Shell variables override system environment
 /// Owned child environment: pointer array plus every duplicated NAME=value.
 /// Callers that build an environment in the parent (featExec) must deinit it;
 /// forked children that exec immediately may use buildEnvironment's convenience
@@ -353,6 +351,7 @@ pub fn buildEnvironment(shell: *Shell) ![*:null]const ?[*:0]const u8 {
     return env.ptr();
 }
 
+// Build child environment merging inherited environ with exported shell variables.
 pub fn buildEnvironmentOwned(shell: *Shell) !Envp {
     // Single pass over environ and shell.variables: no separate counting pass.
     var ptrs: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
@@ -1950,7 +1949,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             // below. bash behaves the same way.
             any_stopped = true;
             stage_stopped[idx] = true;
-            status = 148; // 128 + SIGTSTP(20)
+            status = 148; // NOTE: Linux 128+SIGTSTP(20); TODO: derive 128 + SIGTSTP per target (146 on macOS/BSD)
         } else if (compat.posix.W.IFEXITED(result.status)) {
             status = compat.posix.W.EXITSTATUS(result.status);
         } else if (compat.posix.W.IFSIGNALED(result.status)) {
@@ -1968,7 +1967,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
 
     // Some stage was stopped by Ctrl+Z: register the whole pipeline as a
     // stopped job so it can be resumed with fg/bg, print the notice, and
-    // return 148 (128+SIGTSTP) like bash. The foreground defer above reclaims
+    // return 148 (Linux 128+SIGTSTP(20)) like bash (TODO: derive per target for macOS/BSD). The foreground defer above reclaims
     // the terminal and restores the editor's raw mode on return.
     if (any_stopped) {
         registerStoppedPipeline(shell, node, pids, stage_stopped, stage_status);
@@ -2125,8 +2124,8 @@ const FdSaver = struct {
         if (fd < 0 or fd >= self.saved.len) return;
         const i: usize = @intCast(fd);
         if (self.saved[i] != not_saved) return;
-        // fcntl in compat treats EBADF as unreachable, so probe first: a
-        // closed fd is legitimate here (`3>file` when 3 was never open).
+        // Probe first to distinguish an already-closed fd (`3>file` when 3 was
+        // never open) from other dupHighCloexec failures.
         _ = compat.posix.fstat(fd) catch |err| {
             if (err == error.BadFileDescriptor) self.saved[i] = was_closed;
             // Other fstat failures: leave not_saved. Restoring nothing (a
@@ -2144,8 +2143,7 @@ const FdSaver = struct {
             if (bak.* == not_saved) continue;
             if (bak.* == was_closed) {
                 // fd was closed before the redirects; close it again — but
-                // only if a redirect actually (re)opened it, since close()
-                // on a bad fd is unreachable in compat.
+                // only if a redirect actually (re)opened it.
                 if (compat.posix.fstat(fd)) |_| {
                     compat.posix.close(fd);
                 } else |_| {}
@@ -2232,7 +2230,7 @@ fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
     // deadlock for large bodies, since redirects are applied in the parent before
     // the reader process is forked).
     // Sibling temp file for the expanded body. `path` already carries the
-    // random suffix from preprocessHeredoc, so appending here keeps it
+    // random suffix from heredoc.preprocess, so appending here keeps it
     // unguessable; `.exclusive` (O_EXCL) makes the create fail closed rather
     // than follow a planted symlink or clobber a pre-existing file.
     var rnd: [8]u8 = undefined;
@@ -2257,18 +2255,18 @@ fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
 
 const RedirectOpenMode = enum { trunc, append, read };
 
-/// Open the target of a write redirect. Existing files are opened without
-/// O_CREAT (O_WRONLY + O_TRUNC when truncating) and only missing files go
-/// through createFile: POSIX `> existing` needs write permission on the file,
-/// not create permission on its directory. This also keeps OpenBSD's unveil
-/// `"rw"` allowance for /dev/null sufficient (the kernel maps O_CREAT to the
-/// create permission even when the path already exists).
 var noclobber_enabled: bool = false;
 
 pub fn setNoclobber(enabled: bool) void {
     noclobber_enabled = enabled;
 }
 
+/// Open the target of a write redirect. Existing files are opened without
+/// O_CREAT (O_WRONLY + O_TRUNC when truncating) and only missing files go
+/// through createFile: POSIX `> existing` needs write permission on the file,
+/// not create permission on its directory. This also keeps OpenBSD's unveil
+/// `"rw"` allowance for /dev/null sufficient (the kernel maps O_CREAT to the
+/// create permission even when the path already exists).
 fn openRedirectTarget(target: []const u8, mode: RedirectOpenMode) !std.Io.File {
     switch (mode) {
         .read => return std.Io.Dir.cwd().openFile(compat.io(), target, .{ .mode = .read_only }),
@@ -2335,7 +2333,7 @@ fn applyRedirect(shell: *Shell, node: *const ast.AstNode, saver: *FdSaver) !void
         try redirectFdTo(shell, compat.posix.STDOUT_FILENO, expanded_target, .append, saver);
     } else if (std.mem.eql(u8, redirect_type, "<")) {
         saver.save(compat.posix.STDIN_FILENO);
-        // Heredoc bodies are materialised (by preprocessHeredoc) into temp files
+        // Heredoc bodies are materialised (by heredoc.preprocess) into temp files
         // tagged "_e_" (expand) or "_q_" (literal). Unquoted-delimiter bodies are
         // expanded HERE, at execution time, so they see assignments made earlier on
         // the same line and the current loop iteration's values.
@@ -2419,7 +2417,6 @@ fn applyRedirect(shell: *Shell, node: *const ast.AstNode, saver: *FdSaver) !void
 }
 
 /// Handle generic fd redirects carried by RedirectFd tokens:
-///   >|          force-truncate stdout to file
 ///   >&word      stdout+stderr to file, or stdout dup of fd `word`
 ///   n>file n>>file n<file
 ///   n>&m n<&m    duplicate fd m into fd n
@@ -2482,8 +2479,7 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
             // n>&- / n<&- : close fd n for the command's duration. save()
             // records the original state for restore; probe the CURRENT
             // state (an earlier redirect in the chain may have reopened n)
-            // and skip the close if n is not open — close on a bad fd is
-            // unreachable in compat.
+            // and skip the close if n is not open.
             saver.save(fd);
             if (compat.posix.fstat(fd)) |_| compat.posix.close(fd) else |_| {}
         } else if (allDigits(target)) {
@@ -2592,12 +2588,6 @@ fn scanArrayElementEnd(content: []const u8, start: usize) usize {
     return i;
 }
 
-// Split a raw array-literal body into fields the way bash does:
-//   a=("a b" c)       -> "a b", "c"    (quoted whitespace stays one field)
-//   a=($x) x="p q"    -> "p", "q"      (unquoted expansion is IFS-split)
-//   a=($(echo o t))   -> "o", "t"      (unquoted cmdsubst is IFS-split)
-//   a=("$(echo o t)") -> "o t"         (quoted cmdsubst is one field)
-//   a=("$HOME")       -> "$HOME"       (quoted var is one field)
 fn hasIndexedArrayAssign(content: []const u8) bool {
     var i: usize = 0;
     while (i < content.len) {
@@ -2614,6 +2604,12 @@ fn hasIndexedArrayAssign(content: []const u8) bool {
     return false;
 }
 
+// Split a raw array-literal body into fields the way bash does:
+//   a=("a b" c)       -> "a b", "c"    (quoted whitespace stays one field)
+//   a=($x) x="p q"    -> "p", "q"      (unquoted expansion is IFS-split)
+//   a=($(echo o t))   -> "o", "t"      (unquoted cmdsubst is IFS-split)
+//   a=("$(echo o t)") -> "o t"         (quoted cmdsubst is one field)
+//   a=("$HOME")       -> "$HOME"       (quoted var is one field)
 fn expandArrayContent(
     shell: *Shell,
     content: []const u8,
@@ -3222,8 +3218,9 @@ fn expandUnquotedWordInto(shell: *Shell, raw: []const u8, out: *std.ArrayList([]
 // once a word mixes quoted and unquoted parts, so such words come here.
 //
 // Two encodings of "quoted" reach the walker:
-//   * lexer text: quotes already stripped, double-quoted regions bracketed by
-//     QUOTE_BEGIN/QUOTE_END, backslashes already processed (raw = false);
+//   * lexer text: quotes already stripped, quoted regions (single, double,
+//     $'...', and backslash-escaped) bracketed by QUOTE_BEGIN/QUOTE_END,
+//     backslashes already processed (raw = false);
 //   * the operand of `${name<op>word}`, which the lexer copies verbatim, so
 //     real ' " and \ are syntax there (raw = true).
 
@@ -4088,9 +4085,9 @@ fn evaluateTestNode(shell: *Shell, node: *const ast.AstNode) anyerror!bool {
 }
 
 // Evaluate a primary: a sequence of operand nodes.
-// Variables are expanded on every operand. The RHS of ==/!=/=~ keeps its glob/
-// regex metacharacters (it is a pattern), unless the operand was quoted, in which
-// case it is matched literally.
+// Variables are expanded on every operand. For ==/=/!=, the RHS keeps its glob
+// metacharacters unless quoted, in which case it is matched literally. (NOTE: =~
+// currently passes the expanded RHS directly to matchRegex without quote-escaping.)
 fn evaluateTestPrimaryNode(shell: *Shell, operands: []const *const ast.AstNode) !bool {
     if (operands.len == 0) return false;
 
@@ -5100,7 +5097,7 @@ pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !
     }
     try savePositionals(shell, &saved);
     try installPositionals(shell, args);
-    // FUNCNAME[0] names the active function (restored on return).
+    // FUNCNAME[0] names the active function (NOTE: previous FUNCNAME is currently fetched/freed in defer rather than restored).
     const saved_funcname = shell.variables.fetchRemove("FUNCNAME");
     defer {
         if (saved_funcname) |old| {

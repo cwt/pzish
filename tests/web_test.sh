@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# web tests — the search/fetch feat. Network is `env curl`, so a stub `curl`
+# web tests — the search/fetch feat. Network is `curl` on PATH, so a stub `curl`
 # first on PATH makes every case hermetic (no socket is opened) and lets the
 # stub log its argv, which is how the query encoding and the backend template
 # are checked. What is pinned is the observable contract of each verb: fetch
@@ -23,7 +23,7 @@ ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 
 # ---- stub curl: dispatches on the URL, logs its argv, opens no socket -------
-# The feat execs `/usr/bin/env curl …`, so `curl` is found through PATH (the
+# The feat spawns `curl` via PATH lookup (the
 # stub dir must come first) and the rest of the system is untouched.
 STUB_LOG="$T/curl.log"; : > "$STUB_LOG"; export STUB_LOG
 gone() { : > "$STUB_LOG"; }   # forget the stub log between cases

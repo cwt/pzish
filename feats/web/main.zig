@@ -16,8 +16,7 @@ const std = @import("std");
 const alloc = std.heap.page_allocator;
 // Shared feat primitives. Zig confines imports to the root file's own
 // directory, so this feat dir carries a `lib/feat.zig` symlink to
-// ../lib/feat.zig. build.zig is the only thing that compiles this file —
-// including whether it links libc.
+// ../../lib/feat.zig. build.zig is the only thing that compiles this file.
 const feat = @import("lib/feat.zig");
 
 const UA = "Mozilla/5.0 (X11; Linux x86_64) pzish-web/1";

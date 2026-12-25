@@ -75,8 +75,6 @@ const BRACE_MAX_DEPTH: u8 = 10; // max nesting depth for brace expansion
 const BRACE_MAX_RANGE: u32 = 10000; // max elements in a numeric range
 const BRACE_MAX_RESULTS: u32 = 100000; // max total expansion results
 
-/// Expand brace patterns like {a,b,c} and {1..5}
-/// Returns array of expanded strings (caller owns memory)
 /// An endpoint is "zero-padded" (bash sense) when its digit part after an
 /// optional sign is >= 2 chars and starts with '0'.
 fn braceIsPadded(s: []const u8) bool {
@@ -109,6 +107,8 @@ fn formatPadded(buf: []u8, n: i64, width: usize) ![]const u8 {
     }
 }
 
+/// Expand brace patterns like {a,b,c} and {1..5}
+/// Returns array of expanded strings (caller owns memory)
 pub fn expandBraces(allocator: std.mem.Allocator, input: []const u8) ![][]const u8 {
     return expandBracesWithDepth(allocator, input, 0);
 }
