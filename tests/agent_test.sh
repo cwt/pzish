@@ -166,6 +166,24 @@ else
     printf '  \033[33mSKIP\033[0m SIGPIPE cases (no python3)\n'
 fi
 
+echo "== captain ask_human forwards all 4 options to ask (#120) =="
+mkdir -p "$HOME/.zish/feats/standard/ask/bin"
+cat > "$HOME/.zish/feats/standard/ask/bin/ask" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '%s\n' "\$a" >> "\$HOME/ask.args"; done
+printf 'opt4\n'
+EOF
+chmod +x "$HOME/.zish/feats/standard/ask/bin/ask"
+cat > "$T/captain_ask.jsonl" <<'JSONL'
+{"status":200,"body":"{\"choices\":[{\"message\":{\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"function\":{\"name\":\"ask_human\",\"arguments\":\"{\\\"question\\\":\\\"pick\\\",\\\"options\\\":[\\\"one\\\",\\\"two\\\",\\\"three\\\",\\\"four\\\"]}\"}}]}}]}"}
+{"status":200,"body":"{\"choices\":[{\"message\":{\"content\":\"done\"}}]}"}
+JSONL
+: > "$HOME/ask.args"
+"$A" captain --thread "$T/captain_thread.jsonl" --mock "$T/captain_ask.jsonl" "pick one" </dev/null >/dev/null
+want=$(printf '%s\n%s\n%s\n%s\n%s\n' pick one two three four)
+[ "$want" = "$(cat "$HOME/ask.args")" ] \
+    && ok "captain ask_human passes 4 options" || bad "ask got: $(tr '\n' '|' < "$HOME/ask.args")"
+
 echo
 if [ "$fail" -eq 0 ]; then printf '\033[32mALL GREEN\033[0m — %d passed\n' "$pass"; exit 0
 else printf '\033[31m%d FAILED\033[0m, %d passed\n' "$fail" "$pass"; exit 1; fi

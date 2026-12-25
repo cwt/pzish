@@ -1486,10 +1486,10 @@ fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8
         defer call.deinit(alloc);
         call.append(alloc, ask_bin) catch {};
         call.append(alloc, q) catch {};
-        // NOTE: call starts with [ask_bin, q], so < 5 currently caps at 3 options (TODO: < 6 for 4)
+        // call starts with [ask_bin, q]; < 6 permits up to 4 options (index 2..5).
         const p = std.json.parseFromSlice(std.json.Value, alloc, args_json, .{}) catch null;
         if (p) |pp| if (pp.value == .object) if (pp.value.object.get("options")) |ov| if (ov == .array) {
-            for (ov.array.items) |opt| if (opt == .string and call.items.len < 5) {
+            for (ov.array.items) |opt| if (opt == .string and call.items.len < 6) {
                 call.append(alloc, opt.string) catch {};
             };
         };
