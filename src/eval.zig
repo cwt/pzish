@@ -4031,7 +4031,7 @@ pub fn evaluateCase(shell: *Shell, node: *const ast.AstNode) !u8 {
             // '|'-joined string) so a literal '|' inside a quoted/word token is
             // never mistaken for the Pipe token that separates real alternatives.
             for (case_item.children[1..]) |branch| {
-                const expanded_pattern = try patternFromWord(shell, branch);
+                const expanded_pattern = try patternFromWord(shell, branch, .glob);
                 defer shell.allocator.free(expanded_pattern);
                 if (glob.matchGlob(expanded_pattern, expr_value)) {
                     last_status = try evaluateAst(shell, case_item.children[0]);
@@ -4085,9 +4085,8 @@ fn evaluateTestNode(shell: *Shell, node: *const ast.AstNode) anyerror!bool {
 }
 
 // Evaluate a primary: a sequence of operand nodes.
-// Variables are expanded on every operand. For ==/=/!=, the RHS keeps its glob
-// metacharacters unless quoted, in which case it is matched literally. (NOTE: =~
-// currently passes the expanded RHS directly to matchRegex without quote-escaping.)
+// Variables are expanded on every operand. For ==/=/!= and =~, the RHS keeps
+// its metacharacters unless quoted, in which case it is matched literally.
 fn evaluateTestPrimaryNode(shell: *Shell, operands: []const *const ast.AstNode) !bool {
     if (operands.len == 0) return false;
 
@@ -4116,20 +4115,22 @@ fn evaluateTestPrimaryNode(shell: *Shell, operands: []const *const ast.AstNode) 
     return if (negate) !result else result;
 }
 
-/// A word as a glob pattern for `case` and `[[ == ]]`: unquoted text and
-/// unquoted expansion results keep their pattern characters, quoted text
-/// (whole-word quotes, or the lexer's quoted regions in a mixed word) is
+const PatternMode = enum { glob, regex };
+
+/// A word as a glob pattern (`case`, `[[ == ]]`) or ERE (`[[ =~ ]]`): unquoted
+/// text and unquoted expansion results keep their pattern characters, quoted
+/// text (whole-word quotes, or the lexer's quoted regions in a mixed word) is
 /// escaped so it matches literally. Caller frees.
-fn patternFromWord(shell: *Shell, node: *const ast.AstNode) ![]u8 {
+fn patternFromWord(shell: *Shell, node: *const ast.AstNode, mode: PatternMode) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(shell.allocator);
     const v = node.value;
     switch (node.node_type) {
-        .string => try appendGlobEscaped(shell.allocator, &out, v),
+        .string => try appendPatternEscaped(shell.allocator, &out, v, mode, false),
         .double_quoted => {
             const r = try shell.expandVariablesNoTildeZ(v);
             defer r.deinit(shell.allocator);
-            try appendGlobEscaped(shell.allocator, &out, r.slice);
+            try appendPatternEscaped(shell.allocator, &out, r.slice, mode, true);
         },
         else => {
             var i: usize = 0;
@@ -4138,7 +4139,7 @@ fn patternFromWord(shell: *Shell, node: *const ast.AstNode) ![]u8 {
                     const end = std.mem.indexOfScalarPos(u8, v, i + 1, QE) orelse v.len;
                     const r = try shell.expandVariablesNoTildeZ(v[i + 1 .. end]);
                     defer r.deinit(shell.allocator);
-                    try appendGlobEscaped(shell.allocator, &out, r.slice);
+                    try appendPatternEscaped(shell.allocator, &out, r.slice, mode, true);
                     i = @min(end + 1, v.len);
                     continue;
                 }
@@ -4164,8 +4165,30 @@ fn patternFromWord(shell: *Shell, node: *const ast.AstNode) ![]u8 {
     return out.toOwnedSlice(shell.allocator);
 }
 
-fn appendGlobEscaped(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
-    try glob.appendGlobEscaped(alloc, out, text);
+fn appendPatternEscaped(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, mode: PatternMode, quoted: bool) !void {
+    if (mode == .glob) {
+        try glob.appendGlobEscaped(alloc, out, text);
+        return;
+    }
+    // ERE: quoted text is escaped so metacharacters match literally; unquoted
+    // backslash escapes (\., \[, \\, ...) stay regex escapes.
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c == '\\' and !quoted and i + 1 < text.len) {
+            try out.appendSlice(alloc, text[i .. i + 2]);
+            i += 2;
+            continue;
+        }
+        if (c == '.' or c == '[' or c == '\\' or c == '(' or c == ')' or
+            c == '*' or c == '+' or c == '?' or c == '{' or c == '}' or
+            c == '^' or c == '$' or c == '|')
+        {
+            try out.append(alloc, '\\');
+        }
+        try out.append(alloc, c);
+        i += 1;
+    }
 }
 
 fn evaluateTestPrimary(shell: *Shell, args: []const []const u8, op_nodes: []const *const ast.AstNode) !bool {
@@ -4179,12 +4202,14 @@ fn evaluateTestPrimary(shell: *Shell, args: []const []const u8, op_nodes: []cons
         const op = args[1];
         const right = args[2];
         if (std.mem.eql(u8, op, "==") or std.mem.eql(u8, op, "=") or std.mem.eql(u8, op, "!=")) {
-            const pat = try patternFromWord(shell, op_nodes[2]);
+            const pat = try patternFromWord(shell, op_nodes[2], .glob);
             defer shell.allocator.free(pat);
             const m = glob.matchGlob(pat, left);
             return if (op[0] == '!') !m else m;
         } else if (std.mem.eql(u8, op, "=~")) {
-            return matchRegex(right, left);
+            const pat = try patternFromWord(shell, op_nodes[2], .regex);
+            defer shell.allocator.free(pat);
+            return matchRegex(pat, left);
         } else if (std.mem.eql(u8, op, "<")) {
             return std.mem.order(u8, left, right) == .lt;
         } else if (std.mem.eql(u8, op, ">")) {
