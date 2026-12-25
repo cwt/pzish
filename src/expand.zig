@@ -18,6 +18,7 @@ const Shell = @import("Shell.zig");
 const compat = @import("compat.zig");
 const arith = @import("arith.zig");
 const glob = @import("glob.zig");
+const builtins = @import("builtins.zig");
 const paramexp = @import("paramexp.zig");
 const lexer = @import("lexer.zig");
 
@@ -1141,10 +1142,11 @@ pub fn executeCommandAndCapture(sh: *Shell, command: []const u8) ![]const u8 {
     const trimmed_cmd = std.mem.trim(u8, command, " \t\n\r");
     if (trimmed_cmd.len == 0) return sh.allocator.dupe(u8, "");
 
-    // pwd fast path (NOTE: returns physical getcwd rather than logical $PWD)
+    // pwd fast path: share the pwd builtin's logical $PWD resolution so
+    // $(pwd) and pwd agree after cd through a symlink.
     if (std.mem.eql(u8, trimmed_cmd, "pwd")) {
-        var buf: [4096]u8 = undefined;
-        const cwd = compat.posix.getcwd(&buf) catch return sh.allocator.dupe(u8, "");
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const cwd = builtins.logicalCwd(sh, &buf);
         return sh.allocator.dupe(u8, cwd);
     }
 

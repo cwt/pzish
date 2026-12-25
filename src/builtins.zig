@@ -201,7 +201,7 @@ fn cwdPathValid(path: []const u8) bool {
 
 /// Logical current directory: $PWD when it still names ".", else physical
 /// getcwd. Copies into `buf` so callers can safely mutate variables afterwards.
-fn logicalCwd(shell: *Shell, buf: []u8) []const u8 {
+pub fn logicalCwd(shell: *Shell, buf: []u8) []const u8 {
     if (shell.variables.get("PWD")) |pwd_var| {
         if (cwdPathValid(pwd_var) and pwd_var.len <= buf.len) {
             @memcpy(buf[0..pwd_var.len], pwd_var);
