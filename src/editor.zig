@@ -40,6 +40,8 @@ const Snapshot = struct {
 pub const utf8CharLen = unicode.utf8CharLen;
 pub const utf8PrevChar = unicode.utf8PrevChar;
 pub const utf8NextChar = unicode.utf8NextChar;
+pub const prevCluster = unicode.prevCluster;
+pub const nextCluster = unicode.nextCluster;
 pub const utf8FloorBoundary = unicode.utf8FloorBoundary;
 pub const utf8CodepointCount = unicode.utf8CodepointCount;
 
@@ -164,13 +166,13 @@ pub const EditBuffer = struct {
 
     pub fn delete(self: *Self) bool {
         if (self.cursor == 0) return false;
-        const char_start: u16 = @intCast(utf8PrevChar(self.slice(), self.cursor));
+        const char_start: u16 = @intCast(prevCluster(self.slice(), self.cursor));
         return self.deleteByteRange(char_start, self.cursor);
     }
 
     pub fn deleteForward(self: *Self) bool {
         if (self.cursor >= self.len) return false;
-        const del_end: u16 = @intCast(utf8NextChar(self.slice(), self.cursor));
+        const del_end: u16 = @intCast(self.cursor + unicode.nextCluster(self.slice(), self.cursor).byte_len);
         return self.deleteByteRange(self.cursor, del_end);
     }
 
@@ -228,13 +230,13 @@ pub const EditBuffer = struct {
 
     pub fn moveLeft(self: *Self) bool {
         if (self.cursor == 0) return false;
-        self.cursor = @intCast(utf8PrevChar(self.slice(), self.cursor));
+        self.cursor = @intCast(prevCluster(self.slice(), self.cursor));
         return true;
     }
 
     pub fn moveRight(self: *Self) bool {
         if (self.cursor >= self.len) return false;
-        self.cursor = @intCast(utf8NextChar(self.slice(), self.cursor));
+        self.cursor = @intCast(self.cursor + unicode.nextCluster(self.slice(), self.cursor).byte_len);
         return true;
     }
 

@@ -1241,6 +1241,19 @@ def _(sh):
         small.close()
 
 
+@test("Thai cluster cursor editing does not split combining vowels (#126)")
+def _(sh):
+    sh.send("echo กั")
+    sh.read(quiet_for=0.2, timeout=2.0)
+    sh.send("\x1b[D")  # Left: skip the whole กั cluster
+    sh.read(quiet_for=0.2, timeout=2.0)
+    sh.send("\x7f")    # Backspace: delete the space before it, not ก
+    sh.read(quiet_for=0.2, timeout=2.0)
+    sh.send("X\r")
+    out = sh.read(quiet_for=0.3, timeout=3.0)
+    assert "echoXกั" in out or "Xกั" in out, f"Thai cluster split by editing: {out[-300:]!r}"
+
+
 @test("UTF-8 combining marks are zero-width and do not cause false wrap")
 def _(sh):
     small = Shell(env_extra={"PS1": "READY> "}, cols=25, rows=10)

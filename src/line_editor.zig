@@ -732,12 +732,12 @@ fn handleCursorMovement(self: *Shell, move_action: MoveCursorAction) !void {
             if (steps > 0) {
                 var remaining: isize = steps;
                 while (remaining > 0 and pos < max_pos) : (remaining -= 1) {
-                    pos = editor.utf8NextChar(cmd, pos);
+                    pos += editor.nextCluster(cmd, pos).byte_len;
                 }
             } else if (steps < 0) {
                 var remaining: isize = -steps;
                 while (remaining > 0 and pos > 0) : (remaining -= 1) {
-                    pos = editor.utf8PrevChar(cmd, pos);
+                    pos = editor.prevCluster(cmd, pos);
                 }
             }
             break :blk pos;

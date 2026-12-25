@@ -7,6 +7,7 @@
 //! (shares escape skipping with `sanitize.zig`).
 
 const std = @import("std");
+const thai = @import("thai.zig");
 
 // ── UTF-8 byte-boundary helpers ──
 
@@ -781,6 +782,18 @@ pub fn nextCluster(text: []const u8, pos: usize) Cluster {
 
     const clen = utf8CharLen(text, pos);
     const cp = std.unicode.utf8Decode(text[pos .. pos + clen]) catch return .{ .byte_len = 1, .width = 1 };
+    if (thai.isThaiOrLao(cp)) {
+        const n = thai.clusterLen(text, pos);
+        var cols: u2 = 0;
+        var i = pos;
+        while (i < pos + n) {
+            const l = utf8CharLen(text, i);
+            const c = std.unicode.utf8Decode(text[i .. i + l]) catch 0;
+            cols += charWidth(c);
+            i += l;
+        }
+        return .{ .byte_len = n, .width = cols };
+    }
     var w = charWidth(cp);
     var end = pos + clen;
     if (w == 0) return .{ .byte_len = clen, .width = 0 };
@@ -846,6 +859,25 @@ pub fn nextCluster(text: []const u8, pos: usize) Cluster {
     }
 
     return .{ .byte_len = end - pos, .width = w };
+}
+
+/// Start byte index of the display cluster immediately preceding `pos`.
+/// Uses the same cluster boundaries as `nextCluster` so Left/Backspace never
+/// split a Thai syllable or a combining sequence.
+pub fn prevCluster(text: []const u8, pos: usize) usize {
+    if (pos == 0) return 0;
+    var start = @min(pos, text.len);
+    var steps: usize = 0;
+    while (start > 0 and steps < 16) {
+        const cand = utf8PrevChar(text, start);
+        // Keep walking back while the candidate cluster reaches `pos`: a
+        // combining mark scanned on its own also reaches `pos`, and its base
+        // must be included in the same backward step.
+        if (cand + nextCluster(text, cand).byte_len < pos) break;
+        start = cand;
+        steps += 1;
+    }
+    return start;
 }
 
 /// Total terminal column width of a plain UTF-8 string.
