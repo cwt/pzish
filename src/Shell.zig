@@ -221,6 +221,9 @@ running: bool,
 /// on stdin (DragonFly's pty input queue drops the tail if each byte triggers
 /// a full terminal redraw before the next byte is read).
 defer_redraw: bool = false,
+/// Guards against recursive trap execution (a DEBUG trap that calls a function
+/// or command would otherwise fire the DEBUG trap again forever).
+in_trap: bool = false,
 history: ?*hist.History,
 vim_mode: VimMode,
 history_index: i32,
@@ -1674,11 +1677,14 @@ pub fn runPromptCommand(self: *Shell) void {
 
 /// Execute a trap handler for a signal
 pub fn executeTrap(self: *Shell, sig: TrapTable.Signal) void {
+    if (self.in_trap) return; // bash does not nest traps
     if (self.traps.get(sig)) |cmd| {
         if (cmd.len == 0) return; // empty string = ignore
         // Own the handler: executing it can run `trap` and free the old one.
         const owned = self.allocator.dupe(u8, cmd) catch return;
         defer self.allocator.free(owned);
+        self.in_trap = true;
+        defer self.in_trap = false;
         _ = self.executeCommand(owned) catch {};
     }
 }

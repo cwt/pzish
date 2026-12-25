@@ -2243,10 +2243,14 @@ fn source(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 fn eval(shell: *Shell, args: []const []const u8) !u8 {
-    if (args.len < 2) return 0;
+    var start: usize = 1;
+    // `eval -- CMD` (as emitted by `starship init bash`) strips one leading
+    // end-of-options marker; a second `--` is an ordinary command word.
+    if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
+    if (start >= args.len) return 0;
 
     var total_len: usize = 0;
-    for (args[1..]) |arg| {
+    for (args[start..]) |arg| {
         total_len += arg.len + 1;
     }
 
@@ -2254,7 +2258,7 @@ fn eval(shell: *Shell, args: []const []const u8) !u8 {
     defer shell.allocator.free(cmd);
 
     var pos: usize = 0;
-    for (args[1..], 0..) |arg, i| {
+    for (args[start..], 0..) |arg, i| {
         @memcpy(cmd[pos..][0..arg.len], arg);
         pos += arg.len;
         if (i < args.len - 2) {

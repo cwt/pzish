@@ -1632,6 +1632,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'eval -- strips end-of-options and DEBUG trap does not recurse (#129)' \
+    'eval -- "echo EVAL_OK"; eval -- -- "echo hi"; trap "echo DEBUG" DEBUG; f() { echo IN_F; }; f; echo done; trap "echo T; false" DEBUG; echo hi'
 same_as_bash 'bare $arr expands to first element (#128)' \
     'a=(foo "bar baz"); echo "[$a][${a}][${#a}][${a[1]}]"; declare -a b=(one two); echo "[$b][${#b}]"'
 same_as_bash_utf8 'Unicode case conversion in paramexp and declare (#125)' \

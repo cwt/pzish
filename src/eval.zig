@@ -2500,7 +2500,11 @@ pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
     var last_status: u8 = 0;
     for (node.children) |child| {
         shell.consumePendingTrap();
-        shell.executeTrap(.DEBUG);
+        // bash does not pass the DEBUG trap into functions unless functrace
+        // (`set -T`) is enabled, and never fires it while a trap is running.
+        if (shell.function_depth == 0 and !shell.in_trap and child.node_type != .function_def) {
+            shell.executeTrap(.DEBUG);
+        }
         shell.errexit_exempt_last = false;
         last_status = try evaluateAst(shell, child);
         shell.last_exit_code = last_status;
