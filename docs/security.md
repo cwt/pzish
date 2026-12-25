@@ -77,7 +77,7 @@ request; `--profile none` works everywhere):
   OpenBSD resets unveils on `execve`, path-scoped writes (`workdir` and
   `--allow-write`) cannot be enforced faithfully across arbitrary children;
   those profiles fail closed with `Unsupported`. Plain `readonly` works.
-- **FreeBSD / NetBSD:** no faithful transparent path-write backend yet;
+- **DragonFly BSD / FreeBSD / NetBSD:** no faithful transparent path-write backend yet;
   restrictive profiles fail closed with `Unsupported` rather than pretending
   to enclose child processes. Capsicum only restricts capability file
   descriptors and cannot express read-anywhere/write-roots for unmodified
@@ -227,7 +227,7 @@ zig build fuzz              # parser, lexer, arithmetic, glob
 The sandbox regression block is capability-based per target: `readonly` tests
 run wherever a restrictive profile starts; `workdir`/`--allow-write` subtests
 skip where the backend deliberately refuses path-scoped writes (OpenBSD), and
-the whole block skips where restrictive profiles fail closed (FreeBSD/NetBSD).
+the whole block skips where restrictive profiles fail closed (DragonFly BSD, FreeBSD/NetBSD).
 The suite runs under the platform's bash 5 in native macOS and BSD VM CI jobs
 alongside the six-target cross-build matrix; see
 [portable-plan.md](portable-plan.md).

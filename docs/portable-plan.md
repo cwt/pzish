@@ -1,6 +1,6 @@
 # pzish POSIX portability plan
 
-Status: implemented (core portability + native macOS/BSD CI green, including a best-effort native Apple Silicon job on main pushes; PTY suite and prebuilt non-Linux release assets remain Linux-only)
+Status: implemented (core portability + native macOS/BSD CI green, including a best-effort native Apple Silicon job on main pushes and native DragonFly 6.4 verification with Zig 0.16.0; PTY suite in CI and prebuilt non-Linux release assets remain Linux-only)
 Scope: make the pzish shell core and its feat ecosystem run natively on Linux,
 macOS, FreeBSD, OpenBSD, and NetBSD without Linux-specific runtime assumptions.
 Baseline inspected: pzish 0.26.4 (rev 684).
@@ -442,7 +442,9 @@ to `usize` before calling `std.os.linux.errno`.
 - [x] Expand `flake.nix` systems beyond `x86_64-linux`/`aarch64-linux` as
   targets become green.
   - `systems` now includes `aarch64-darwin`, `x86_64-freebsd`,
-    `x86_64-openbsd`, and `x86_64-netbsd` (matching `meta.platforms`).
+    `x86_64-openbsd`, and `x86_64-netbsd` (matching `meta.platforms`; DragonFly
+    is supported natively but not in Nix `meta.platforms` because nixpkgs has
+    no `x86_64-dragonfly` system).
 - [x] Add CI jobs for:
   - [x] Linux x86_64/aarch64 full suite (existing).
     - Existing `build-test` (x86_64: release build, unit tests, regress, PTY,
@@ -467,6 +469,20 @@ to `usize` before calling `std.os.linux.errno`.
       Native VMs run on GitHub-hosted QEMU; FreeBSD, OpenBSD, and NetBSD VM
       CI jobs are now green (`zig build test -Dfeats=all` + smoke +
       `regress.sh`; PTY suite not yet in VM CI).
+  - [x] DragonFly BSD 6.4 native verification (Zig 0.16.0 via `pkg`).
+    - Needed two compat shims: `VMIN`/`VTIME` from DragonFly's
+      `<sys/_termios.h>` (Zig 0.16/0.17 `std.c.V` has no DragonFly arm) and
+      skipping the `ru_maxrss > 0` assertion where the kernel reports 0 for
+      trivial children. `zig build --release=safe -Dlto=false -Dfeats=all`
+      and `zig build test -Dfeats=all` pass; 19 feats build. `regress.sh`
+      differences are environment/reference differences only: GNU-coreutils
+      formatting in hardcoded `expect` cases (`wc -c` padding, `od` spacing),
+      DragonFly's login `/etc/profile` fortune (bash prints it, pzish does not),
+      strict RFC 3629 rejection of UTF-8 surrogates that bash's libc accepts,
+      and a `cat`-to-own-stdout loop that affects bash too. `pty_test.py` passes
+      except the pidfd-dependent async session test (BSD falls back to sync
+      host by design). Burst raw-mode input required coalescing line-editor
+      redraws while stdin has queued bytes.
   - [x] Cross-compile matrix for all supported targets, combined with the
         no-Linux-syscall source gate.
     - Expanded `cross-build` to six targets (aarch64-linux + aarch64-macos,
@@ -499,7 +515,7 @@ to `usize` before calling `std.os.linux.errno`.
   - Added explicit platform notes: shell, feats, session protocol, stripped
     extra env, and fd-3 tracing are portable; sandbox/profile support is
     per-backend (Linux Landlock+seccomp; macOS Seatbelt; OpenBSD unveil+pledge
-    readonly; FreeBSD/NetBSD and unsupported profiles fail closed). Phase 8
+    readonly; DragonFly BSD, FreeBSD/NetBSD and unsupported profiles fail closed). Phase 8
     implements the macOS and OpenBSD backends and updates the docs accordingly.
     `pzish --version --json` advertises `"sandbox"` only when the target has an
     enforcing backend.
@@ -551,7 +567,7 @@ explaining that no kernel sandbox backend can enforce the request.
   - Existing `trace.init()` high-fd relocation with `FD_CLOEXEC` (portable
     `compat.posix.dupHighCloexec`) remains the sole trace channel owner;
     `main` stamps the profile label only after the backend's `apply()`
-    succeeds. FreeBSD/NetBSD and unsupported profiles fail before any command
+    succeeds. DragonFly BSD, FreeBSD/NetBSD and unsupported profiles fail before any command
     runs, so no false label is ever emitted.
 - [x] Extend `tests/regress.sh`/PTY tests with per-OS sandbox expectations.
   - `regress.sh` now uses portable `/etc/hosts` for the read check, gates
@@ -609,6 +625,7 @@ zig fmt --check build.zig src/compat.zig src/main.zig src/feat_path.zig src/sand
 # Compile checks for targets (necessary but not sufficient)
 zig build -Dtarget=aarch64-macos -Dfeats=all --prefix /tmp/pzish-macos
 zig build -Dtarget=x86_64-freebsd -Dfeats=all --prefix /tmp/pzish-freebsd
+# DragonFly: build natively on DragonFly with Zig 0.16.0 (Zig ships no DragonFly libc)
 zig build -Dtarget=aarch64-openbsd -Dfeats=all --prefix /tmp/pzish-openbsd
 zig build -Dtarget=x86_64-netbsd -Dfeats=all --prefix /tmp/pzish-netbsd
 

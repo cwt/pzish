@@ -17,8 +17,8 @@ You do not swap the agent's shell. You wrap the agent.
 >   `workdir` and `--allow-write` fail closed (`Unsupported`) because OpenBSD
 >   resets unveils across `execve` and pledge cannot express path-scoped writes
 >   for arbitrary child binaries.
-> - **FreeBSD / NetBSD:** restrictive profiles fail closed (`Unsupported`)
->   until faithful path-write backends exist.
+> - **DragonFly BSD / FreeBSD / NetBSD:** restrictive profiles fail closed
+>   (`Unsupported`) until faithful path-write backends exist.
 >
 > A refused profile exits nonzero with an "Unsupported"/"cannot enforce" error
 > instead of silently running unsandboxed. Everything else in this guide —

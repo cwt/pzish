@@ -112,6 +112,8 @@ jobs:
   # root for each target. Cross-build alone is not runtime proof (Phase 7 adds
   # the macOS/BSD VM jobs below), but it catches target-specific compile/link
   # regressions and keeps the no-Linux-syscall gate in front of every target.
+  # DragonFly BSD is verified natively (Zig 0.16.0) rather than cross-built:
+  # neither Zig 0.16 nor 0.17 ships DragonFly libc for cross-linking.
   cross-build:
     runs-on: ubuntu-latest
     strategy:

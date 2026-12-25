@@ -125,15 +125,15 @@ Resolution order: `standard` before `extra` on name collision; an explicit
 ### 5.1 Platform portability
 
 The invocation contract above is the same on every supported POSIX target
-(Linux x86_64/aarch64, macOS arm64/x86_64, FreeBSD x86_64, OpenBSD
-x86_64/aarch64, NetBSD x86_64). Feats are standalone binaries built from the
+(Linux x86_64/aarch64, macOS arm64/x86_64, DragonFly BSD x86_64, FreeBSD x86_64,
+OpenBSD x86_64/aarch64, NetBSD x86_64). Feats are standalone binaries built from the
 same source tree; they must not depend on Linux-only `/proc` or raw syscalls.
 The shell/feat process boundary, stripped extra-tier environment, session
 protocol, and fd-3 tracing are portable.
 The **kernel sandbox/profile** depends on the target backend: Linux enforces
 `readonly`/`workdir`/`--allow-write` via Landlock + seccomp; macOS via Seatbelt;
 OpenBSD enforces `readonly` via unveil + pledge (workdir/`--allow-write` fail
-closed because unveil resets on exec); FreeBSD/NetBSD fail closed with
+closed because unveil resets on exec); DragonFly BSD, FreeBSD/NetBSD fail closed with
 `Unsupported`. A profile the backend cannot enforce refuses to start rather
 than running unrestricted. See [portable-plan.md](portable-plan.md).
 
