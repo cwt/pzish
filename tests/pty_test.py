@@ -1255,6 +1255,14 @@ def _(sh):
         wide.close()
 
 
+@test("burst input in raw mode does not drop trailing newline (DragonFly)")
+def _(sh):
+    # A full command line written in one burst must drain before redrawing each
+    # byte; otherwise DragonFly's pty input queue drops the final newline.
+    sh.sendline('printf "BURST_%s\\n" "$(printf "x%.0s" 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20)"')
+    expect_soon(sh, "BURST_xxxxxxxxxxxxxxxxxxxx", timeout=6)
+
+
 @test("Thai cluster cursor editing does not split combining vowels (#126)")
 def _(sh):
     sh.send("echo กั")

@@ -217,6 +217,10 @@ pub const GhostState = struct {
 
 allocator: std.mem.Allocator,
 running: bool,
+/// Coalesce line-editor redraws while a burst of keystrokes is still queued
+/// on stdin (DragonFly's pty input queue drops the tail if each byte triggers
+/// a full terminal redraw before the next byte is read).
+defer_redraw: bool = false,
 history: ?*hist.History,
 vim_mode: VimMode,
 history_index: i32,
@@ -632,6 +636,7 @@ pub fn clearCommand(self: *Shell) void {
 
 /// Render using TermView
 pub fn renderLine(self: *Shell) !void {
+    if (self.defer_redraw) return;
     // update ghost text suggestion before rendering
     completion_mod.updateGhostText(self);
     self.term_view.ghost_text = self.ghost.buf[0..self.ghost.len];
@@ -813,7 +818,17 @@ pub fn run(self: *Shell) !void {
         try self.log(last_action);
 
         last_action = try self.readNextAction();
+        // Drain queued keystrokes before repainting: coalescing redraws keeps
+        // the raw-mode input queue from overflowing on fast paste/typing.
+        var stdin_pfd = [_]posix.pollfd{.{
+            .fd = posix.STDIN_FILENO,
+            .events = posix.POLL.IN,
+            .revents = 0,
+        }};
+        const queued_input = posix.pollRaw(&stdin_pfd, 0) > 0;
+        self.defer_redraw = queued_input and last_action != .execute_command;
         try line_editor.handleAction(self, last_action);
+        self.defer_redraw = false;
         try self.stdout().flush();
     }
 
