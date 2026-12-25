@@ -365,6 +365,12 @@ fn getVarValue(sh: *Shell, key: []const u8) ?[]const u8 {
     return sh.variables.get(key);
 }
 
+/// Scalar value of a name: shell variables first, then element 0 of an array
+/// (bash expands bare `$arr`, `${arr}`, and `${#arr}` from `arr[0]`).
+fn scalarValue(sh: *Shell, key: []const u8) ?[]const u8 {
+    return sh.variables.get(key) orelse sh.getArrayElement(key, 0);
+}
+
 /// Expand every `$`/backtick construct in `input`, allocating the result.
 /// `expand_tilde` controls whether a leading `~` is treated as a home prefix
 /// (false inside double quotes, where bash leaves `~` literal).
@@ -622,8 +628,8 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     } else if (specialLength(sh, var_name)) |slen| {
                         var_len = slen;
                     } else {
-                        // regular variable length
-                        if (sh.variables.get(var_name)) |value| {
+                        // regular variable length (arrays use element 0)
+                        if (scalarValue(sh, var_name)) |value| {
                             var_len = paramexp.utf8CharCount(value);
                         } else if (compat.getEnvVarOwned(sh.allocator, var_name)) |val| {
                             var_len = paramexp.utf8CharCount(val);
@@ -751,8 +757,8 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         }
                     }
                 } else {
-                    // regular scalar variable
-                    if (sh.variables.get(var_name)) |value| {
+                    // regular scalar variable (arrays use element 0)
+                    if (scalarValue(sh, var_name)) |value| {
                         var_value = value;
                     } else {
                         const env_value = compat.getEnvVarOwned(sh.allocator, var_name) catch null;
@@ -1080,8 +1086,8 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                 if (i > name_start) {
                     const var_name = input[name_start..i];
 
-                    // Look up variable
-                    if (sh.variables.get(var_name)) |value| {
+                    // Look up variable (arrays use element 0)
+                    if (scalarValue(sh, var_name)) |value| {
                         try result.appendSlice(sh.allocator, value);
                     } else {
                         // Try environment variable
