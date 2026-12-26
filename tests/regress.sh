@@ -225,6 +225,32 @@ if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
     fi
     rm -f /tmp/zish_sbx_probe
 
+    # #135: /dev/stdin / /dev/stdout symlinks resolve to /proc/self/fd/N on
+    # Linux; a redirected regular file or directory must not become writable.
+    sbx_dash_f=$(mktemp)
+    printf 'ORIGINAL\n' > "$sbx_dash_f"
+    if "$ZISH" --profile readonly -c "printf 'PWNED\n' >> '$sbx_dash_f'" < "$sbx_dash_f" >/dev/null 2>&1 \
+       && grep -q PWNED "$sbx_dash_f"; then
+        report_fail "readonly blocks /dev/stdin symlink bypass" "file unchanged" "file written" "Landlock dev_writable escape"
+    else
+        report_pass "readonly blocks /dev/stdin symlink bypass"
+    fi
+    sbx_dash_d=$(mktemp -d)
+    printf 'SECRET\n' > "$sbx_dash_d/target"
+    if "$ZISH" --profile readonly -c "printf 'OWNED\n' >> '$sbx_dash_d/target'" < "$sbx_dash_d" >/dev/null 2>&1 \
+       && grep -q OWNED "$sbx_dash_d/target"; then
+        report_fail "readonly blocks directory-on-stdin bypass" "file unchanged" "file written" "Landlock dev_writable escape"
+    else
+        report_pass "readonly blocks directory-on-stdin bypass"
+    fi
+    if "$ZISH" --profile readonly --allow-write "$sbx_dash_f" -c "printf 'OK\n' >> '$sbx_dash_f'" >/dev/null 2>&1 \
+       && grep -q OK "$sbx_dash_f"; then
+        report_pass "allow-write accepts a regular file root"
+    else
+        report_fail "allow-write accepts a regular file root" "write allowed" "write refused" "file-valid bits missing"
+    fi
+    rm -f "$sbx_dash_f"; rm -rf "$sbx_dash_d"
+
     # The "pledge" half: a restrictive profile also installs a seccomp filter
     # (mode 2 in /proc/self/status), inherited across exec, that denies ptrace
     # and friends — the tested escape #3. `none` and no-profile leave it off.

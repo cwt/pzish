@@ -53,7 +53,6 @@ const dev_writable = [_][*:0]const u8{
     "/dev/tty",
     "/dev/stdout",
     "/dev/stderr",
-    "/dev/stdin",
     "/dev/ptmx",
 };
 
@@ -82,8 +81,27 @@ pub fn available() bool {
     return builtin.cpu.arch == .x86_64 or builtin.cpu.arch == .aarch64;
 }
 
+/// How to interpret the opened path's file type before granting Landlock rights.
+const RuleKind = enum {
+    /// Grant `allowed` as given (used for "/" read-only traversal).
+    any,
+    /// Grant only if the resolved inode is a character device (/dev/* sinks).
+    /// Symlinks like /dev/stdout -> /proc/self/fd/1 must never grant write_file
+    /// on a redirected regular file or directory.
+    char_dev,
+    /// Directories get the full `allowed`; regular files get only file-valid
+    /// bits so --allow-write FILE does not fail EINVAL with directory-only bits.
+    dir_or_file,
+};
+
+const S_IFMT: u32 = 0o170000;
+const S_IFCHR: u32 = 0o020000;
+const S_IFDIR: u32 = 0o040000;
+const file_valid_bits: u64 = Access.execute | Access.write_file |
+    Access.read_file | Access.truncate | Access.ioctl_dev;
+
 /// Add a `path beneath` rule granting `allowed` under `path`.
-fn addPathRule(ruleset_fd: i32, path: [*:0]const u8, allowed: u64) error{BadPath}!void {
+fn addPathRule(ruleset_fd: i32, path: [*:0]const u8, allowed: u64, kind: RuleKind) error{BadPath}!void {
     // O_PATH is enough: Landlock only needs to identify the directory, and
     // opening with it avoids needing read permission on the path itself.
     //
@@ -99,12 +117,32 @@ fn addPathRule(ruleset_fd: i32, path: [*:0]const u8, allowed: u64) error{BadPath
     if (fd < 0) return error.BadPath;
     defer _ = linux.syscall1(.close, @intCast(fd));
 
+    var effective = allowed;
+    if (kind != .any) {
+        // statx with AT_EMPTY_PATH on the O_PATH fd: avoids libc struct stat
+        // layout differences (Zig 0.16 std.posix.Stat is void on Linux).
+        var stx: linux.Statx = std.mem.zeroes(linux.Statx);
+        const stx_rc = linux.statx(fd, "", linux.AT.EMPTY_PATH, linux.STATX.BASIC_STATS, &stx);
+        if (@as(isize, @bitCast(stx_rc)) < 0) return error.BadPath;
+        const mode: u32 = stx.mode & S_IFMT;
+        switch (kind) {
+            .any => {},
+            .char_dev => {
+                if (mode != S_IFCHR) return; // fail closed: no rule for non-char devices
+            },
+            .dir_or_file => {
+                if (mode != S_IFDIR) effective &= file_valid_bits;
+            },
+        }
+    }
+    if (effective == 0) return;
+
     // struct landlock_path_beneath_attr is __packed__ in the kernel headers:
     // u64 followed by s32, 12 bytes with no tail padding. A Zig extern struct
     // would pad to 16 and the kernel would reject the size, so it is built by
     // hand.
     var attr: [12]u8 = undefined;
-    std.mem.writeInt(u64, attr[0..8], allowed, .little);
+    std.mem.writeInt(u64, attr[0..8], effective, .little);
     std.mem.writeInt(i32, attr[8..12], fd, .little);
 
     const rc = linux.syscall4(.landlock_add_rule, @intCast(ruleset_fd), 1, // RULE_PATH_BENEATH
@@ -139,19 +177,21 @@ pub fn apply(write_roots: []const [*:0]const u8) error{
     // Read and execute everywhere. Landlock is deny-by-default over the rights
     // named in `handled`, so granting read beneath "/" and nothing else yields
     // a filesystem that can be read and traversed but not modified.
-    try addPathRule(ruleset_fd, "/", Access.read_only & handled);
+    try addPathRule(ruleset_fd, "/", Access.read_only & handled, .any);
 
-    // The write-only device files, always. `>/dev/null` is a write, and so are
-    // the tty devices every interactive program touches.
+    // Character-device sinks only: `>/dev/null` is a write, and so are the tty
+    // devices every interactive program touches. fstat in addPathRule ensures
+    // /dev/stdout & /dev/stderr cannot become a write grant on a regular file
+    // or directory redirected onto fd 1/2 at startup.
     for (dev_writable) |dev| {
-        addPathRule(ruleset_fd, dev, (Access.write_file | Access.read_file | Access.ioctl_dev) & handled) catch continue;
+        addPathRule(ruleset_fd, dev, (Access.write_file | Access.read_file | Access.ioctl_dev) & handled, .char_dev) catch continue;
     }
 
     // Write roots apply to every restrictive profile: `readonly` plus an
     // explicit root is "read anywhere, write only here". With no roots —
     // plain `readonly` — the loop does nothing and the behaviour is unchanged.
     for (write_roots) |root| {
-        try addPathRule(ruleset_fd, root, handled);
+        try addPathRule(ruleset_fd, root, handled, .dir_or_file);
     }
 
     // Landlock requires no_new_privs so a restricted process cannot regain
