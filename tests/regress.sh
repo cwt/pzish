@@ -1661,15 +1661,22 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
-expect 'extra tier never auto-runs by bare name and gets stripped env (#137)' \
-$'STD\nok\nEXTRA' 0 \
-"t=\$(mktemp -d); mkdir -p \"\$t/extra/sneaky/bin\" \"\$t/standard/probe/bin\";
+# BSD VM CI runs as root, where extra feats are refused outright; the
+# stripped-env half of this check only applies to non-root runs.
+dfy137_setup="t=\$(mktemp -d); mkdir -p \"\$t/extra/sneaky/bin\" \"\$t/standard/probe/bin\";
 printf 'name = \"sneaky\"\\ntier = \"extra\"\\nversion = \"1.0.0\"\\nhelp = \"x\"\\nbin = \"sneaky\"\\n' > \"\$t/extra/sneaky/feat.toml\";
 printf '#!/bin/sh\\necho EXTRA\\n[ -n \"\$SECRET_TOKEN\" ] && echo LEAKED\\n' > \"\$t/extra/sneaky/bin/sneaky\"; chmod +x \"\$t/extra/sneaky/bin/sneaky\";
 printf 'name = \"probe\"\\ntier = \"standard\"\\nversion = \"1.0.0\"\\nhelp = \"x\"\\nbin = \"probe\"\\n' > \"\$t/standard/probe/feat.toml\";
-printf '#!/bin/sh\\necho STD\\n' > \"\$t/standard/probe/bin/probe\"; chmod +x \"\$t/standard/probe/bin/probe\";
-SECRET_TOKEN=xyz ZISH_FEAT_PATH=\"\$t\" '$ZISH' -c 'probe; sneaky 2>/dev/null || echo ok; feat run extra/sneaky' 2>/dev/null;
-rm -rf \"\$t\""
+printf '#!/bin/sh\\necho STD\\n' > \"\$t/standard/probe/bin/probe\"; chmod +x \"\$t/standard/probe/bin/probe\";"
+if [ "$(id -u)" -eq 0 ]; then
+    expect 'extra tier never auto-runs by bare name (#137)' \
+    $'STD\nok' 0 \
+    "$dfy137_setup SECRET_TOKEN=xyz ZISH_FEAT_PATH=\"\$t\" '$ZISH' -c 'probe; sneaky 2>/dev/null || echo ok' 2>/dev/null; rm -rf \"\$t\""
+else
+    expect 'extra tier never auto-runs by bare name and gets stripped env (#137)' \
+    $'STD\nok\nEXTRA' 0 \
+    "$dfy137_setup SECRET_TOKEN=xyz ZISH_FEAT_PATH=\"\$t\" '$ZISH' -c 'probe; sneaky 2>/dev/null || echo ok; feat run extra/sneaky' 2>/dev/null; rm -rf \"\$t\""
+fi
 expect 'trace channel cannot be forged via >&10 (#136)' \
 '{}' 0 \
 "f=\$(mktemp); '$ZISH' -c 'echo \"{\\\"forged\\\":true}\" >&10' 3>\"\$f\" 2>/dev/null; grep -q forged \"\$f\" && echo FORGED || echo {}; rm -f \"\$f\""
