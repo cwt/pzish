@@ -567,9 +567,11 @@ test "readAllStrict fails closed on wrong password key (#144)" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs_tmp = tmp_buf[0 .. try tmp.dir.realPath(compat.io(), &tmp_buf)];
-    const log_dir = try std.fmt.allocPrint(allocator, "{s}/history.d", .{abs_tmp});
+    // tmpDir.sub_path is relative to cwd; build an absolute path portably
+    // (Dir.realPath is unsupported on NetBSD/OpenBSD).
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = posix.getcwd(&cwd_buf) catch "?";
+    const log_dir = try std.fmt.allocPrint(allocator, "{s}/{s}/history.d", .{ cwd, tmp.sub_path });
     defer allocator.free(log_dir);
     try fs.cwd().createDirPath(compat.io(), log_dir);
 
