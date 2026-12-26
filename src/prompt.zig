@@ -6,6 +6,16 @@ const compat = @import("compat.zig");
 const posix = compat.posix;
 const Shell = @import("Shell.zig");
 const unicode = @import("unicode.zig");
+const sanitize = @import("sanitize.zig");
+
+/// Sanitize dynamic prompt fields (user/host/cwd/git branch) so hostile names
+/// cannot inject ANSI/OSC/BiDi sequences into the terminal (#141).
+fn safeText(s: []const u8, buf: *[256]u8) []const u8 {
+    if (s.len > buf.len) return "";
+    var w: std.Io.Writer = .fixed(buf);
+    sanitize.writeSanitized(&w, s) catch return "";
+    return w.buffered();
+}
 
 pub const PROMPT_BUF_SIZE = 1024;
 
@@ -133,20 +143,23 @@ fn expandPS1(allocator: std.mem.Allocator, ps1: []const u8, buf: *[PROMPT_BUF_SI
                 put(buf, &len, &visible, nonprint, &truncated, ps1Date(&db));
             },
             'u' => {
+                var sb: [256]u8 = undefined;
                 const user = compat.getEnvVarOwned(allocator, "USER") catch "";
                 defer if (user.len > 0) allocator.free(user);
-                put(buf, &len, &visible, nonprint, &truncated, user);
+                put(buf, &len, &visible, nonprint, &truncated, safeText(user, &sb));
             },
             'h', 'H' => {
+                var sb: [256]u8 = undefined;
                 var hb: [posix.HOST_NAME_MAX]u8 = undefined;
                 const host = posix.gethostname(&hb) catch "localhost";
                 const out = if (e == 'h') blk: {
                     const dot = std.mem.indexOfScalar(u8, host, '.') orelse host.len;
                     break :blk host[0..dot];
                 } else host;
-                put(buf, &len, &visible, nonprint, &truncated, out);
+                put(buf, &len, &visible, nonprint, &truncated, safeText(out, &sb));
             },
             'w', 'W' => {
+                var sb: [256]u8 = undefined;
                 var cwd_buf: [256]u8 = undefined;
                 const cwd = posix.getcwd(&cwd_buf) catch "?";
                 const home = compat.getEnvVarOwned(allocator, "HOME") catch null;
@@ -159,7 +172,7 @@ fn expandPS1(allocator: std.mem.Allocator, ps1: []const u8, buf: *[PROMPT_BUF_SI
                             break :dblk std.fmt.bufPrint(&pb, "~{s}", .{cwd[h.len..]}) catch cwd;
                         break :dblk cwd;
                     } else cwd;
-                    put(buf, &len, &visible, nonprint, &truncated, disp);
+                    put(buf, &len, &visible, nonprint, &truncated, safeText(disp, &sb));
                 } else {
                     // \W: basename, or ~ for home, or / for root
                     if (home != null and std.mem.eql(u8, cwd, home.?)) {
@@ -168,7 +181,7 @@ fn expandPS1(allocator: std.mem.Allocator, ps1: []const u8, buf: *[PROMPT_BUF_SI
                         put(buf, &len, &visible, nonprint, &truncated, "/");
                     } else {
                         const base = std.fs.path.basename(cwd);
-                        put(buf, &len, &visible, nonprint, &truncated, if (base.len == 0) cwd else base);
+                        put(buf, &len, &visible, nonprint, &truncated, safeText(if (base.len == 0) cwd else base, &sb));
                     }
                 }
             },
@@ -252,6 +265,14 @@ pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
         break :blk cwd;
     } else cwd;
 
+    var user_sb: [256]u8 = undefined;
+    var host_sb: [256]u8 = undefined;
+    var path_sb: [256]u8 = undefined;
+    var branch_sb: [256]u8 = undefined;
+    const safe_user = safeText(user, &user_sb);
+    const safe_hostname = safeText(hostname, &host_sb);
+    const safe_display_path = safeText(display_path, &path_sb);
+
     // color codes
     const green = "\x1b[32m"; // user@host
     const cyan = "\x1b[36m"; // path
@@ -259,19 +280,26 @@ pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
     const yellow = "\x1b[33m"; // git branch
     const reset = "\x1b[0m";
 
-    // get git branch (fast — reads .git/HEAD directly)
+    // get git branch (fast — reads .git/HEAD directly). O_NOFOLLOW|O_NONBLOCK
+    // plus a regular-file check prevents a planted FIFO/symlink from hanging
+    // the shell on cd (#141).
     var branch_buf: [64]u8 = undefined;
     const branch_str = blk: {
-        const head = std.Io.Dir.cwd().openFile(compat.io(), ".git/HEAD", .{}) catch break :blk "";
-        defer head.close(compat.io());
+        var zbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const pathz = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{".git/HEAD"}, 0) catch break :blk "";
+        const fd = posix.openZ(pathz.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true }, 0) catch break :blk "";
+        defer posix.close(fd);
+        const st = std.Io.Dir.cwd().statFile(compat.io(), ".git/HEAD", .{}) catch break :blk "";
+        if (st.kind != .file) break :blk "";
         var hbuf: [256]u8 = undefined;
-        const n = compat.readAll(head, &hbuf) catch break :blk "";
+        const n = compat.posix.read(fd, &hbuf) catch break :blk "";
         const content = std.mem.trim(u8, hbuf[0..n], " \t\r\n");
         if (std.mem.startsWith(u8, content, "ref: refs/heads/")) {
             const name = content[16..];
             const max_bytes = unicode.utf8FloorBoundary(name, @min(name.len, 48));
             const trunc = unicode.truncatePrefix(name[0..max_bytes], 30);
-            break :blk std.fmt.bufPrint(&branch_buf, " {s}({s}){s}", .{ yellow, name[0..trunc.byte_len], reset }) catch "";
+            const safe_name = safeText(name[0..trunc.byte_len], &branch_sb);
+            break :blk std.fmt.bufPrint(&branch_buf, " {s}({s}){s}", .{ yellow, safe_name, reset }) catch "";
         }
         break :blk "";
     };
@@ -286,8 +314,8 @@ pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
     // format: [M] user@host path (branch) [exit] $
     const len = std.fmt.bufPrint(buf, "{s} {s}{s}@{s}{s} {s}{s}{s}{s}{s} $ ", .{
         mode_str,
-        green, user, hostname, reset,
-        cyan, display_path, reset,
+        green, safe_user, safe_hostname, reset,
+        cyan, safe_display_path, reset,
         branch_str,
         exit_str,
     }) catch return .{ .slice = "$ ", .visible_len = 2 };

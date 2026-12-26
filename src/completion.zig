@@ -7,6 +7,7 @@ const tty = @import("tty.zig");
 const git = @import("git.zig");
 const editor = @import("editor.zig");
 const unicode = @import("unicode.zig");
+const sanitize = @import("sanitize.zig");
 const input_mod = @import("input.zig");
 const keywords = @import("keywords.zig");
 const hist = @import("history.zig");
@@ -2225,6 +2226,15 @@ fn extractFlagDescription(text: []const u8, flag_end: usize) []const u8 {
     return text[desc_start..end];
 }
 
+/// Sanitize one cluster into a caller-local fixed buffer; returns the clean
+/// bytes (possibly empty) with C0/DEL/C1/ESC/BiDi removed (#141).
+fn cleanCluster(s: []const u8) []const u8 {
+    var out: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out);
+    sanitize.writeSanitized(&w, s) catch return "";
+    return w.buffered();
+}
+
 fn sanitizedDisplayWidth(s: []const u8) usize {
     var i: usize = 0;
     var cols: usize = 0;
@@ -2235,7 +2245,7 @@ fn sanitizedDisplayWidth(s: []const u8) usize {
             continue;
         }
         const cl = unicode.nextCluster(s, i);
-        cols += cl.width;
+        cols += unicode.displayWidth(cleanCluster(s[i .. i + cl.byte_len]));
         i += cl.byte_len;
     }
     return cols;
@@ -2252,21 +2262,16 @@ fn writeSanitizedTruncated(writer: anytype, s: []const u8, max_cols: usize) !usi
     var i: usize = 0;
     var cols: usize = 0;
     while (i < s.len) {
-        if (s[i] < 0x20 or s[i] == 0x7f) {
-            if (cols + 1 > limit) break;
-            try writer.writeByte('?');
-            cols += 1;
-            i += 1;
-            continue;
-        }
         const cl = unicode.nextCluster(s, i);
-        if (cl.width > 0 and cols + cl.width > limit) break;
-        if (cols == 0 and cl.width == 0) {
+        const safe = cleanCluster(s[i .. i + cl.byte_len]);
+        const w = unicode.displayWidth(safe);
+        if (safe.len == 0) {
             i += cl.byte_len;
             continue;
         }
-        try writer.writeAll(s[i .. i + cl.byte_len]);
-        cols += cl.width;
+        if (cols + w > limit) break;
+        try writer.writeAll(safe);
+        cols += w;
         i += cl.byte_len;
     }
     if (truncated) {
@@ -2960,6 +2965,9 @@ fn ghostFileSuggestion(self: *Shell, partial: []const u8) bool {
     var best_len: usize = 0;
 
     while (iter.next(compat.io()) catch null) |entry| {
+        // Never promote a filename carrying terminal controls / BiDi overrides
+        // into ghost text (#141).
+        if (!sanitize.isSafeText(entry.name)) continue;
         if (entry.name.len > file_prefix.len and
             std.mem.startsWith(u8, entry.name, file_prefix))
         {

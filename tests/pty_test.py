@@ -1263,6 +1263,28 @@ def _(sh):
     expect_soon(sh, "BURST_xxxxxxxxxxxxxxxxxxxx", timeout=6)
 
 
+@test("ghost file suggestion does not inject terminal escapes (#141)")
+def _(sh):
+    d = tempfile.mkdtemp(prefix="zish-esc-")
+    try:
+        with open(os.path.join(d, "esc\x1b]0;pwned\x07file"), "w"):
+            pass
+        small = Shell()
+        try:
+            small.read()
+            small.send("cd " + d + "\r")
+            small.read(quiet_for=0.3, timeout=3.0)
+            small.send("esc")
+            out = small.read(quiet_for=0.4, timeout=3.0)
+            assert "\x1b]0;pwned" not in out and "\x1b[2J" not in out, (
+                f"ghost suggestion leaked raw escapes: {out[-200:]!r}"
+            )
+        finally:
+            small.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @test("Thai cluster cursor editing does not split combining vowels (#126)")
 def _(sh):
     sh.send("echo กั")

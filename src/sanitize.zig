@@ -67,15 +67,42 @@ pub fn writeSanitized(writer: anytype, text: []const u8) !void {
             i += 2; // U+0080..U+009F: C1 control in UTF-8 clothing
             continue;
         }
+        // Unicode BiDi override/isolate controls can reorder terminal text
+        // and spoof UI chrome; drop them (#141).
+        if (len == 3 and c == 0xe2) {
+            const b1 = text[i + 1];
+            const b2 = text[i + 2];
+            const bidi = (b1 == 0x80 and b2 >= 0xaa and b2 <= 0xae) or
+                (b1 == 0x81 and b2 >= 0xa6 and b2 <= 0xa9);
+            if (bidi) {
+                i += 3;
+                continue;
+            }
+        }
         try writer.writeAll(text[i .. i + len]);
         i += len;
     }
+}
+
+/// True if `text` passes through writeSanitized unchanged (no controls,
+/// escapes, C1 or BiDi overrides). Used for untrusted filenames promoted to
+/// terminal output (#141).
+pub fn isSafeText(text: []const u8) bool {
+    var buf: [512]u8 = undefined;
+    if (text.len > buf.len) return false;
+    var w: std.Io.Writer = .fixed(&buf);
+    writeSanitized(&w, text) catch return false;
+    return std.mem.eql(u8, w.buffered(), text);
 }
 
 /// `i` points just past an ESC. Return the index just past the end of the
 /// escape sequence (or text.len if unterminated — the caller drops it all).
 pub fn skipEscape(text: []const u8, i: usize) usize {
     if (i >= text.len) return text.len;
+    // ESC ESC [...] restarts the sequence at the second ESC, matching real
+    // terminals; consuming only the first ESC would let the second begin a
+    // live CSI/OSC sequence (#141).
+    if (text[i] == 0x1b) return i;
     switch (text[i]) {
         '[' => { // CSI: params 0x30..0x3F, intermediates 0x20..0x2F, final 0x40..0x7E
             var j = i + 1;
@@ -165,4 +192,10 @@ test "raw and encoded C1 controls dropped, UTF-8 resyncs" {
     try expectSanitized("a\xc2\x85b", "ab"); // U+0085 NEL
     try expectSanitized("a\xc3hello", "ahello"); // truncated 2-byte seq: drop lead, keep rest
     try expectSanitized("ok\xf0\x9f\xa6", "ok"); // truncated emoji at end (drops bytes, resync eats rest)
+}
+
+test "BiDi overrides and ESC ESC resync (#141)" {
+    try expectSanitized("a\xe2\x80\xaeb", "ab"); // U+202E RLO
+    try expectSanitized("a\xe2\x81\xa6b", "ab"); // U+2066 LRI
+    try expectSanitized("a\x1b\x1b[2Jb", "ab"); // second ESC starts the stripped CSI
 }

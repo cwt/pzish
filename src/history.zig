@@ -556,6 +556,9 @@ pub const History = struct {
 
     /// merge single entry from disk into memory
     pub fn mergeEntry(self: *Self, disk_entry: log_mod.EntryData) !void {
+        // A tampered/corrupt on-disk history must not inject ANSI/OSC escapes
+        // into interactive display, nor grow the table without bound (#141).
+        if (!isCommandSafe(disk_entry.command)) return;
         const disk_ts: u32 = if (disk_entry.timestamp > 0)
             @intCast(@min(disk_entry.timestamp, std.math.maxInt(u32)))
         else
@@ -571,6 +574,7 @@ pub const History = struct {
             memory_entry.flags |= disk_entry.flags;
             memory_entry.exit_code = disk_entry.exit_code;
         } else {
+            if (self.entries.items.len >= MAX_HISTORY_ENTRIES) return;
             // add new entry from disk (grow the pool if needed)
             try self.ensurePoolSpace(disk_entry.command.len);
 

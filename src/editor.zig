@@ -6,6 +6,7 @@ const compat = @import("compat.zig");
 const keywords = @import("keywords.zig");
 const render_pipeline = @import("render_pipeline.zig");
 const unicode = @import("unicode.zig");
+const sanitize = @import("sanitize.zig");
 
 // ANSI color codes
 pub const Color = struct {
@@ -961,9 +962,17 @@ pub const TermView = struct {
                 continue;
             }
             const cl = unicode.nextCluster(s, i);
-            if (self.out_len + cl.byte_len > RENDER_BUF_SIZE - 64) break;
-            _ = self.emit(s[i .. i + cl.byte_len]);
-            pos.advance(cl.width, w);
+            var clean: [64]u8 = undefined;
+            var cw: std.Io.Writer = .fixed(&clean);
+            sanitize.writeSanitized(&cw, s[i .. i + cl.byte_len]) catch break;
+            const safe = cw.buffered();
+            if (safe.len == 0) {
+                i += cl.byte_len;
+                continue;
+            }
+            if (self.out_len + safe.len > RENDER_BUF_SIZE - 64) break;
+            _ = self.emit(safe);
+            pos.advance(@intCast(@min(unicode.displayWidth(safe), 3)), w);
             i += cl.byte_len;
         }
     }
