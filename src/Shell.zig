@@ -1564,17 +1564,14 @@ fn loadConfig(self: *Shell) !void {
         break :blk zishrc_path;
     };
 
-    // source the config file using the source builtin
-    const source_cmd = try std.fmt.allocPrint(self.allocator, "source {s}", .{config_path});
-    defer self.allocator.free(source_cmd);
-
-    // Sourcing the rc file is startup, not a command anyone ran. Entering it at
-    // depth 1 keeps it out of the session trace, which should contain only what
-    // the user or the driving harness actually submitted.
+    // Sourcing the rc file is startup, not a command anyone ran. Load the file
+    // by literal path (never interpolate $HOME into a command string — that
+    // allowed command injection via metacharacters in HOME, #142). Depth 1
+    // keeps it out of the session trace.
     self.exec_depth += 1;
     defer self.exec_depth -= 1;
 
-    _ = self.executeCommand(source_cmd) catch {};
+    _ = builtins.sourceFile(self, config_path) catch {};
 }
 
 pub fn executeCommand(self: *Shell, command: []const u8) !u8 {

@@ -2204,16 +2204,25 @@ fn source(shell: *Shell, args: []const []const u8) !u8 {
         try shell.stdout().print("{s}: filename argument required\n", .{args[0]});
         return 1;
     }
-    const filename = args[start];
+    return sourceFileWithArgs(shell, args[0], args[start], args[start + 1 ..]);
+}
 
+/// Load and evaluate a script file given as a literal path (never parsed from
+/// a command string), so paths containing spaces or shell metacharacters are
+/// safe. Used by `source` and by startup config loading.
+pub fn sourceFile(shell: *Shell, filename: []const u8) !u8 {
+    return sourceFileWithArgs(shell, "source", filename, &.{});
+}
+
+fn sourceFileWithArgs(shell: *Shell, builtin_name: []const u8, filename: []const u8, extra_args: []const []const u8) !u8 {
     const file = std.Io.Dir.cwd().openFile(compat.io(), filename, .{}) catch {
-        try shell.stderr().print("{s}: {s}: No such file or directory\n", .{ args[0], filename });
+        try shell.stderr().print("{s}: {s}: No such file or directory\n", .{ builtin_name, filename });
         return 1;
     };
     defer file.close(compat.io());
 
     const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), filename, shell.allocator, .limited(1024 * 1024)) catch {
-        try shell.stderr().print("{s}: {s}: Error reading file\n", .{ args[0], filename });
+        try shell.stderr().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
         return 1;
     };
     defer shell.allocator.free(content);
@@ -2230,21 +2239,21 @@ fn source(shell: *Shell, args: []const []const u8) !u8 {
         for (saved.items) |s| shell.allocator.free(s);
         saved.deinit(shell.allocator);
     }
-    const have_args = args.len > start + 1;
+    const have_args = extra_args.len > 0;
     if (have_args) {
         try eval_mod.savePositionals(shell, &saved);
-        try eval_mod.installPositionals(shell, args[start + 1 ..]);
+        try eval_mod.installPositionals(shell, extra_args);
     }
     defer if (have_args) eval_mod.restorePositionals(shell, saved.items);
 
     var p = parser.Parser.init(content, shell.allocator) catch {
-        try shell.stderr().print("{s}: {s}: Parse error\n", .{ args[0], filename });
+        try shell.stderr().print("{s}: {s}: Parse error\n", .{ builtin_name, filename });
         return 2;
     };
     defer p.deinit();
 
     const tree = p.parse() catch {
-        try shell.stderr().print("{s}: {s}: Syntax error\n", .{ args[0], filename });
+        try shell.stderr().print("{s}: {s}: Syntax error\n", .{ builtin_name, filename });
         return 2;
     };
 
