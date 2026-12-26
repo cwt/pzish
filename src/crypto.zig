@@ -118,8 +118,9 @@ pub const CryptoContext = struct {
     }
 
     pub fn deinit(self: *CryptoContext) void {
-        // zero sensitive data
-        @memset(&self.key, 0);
+        // zero sensitive data with an optimizer-proof wipe
+        const vol: []volatile u8 = @ptrCast(&self.key);
+        std.crypto.secureZero(u8, vol);
     }
 
     /// encrypt plaintext with random nonce
@@ -221,10 +222,15 @@ fn ensureParentDir(file_path: []const u8) !void {
 fn createSecretFile(path: []const u8) !std.Io.File {
     var pz: [std.fs.max_path_bytes:0]u8 = undefined;
     const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{path}, 0) catch return error.NameTooLong;
-    // Remove any existing symlink or non-regular file before creating O_EXCL.
+    // Replace an existing regular file owned by us before O_EXCL create so
+    // chpw -r, history reset and salt regeneration work (#144); refuse symlinks,
+    // FIFOs and files owned by someone else (no symlink-following).
     if (posix.statPath(pathz.ptr, false)) |st| {
-        if (st.mode & 0o170000 != 0o100000) { // not a regular file (e.g. symlink)
-            fs.deleteFileAbsolute(compat.io(), pathz) catch {};
+        if (st.mode & 0o170000 == 0o100000) {
+            if (st.uid != posix.geteuid()) return error.AccessDenied;
+            fs.deleteFileAbsolute(compat.io(), pathz) catch return error.AccessDenied;
+        } else {
+            return error.AccessDenied;
         }
     }
     return fs.createFileAbsolute(compat.io(), path, .{

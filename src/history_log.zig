@@ -264,6 +264,18 @@ pub const LogReader = struct {
 
     /// read all entries and report final file offset
     pub fn readAllTracked(self: *LogReader, end_offset: *u64) ![]EntryData {
+        return self.readAllImpl(end_offset, false);
+    }
+
+    /// Strict variant used for password verification: propagate decryption
+    /// failures as `AuthenticationFailed` instead of silently skipping entries
+    /// (which made `chpw` accept any wrong old password, #144).
+    pub fn readAllStrict(self: *LogReader) ![]EntryData {
+        var end_offset: u64 = 0;
+        return self.readAllImpl(&end_offset, true);
+    }
+
+    fn readAllImpl(self: *LogReader, end_offset: *u64, strict: bool) ![]EntryData {
         var entries = try std.ArrayList(EntryData).initCapacity(self.allocator, 100);
         errdefer {
             for (entries.items) |entry| {
@@ -280,9 +292,16 @@ pub const LogReader = struct {
         );
         defer self.allocator.free(log_path);
 
-        self.readFileFrom(log_path, &entries, 0, end_offset) catch {
-            // silently ignore - file might not exist or be corrupted
-        };
+        if (strict) {
+            self.readFileFromStrict(log_path, &entries, 0, end_offset) catch |err| {
+                if (err == error.FileNotFound) return entries.toOwnedSlice(self.allocator);
+                return err;
+            };
+        } else {
+            self.readFileFrom(log_path, &entries, 0, end_offset) catch {
+                // silently ignore - file might not exist or be corrupted
+            };
+        }
 
         return entries.toOwnedSlice(self.allocator);
     }
@@ -312,6 +331,14 @@ pub const LogReader = struct {
     }
 
     fn readFileFrom(self: *LogReader, path: []const u8, entries: *std.ArrayList(EntryData), start_offset: u64, end_offset: *u64) !void {
+        return self.readFileFromImpl(path, entries, start_offset, end_offset, false);
+    }
+
+    fn readFileFromStrict(self: *LogReader, path: []const u8, entries: *std.ArrayList(EntryData), start_offset: u64, end_offset: *u64) !void {
+        return self.readFileFromImpl(path, entries, start_offset, end_offset, true);
+    }
+
+    fn readFileFromImpl(self: *LogReader, path: []const u8, entries: *std.ArrayList(EntryData), start_offset: u64, end_offset: *u64, strict: bool) !void {
         const file = try fs.openFileAbsolute(compat.io(), path, .{});
         defer file.close(compat.io());
 
@@ -344,8 +371,10 @@ pub const LogReader = struct {
             // AAD same as during encryption (shared owner: EntryHeader.aad())
             const aad_buf = header.aad();
 
-            // decrypt (silently skip entries from old keys)
+            // decrypt (silently skip entries from old keys in normal reads;
+            // strict verification fails closed with AuthenticationFailed)
             const plaintext = self.crypto.decrypt(encrypted, &aad_buf) catch {
+                if (strict) return error.AuthenticationFailed;
                 continue;
             };
             defer self.allocator.free(plaintext);
@@ -376,7 +405,7 @@ pub fn readAllWithKey(allocator: std.mem.Allocator, key: [32]u8) ![]EntryData {
     var reader = try LogReader.init(allocator, &temp_crypto);
     defer reader.deinit();
 
-    return reader.readAll();
+    return reader.readAllStrict();
 }
 
 fn generateInstanceId() u8 {
@@ -533,3 +562,46 @@ test "encrypt/decrypt roundtrip using shared EntryHeader.aad()" {
 
 // test disabled: uses real ~/.config/zish/history.d path, not isolated
 // TODO: refactor to use temp directory for test isolation
+
+test "readAllStrict fails closed on wrong password key (#144)" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log_dir = try std.fmt.allocPrint(allocator, "{s}/history.d", .{tmp.sub_path});
+    defer allocator.free(log_dir);
+    try fs.cwd().createDirPath(compat.io(), log_dir);
+
+    var key_a: [32]u8 = undefined;
+    var key_b: [32]u8 = undefined;
+    @memset(&key_a, 0x11);
+    @memset(&key_b, 0x22);
+    var ctx_a = try CryptoContext.initWithKey(allocator, key_a);
+    defer ctx_a.deinit();
+    var reader_a = try LogReader.init(allocator, &ctx_a);
+    defer reader_a.deinit();
+
+    var header = std.mem.zeroes(EntryHeader);
+    header.magic = MAGIC[0..4].*;
+    header.version = VERSION;
+    header.entry_len = 32;
+    header.sequence = 1;
+    const plaintext = try allocator.alloc(u8, 32);
+    defer allocator.free(plaintext);
+    @memset(plaintext, 'x');
+    const encrypted = try ctx_a.encrypt(plaintext, &header.aad());
+    defer allocator.free(encrypted);
+    header.entry_len = @intCast(encrypted.len);
+
+    const log_path = try std.fmt.allocPrint(allocator, "{s}/current.log.enc", .{log_dir});
+    defer allocator.free(log_path);
+    var pz: [std.fs.max_path_bytes:0]u8 = undefined;
+    const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{log_path}, 0) catch return;
+    const file = try fs.createFileAbsolute(compat.io(), log_path, .{ .truncate = true });
+    defer file.close(compat.io());
+    try compat.writeAll(file, std.mem.asBytes(&header));
+    try compat.writeAll(file, encrypted);
+    _ = pathz;
+
+    // Wrong key must be rejected, not treated as an empty history.
+    try std.testing.expectError(error.AuthenticationFailed, readAllWithKey(allocator, key_b));
+}

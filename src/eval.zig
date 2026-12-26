@@ -1394,7 +1394,10 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
             };
 
             if (old_entries.?.len == 0) {
-                try shell.stdout().writeAll("warning: no history entries found (wrong password?)\n");
+                // Fail closed: never re-encrypt with a new key when the old key
+                // could not decrypt any entry (#144).
+                try shell.stdout().writeAll("wrong password\n");
+                return 1;
             }
         }
 
