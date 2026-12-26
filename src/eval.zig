@@ -5150,6 +5150,11 @@ pub fn installPositionals(shell: *Shell, args: []const []const u8) !void {
 
 pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !u8 {
     const body = shell.functions.get(name) orelse return error.FunctionNotFound;
+    // Retain an independent copy of the AST for the duration of the call: the
+    // body may redefine or `unset -f` itself, destroying shell.functions' copy
+    // while evaluateAst is still walking it (#146).
+    const active_body = try body.clone(shell.allocator);
+    defer active_body.destroy(shell.allocator);
 
     // Optional FUNCNEST guard (bash): 0/unset means unlimited, matching bash's
     // default; a positive integer bounds recursion before the C stack is exhausted.
@@ -5226,7 +5231,7 @@ pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !
     defer popLocalScope(shell);
 
     if (shell.errexit_suppressed > 0) shell.suppressErrexit();
-    const body_res = evaluateAst(shell, body);
+    const body_res = evaluateAst(shell, active_body);
     if (shell.errexit_suppressed > 0) shell.unsuppressErrexit();
     const result = body_res catch |err| switch (err) {
         error.FunctionReturn => shell.return_code,
