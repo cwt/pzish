@@ -25,7 +25,6 @@ const dev_writable = [_][]const u8{
     "/dev/tty",
     "/dev/stdout",
     "/dev/stderr",
-    "/dev/stdin",
     "/dev/ptmx",
 };
 
@@ -61,6 +60,8 @@ fn buildProfile(roots: []const [*:0]const u8) error{ OutOfMemory, BadPath }![:0]
         \\(version 1)
         \\(allow default)
         \\(deny file-write*)
+        \\(deny file-link*)
+        \\(deny file-clone*)
         \\
     );
 
@@ -73,6 +74,14 @@ fn buildProfile(roots: []const [*:0]const u8) error{ OutOfMemory, BadPath }![:0]
         const p = std.mem.span(root);
         if (p.len == 0) return error.BadPath;
         try list.appendSlice(alloc, "(allow file-write* (subpath \"");
+        try appendSbplString(&list, p);
+        try list.appendSlice(alloc, "\"))\n");
+        // Re-allow link/clone operations only inside the granted write roots;
+        // (deny file-write*) alone does not stop hardlink-into-workdir escapes.
+        try list.appendSlice(alloc, "(allow file-link* (subpath \"");
+        try appendSbplString(&list, p);
+        try list.appendSlice(alloc, "\"))\n");
+        try list.appendSlice(alloc, "(allow file-clone* (subpath \"");
         try appendSbplString(&list, p);
         try list.appendSlice(alloc, "\"))\n");
     }
@@ -93,7 +102,9 @@ pub fn apply(write_roots: []const [*:0]const u8) error{ OutOfMemory, BadPath, Pr
         resolved.deinit(alloc);
     }
     for (write_roots) |root| {
-        const p = std.Io.Dir.realPathFileAbsoluteAlloc(compat.io(), std.mem.span(root), alloc) catch |err| switch (err) {
+        // cwd().realPathFileAlloc accepts relative roots (e.g. `.`, `./out`);
+        // realPathFileAbsoluteAlloc asserted isAbsolute and panicked.
+        const p = std.Io.Dir.cwd().realPathFileAlloc(compat.io(), std.mem.span(root), alloc) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.BadPath,
         };
@@ -119,8 +130,10 @@ test "Seatbelt profile denies writes by default and grants exact roots" {
     const profile = try buildProfile(&.{ "/work/project", "/tmp/with\"quote" });
     defer alloc.free(profile);
     const text = std.mem.span(profile.ptr);
-    try std.testing.expect(std.mem.indexOf(u8, text, "(version 1)\n(allow default)\n(deny file-write*)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "(version 1)\n(allow default)\n(deny file-write*)\n(deny file-link*)\n(deny file-clone*)\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-write* (subpath \"/work/project\"))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-link* (subpath \"/work/project\"))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-clone* (subpath \"/work/project\"))") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-write* (subpath \"/tmp/with\\\"quote\"))") != null);
 }
 

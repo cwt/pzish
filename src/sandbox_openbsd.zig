@@ -32,7 +32,6 @@ const dev_writable = [_][*:0]const u8{
     "/dev/tty",
     "/dev/stdout",
     "/dev/stderr",
-    "/dev/stdin",
     "/dev/ptmx",
 };
 
@@ -40,9 +39,12 @@ const dev_writable = [_][*:0]const u8{
 /// and interact with its tty, minus anything a read-only wrapper should not
 /// need. The filesystem boundary is primarily enforced by unveil for this
 /// process and by execpromises for children.
+// Omit cpath/dpath/fattr/chown/tape: on OpenBSD fattr+chown allow fd-based
+// metadata mutations (fchmod/futimens/fchown) on read-only fds without
+// consulting unveil, which would weaken `readonly` (#140).
 const parent_promises: [*:0]const u8 =
-    "stdio rpath wpath cpath dpath fattr chown flock unix inet mcast dns " ++
-    "getpw recvfd sendfd tape tty proc exec prot_exec id ps vminfo route error";
+    "stdio rpath wpath flock unix inet mcast dns " ++
+    "getpw recvfd sendfd tty proc exec prot_exec id ps vminfo route error";
 
 /// Promises inherited after execve. Omit every filesystem-mutating class:
 /// wpath (open for write), cpath (create/remove), dpath (special files),
