@@ -243,12 +243,6 @@ if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
     else
         report_pass "readonly blocks directory-on-stdin bypass"
     fi
-    if "$ZISH" --profile readonly --allow-write "$sbx_dash_f" -c "printf 'OK\n' >> '$sbx_dash_f'" >/dev/null 2>&1 \
-       && grep -q OK "$sbx_dash_f"; then
-        report_pass "allow-write accepts a regular file root"
-    else
-        report_fail "allow-write accepts a regular file root" "write allowed" "write refused" "file-valid bits missing"
-    fi
     rm -f "$sbx_dash_f"; rm -rf "$sbx_dash_d"
 
     # The "pledge" half: a restrictive profile also installs a seccomp filter
@@ -291,6 +285,15 @@ if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
         else
             report_fail "allow-write grants the named root" "write allowed" "write refused" "grant not applied"
         fi
+        # A regular file (not just a directory) is a valid --allow-write root.
+        sbx_af=$(mktemp)
+        if "$ZISH" --profile readonly --allow-write "$sbx_af" -c "echo OK >> '$sbx_af'" >/dev/null 2>&1 \
+           && grep -q OK "$sbx_af"; then
+            report_pass "allow-write accepts a regular file root"
+        else
+            report_fail "allow-write accepts a regular file root" "write allowed" "write refused" "file-valid bits missing"
+        fi
+        rm -f "$sbx_af"
         # A sibling of the granted root must stay denied — a rule that leaked to
         # the parent directory would silently widen every recipe using this flag.
         if "$ZISH" --profile readonly --allow-write "$sbx_root" -c "echo x > $sbx_root/../zish_sbx_sibling" >/dev/null 2>&1 \
@@ -301,7 +304,7 @@ if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
             report_pass "allow-write does not leak to the parent"
         fi
     else
-        SKIP=$((SKIP + 2))
+        SKIP=$((SKIP + 3))
     fi
     rm -rf "$sbx_root"
 
@@ -313,7 +316,7 @@ if "$ZISH" --profile readonly -c 'true' 2>/dev/null; then
         report_pass "allow-write rejects a missing path"
     fi
 else
-    SKIP=$((SKIP + 8))
+    SKIP=$((SKIP + 11))
 fi
 
 # workdir profiles need path-scoped writes across exec. Backends that can only

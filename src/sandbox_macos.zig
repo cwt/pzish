@@ -60,8 +60,8 @@ fn buildProfile(roots: []const [*:0]const u8) error{ OutOfMemory, BadPath }![:0]
         \\(version 1)
         \\(allow default)
         \\(deny file-write*)
-        \\(deny file-link*)
-        \\(deny file-clone*)
+        \\(deny file-link)
+        \\(deny file-clone)
         \\
     );
 
@@ -78,10 +78,10 @@ fn buildProfile(roots: []const [*:0]const u8) error{ OutOfMemory, BadPath }![:0]
         try list.appendSlice(alloc, "\"))\n");
         // Re-allow link/clone operations only inside the granted write roots;
         // (deny file-write*) alone does not stop hardlink-into-workdir escapes.
-        try list.appendSlice(alloc, "(allow file-link* (subpath \"");
+        try list.appendSlice(alloc, "(allow file-link (subpath \"");
         try appendSbplString(&list, p);
         try list.appendSlice(alloc, "\"))\n");
-        try list.appendSlice(alloc, "(allow file-clone* (subpath \"");
+        try list.appendSlice(alloc, "(allow file-clone (subpath \"");
         try appendSbplString(&list, p);
         try list.appendSlice(alloc, "\"))\n");
     }
@@ -130,10 +130,10 @@ test "Seatbelt profile denies writes by default and grants exact roots" {
     const profile = try buildProfile(&.{ "/work/project", "/tmp/with\"quote" });
     defer alloc.free(profile);
     const text = std.mem.span(profile.ptr);
-    try std.testing.expect(std.mem.indexOf(u8, text, "(version 1)\n(allow default)\n(deny file-write*)\n(deny file-link*)\n(deny file-clone*)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "(version 1)\n(allow default)\n(deny file-write*)\n(deny file-link)\n(deny file-clone)\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-write* (subpath \"/work/project\"))") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-link* (subpath \"/work/project\"))") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-clone* (subpath \"/work/project\"))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-link (subpath \"/work/project\"))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-clone (subpath \"/work/project\"))") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "(allow file-write* (subpath \"/tmp/with\\\"quote\"))") != null);
 }
 
