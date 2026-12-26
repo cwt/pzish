@@ -567,7 +567,9 @@ test "readAllStrict fails closed on wrong password key (#144)" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const log_dir = try std.fmt.allocPrint(allocator, "{s}/history.d", .{tmp.sub_path});
+    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs_tmp = tmp_buf[0 .. try tmp.dir.realPath(compat.io(), &tmp_buf)];
+    const log_dir = try std.fmt.allocPrint(allocator, "{s}/history.d", .{abs_tmp});
     defer allocator.free(log_dir);
     try fs.cwd().createDirPath(compat.io(), log_dir);
 
@@ -602,6 +604,18 @@ test "readAllStrict fails closed on wrong password key (#144)" {
     try compat.writeAll(file, encrypted);
     _ = pathz;
 
-    // Wrong key must be rejected, not treated as an empty history.
-    try std.testing.expectError(error.AuthenticationFailed, readAllWithKey(allocator, key_b));
+    // Read with a wrong key through an isolated LogReader: strict mode must
+    // reject it, while tolerant reads skip undecryptable entries.
+    var ctx_b = try CryptoContext.initWithKey(allocator, key_b);
+    defer ctx_b.deinit();
+    var reader_b = LogReader{
+        .crypto = &ctx_b,
+        .log_dir = try allocator.dupe(u8, log_dir),
+        .allocator = allocator,
+    };
+    defer reader_b.deinit();
+    try std.testing.expectError(error.AuthenticationFailed, reader_b.readAllStrict());
+    const tolerated = try reader_b.readAll();
+    defer allocator.free(tolerated);
+    try std.testing.expectEqual(@as(usize, 0), tolerated.len);
 }
