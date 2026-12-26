@@ -1550,6 +1550,30 @@ def make_session_featroot(name, script, tier="standard"):
     return featroot
 
 
+@test("session guest and tool stderr never paint raw escapes (#138)")
+def _(sh):
+    script = """#!/bin/sh
+read hello_frame
+printf '\\033]0;PWNED\\007\\033[2J' >&2
+printf '%s\\n' '{"t":"run","cmd":"echo tool_ok"}'
+read result_line
+printf '%s\\n' '{"t":"say","text":"guest-finished"}'
+printf '%s\\n' '{"t":"done"}'
+"""
+    featroot = make_session_featroot("errleak", script)
+    small = Shell(env_extra={"ZISH_FEAT_PATH": featroot})
+    try:
+        small.read()
+        small.sendline("errleak")
+        expect_soon(small, "guest-finished", timeout=10)
+        assert "\x1b]0;PWNED" not in small.buf and "\x1b[2J" not in small.buf, (
+            f"unsanitized stderr leaked to terminal: {small.buf[-300:]!r}"
+        )
+    finally:
+        small.close()
+        shutil.rmtree(featroot, ignore_errors=True)
+
+
 @test("session feat runs async: prompt stays live, say sanitized, answer round-trip")
 def _(sh):
     # The whole async substrate in one arc. Fails fast on the old blocking

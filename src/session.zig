@@ -212,6 +212,10 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
         // child: wire stdin ← to_feat[0], stdout → from_feat[1], drop all pipe fds.
         compat.posix.dup2(to_feat[0], compat.posix.STDIN_FILENO) catch compat.posix.exit(127);
         compat.posix.dup2(from_feat[1], compat.posix.STDOUT_FILENO) catch compat.posix.exit(127);
+        // Guest stderr must never paint the raw interactive terminal (#138).
+        const devnull = compat.posix.openZ("/dev/null", .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0) catch compat.posix.exit(127);
+        compat.posix.dup2(devnull, compat.posix.STDERR_FILENO) catch compat.posix.exit(127);
+        compat.posix.close(devnull);
         closePair(to_feat);
         closePair(from_feat);
         compat.posix.execveZ(argv0.ptr, argv_ptr, envp) catch {};
@@ -391,6 +395,7 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
         reapSessionChild(sp.pid);
     };
     setNonblock(sp.r);
+    setNonblock(sp.w);
     if (!sendHello(sp.w, caps)) {
         compat.posix.close(sp.w);
         compat.posix.close(sp.r);
@@ -857,6 +862,10 @@ fn spawnToolChild(shell: *Shell, cmd: []const u8) !ToolChild {
         compat.posix.close(devnull);
         compat.posix.dup2(cap_fd, compat.posix.STDOUT_FILENO) catch compat.posix.exit(127);
         compat.posix.close(cap_fd);
+        // Tool stderr goes to /dev/null, never to the live prompt (#138).
+        const errnull = compat.posix.openZ("/dev/null", .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0) catch compat.posix.exit(127);
+        compat.posix.dup2(errnull, compat.posix.STDERR_FILENO) catch compat.posix.exit(127);
+        compat.posix.close(errnull);
         shell.forked_child = true;
         const status = shell.executeCommandInternal(cmd) catch |err| switch (err) {
             error.ShellExit => shell.exit_code,
@@ -1434,7 +1443,13 @@ fn endAbovePrompt(shell: *Shell) void {
 /// pzish-drawn dim provenance prefix (unforgeable: the feat's own SGR is
 /// stripped, so it cannot paint this chrome).
 fn echoCompleteLines(shell: *Shell, s: *Session) void {
-    const last_nl = std.mem.lastIndexOfScalar(u8, s.echo.items, '\n') orelse return;
+    // A hostile guest can stream without '\n' forever; flush once the buffer
+    // hits a bounded cap so s.echo never grows without limit (#138).
+    const force = s.echo.items.len >= 4096;
+    const last_nl = std.mem.lastIndexOfScalar(u8, s.echo.items, '\n') orelse if (force)
+        s.echo.items.len
+    else
+        return;
     if (!shell.running) { // no live prompt (exit path): plain writes
         shell.stdout().writeAll(s.echo.items[0 .. last_nl + 1]) catch {};
         shell.stdout().flush() catch {};
@@ -1496,14 +1511,42 @@ fn frameInt(v: std.json.Value, key: []const u8) ?i64 {
 /// Write a frame to the feat, bounded: poll for writability with a timeout so
 /// a feat that stops reading can stall us at most WRITE_TIMEOUT_MS. Returns
 /// false on stall/error — the caller ends the session.
+/// Ignore SIGPIPE only for the duration of a write to a session pipe; the
+/// single-threaded shell never has another thread relying on the disposition,
+/// and child processes reset it via jobs.resetChildSignals (#138).
+const SigpipeGuard = struct {
+    old: compat.posix.Sigaction,
+    fn begin() SigpipeGuard {
+        const ignore = compat.posix.Sigaction{
+            .handler = .{ .handler = compat.posix.SIG.IGN },
+            .mask = std.mem.zeroes(compat.posix.sigset_t),
+            .flags = 0,
+        };
+        var old: compat.posix.Sigaction = undefined;
+        _ = compat.posix.sigaction(compat.posix.SIG.PIPE, &ignore, &old);
+        return .{ .old = old };
+    }
+    fn end(self: *const SigpipeGuard) void {
+        _ = compat.posix.sigaction(compat.posix.SIG.PIPE, &self.old, null);
+    }
+};
+
 fn writeFrame(fd: compat.posix.fd_t, bytes: []const u8) bool {
+    const guard = SigpipeGuard.begin();
+    defer guard.end();
+    const deadline = compat.milliTimestamp() + WRITE_TIMEOUT_MS;
     var off: usize = 0;
     while (off < bytes.len) {
+        const remaining = deadline - compat.milliTimestamp();
+        if (remaining <= 0) return false; // one monotonic deadline, not per chunk
         var pfd = [_]compat.posix.pollfd{.{ .fd = fd, .events = compat.posix.POLL.OUT, .revents = 0 }};
-        const prc = compat.posix.pollRaw(&pfd, WRITE_TIMEOUT_MS);
-        if (prc <= 0) return false; // timeout or error: feat is wedged
-        if ((pfd[0].revents & compat.posix.POLL.OUT) == 0) return false;
-        const k = compat.posix.write(fd, bytes[off..]) catch return false;
+        const prc = compat.posix.pollRaw(&pfd, @intCast(@min(remaining, std.math.maxInt(i32))));
+        if (prc < 0) continue; // EINTR (SIGWINCH) must not kill a healthy session (#138)
+        if (prc == 0 or (pfd[0].revents & compat.posix.POLL.OUT) == 0) return false;
+        const k = compat.posix.write(fd, bytes[off..]) catch |err| {
+            if (err == error.WouldBlock) continue;
+            return false;
+        };
         if (k == 0) return false;
         off += k;
     }
@@ -1512,6 +1555,8 @@ fn writeFrame(fd: compat.posix.fd_t, bytes: []const u8) bool {
 
 fn writeAllFd(fd: compat.posix.fd_t, bytes: []const u8) void {
     if (fd < 0) return;
+    const guard = SigpipeGuard.begin();
+    defer guard.end();
     var off: usize = 0;
     while (off < bytes.len) {
         const k = compat.posix.write(fd, bytes[off..]) catch return;

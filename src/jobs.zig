@@ -569,6 +569,8 @@ pub fn resetChildSignals() void {
     _ = posix.sigaction(posix.SIG.TTIN, &default_action, null);
     _ = posix.sigaction(posix.SIG.TTOU, &default_action, null);
     _ = posix.sigaction(posix.SIG.CHLD, &default_action, null);
+    // Never inherit a parent's temporary SIG_IGN on SIGPIPE into a child (#138).
+    _ = posix.sigaction(posix.SIG.PIPE, &default_action, null);
 }
 
 test "stoppedStatus derives 128+SIGTSTP per target" {
