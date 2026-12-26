@@ -88,17 +88,30 @@ pub fn init() void {
     // number is freed for the child's own use.
     if (compat.posix.dupHighCloexec(@intCast(fd))) |high| {
         _ = compat.posix.close(fd);
+        // Never block the shell if the trace reader stops draining, and never
+        // die from SIGPIPE if it closes fd 3 (#136).
+        const flags_raw = std.posix.system.fcntl(high, compat.posix.F.GETFL, @as(usize, 0));
+        const flags: usize = if (@TypeOf(flags_raw) == c_int) @intCast(flags_raw) else flags_raw;
+        const NONBLOCK: usize = @as(u32, @bitCast(compat.posix.O{ .NONBLOCK = true }));
+        _ = std.posix.system.fcntl(high, compat.posix.F.SETFL, flags | NONBLOCK);
         trace_fd = high;
     } else |_| {
         // Could not relocate it (out of descriptors, or no available dup-with-
-        // CLOEXEC primitive). Fail closed: no trace is safer than a forgeable
-        // one, because the whole value of the channel is that it is trusted.
+        // CLOEXEC primitive). Fail closed: close the low descriptor so no
+        // child can inherit it, and disable tracing (#136).
+        _ = compat.posix.close(fd);
         return;
     }
 }
 
 pub fn enabled() bool {
     return trace_fd != null;
+}
+
+/// The private high descriptor holding the trace channel, if any. User
+/// redirections must never be allowed to duplicate onto or from it (#136).
+pub fn protectedFd() ?i32 {
+    return trace_fd;
 }
 
 /// Append `s` to `out` as the body of a JSON string (no surrounding quotes).
@@ -108,35 +121,83 @@ pub fn enabled() bool {
 /// harness parsing this must never hit a decode error because someone typed a
 /// stray 0x80.
 pub fn escapeJson(out: anytype, alloc: std.mem.Allocator, s: []const u8) !void {
-    const valid = std.unicode.utf8ValidateSlice(s);
-    for (s) |c| {
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
         switch (c) {
-            '"' => try out.appendSlice(alloc, "\\\""),
-            '\\' => try out.appendSlice(alloc, "\\\\"),
-            '\n' => try out.appendSlice(alloc, "\\n"),
-            '\r' => try out.appendSlice(alloc, "\\r"),
-            '\t' => try out.appendSlice(alloc, "\\t"),
-            else => {
-                if (c < 0x20) {
-                    var buf: [6]u8 = undefined;
-                    const esc = std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{c}) catch continue;
-                    try out.appendSlice(alloc, esc);
-                } else if (c < 0x80 or valid) {
-                    try out.append(alloc, c);
-                } else {
-                    // Non-UTF-8 byte in a non-UTF-8 string: emit U+FFFD.
-                    try out.appendSlice(alloc, "\u{FFFD}");
-                }
+            '"' => {
+                try out.appendSlice(alloc, "\\\"");
+                i += 1;
+                continue;
             },
+            '\\' => {
+                try out.appendSlice(alloc, "\\\\");
+                i += 1;
+                continue;
+            },
+            '\n' => {
+                try out.appendSlice(alloc, "\\n");
+                i += 1;
+                continue;
+            },
+            '\r' => {
+                try out.appendSlice(alloc, "\\r");
+                i += 1;
+                continue;
+            },
+            '\t' => {
+                try out.appendSlice(alloc, "\\t");
+                i += 1;
+                continue;
+            },
+            else => {},
         }
+        // C0 controls, DEL, and UTF-8 encoded C1 controls (U+0080..U+009F,
+        // e.g. raw CSI/OSC from an untrusted transcript) must be escaped.
+        if (c < 0x20 or c == 0x7f) {
+            var buf: [6]u8 = undefined;
+            const esc = std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{c}) catch continue;
+            try out.appendSlice(alloc, esc);
+            i += 1;
+            continue;
+        }
+        if (c < 0x80) {
+            try out.append(alloc, c);
+            i += 1;
+            continue;
+        }
+        const seq_len = std.unicode.utf8ByteSequenceLength(c) catch {
+            try out.appendSlice(alloc, "\u{FFFD}");
+            i += 1;
+            continue;
+        };
+        if (i + seq_len > s.len) {
+            try out.appendSlice(alloc, "\u{FFFD}");
+            i += 1;
+            continue;
+        }
+        const cp = std.unicode.utf8Decode(s[i .. i + seq_len]) catch {
+            try out.appendSlice(alloc, "\u{FFFD}");
+            i += 1;
+            continue;
+        };
+        if (cp >= 0x80 and cp <= 0x9f) {
+            var buf: [6]u8 = undefined;
+            const esc = std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{cp}) catch continue;
+            try out.appendSlice(alloc, esc);
+        } else {
+            try out.appendSlice(alloc, s[i .. i + seq_len]);
+        }
+        i += seq_len;
     }
 }
 
 /// Fixed-buffer RFC 8259 escaping, bounded by `buf.len` (for log lines).
 pub fn escapeJsonFixed(buf: []u8, start: usize, s: []const u8) usize {
-    const valid = std.unicode.utf8ValidateSlice(s);
     var pos = start;
-    for (s) |c| {
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
         const esc: []const u8 = switch (c) {
             '"' => "\\\"",
             '\\' => "\\\\",
@@ -149,28 +210,44 @@ pub fn escapeJsonFixed(buf: []u8, start: usize, s: []const u8) usize {
             if (pos + esc.len > buf.len) break;
             @memcpy(buf[pos..][0..esc.len], esc);
             pos += esc.len;
+            i += 1;
             continue;
         }
-        if (c < 0x20) {
+        var cp: u21 = c;
+        var seq_len: usize = 1;
+        if (c >= 0x80) {
+            seq_len = std.unicode.utf8ByteSequenceLength(c) catch 0;
+            if (seq_len == 0 or i + seq_len > s.len) {
+                seq_len = 1;
+                cp = 0xfffd;
+            } else if (std.unicode.utf8Decode(s[i .. i + seq_len])) |decoded| {
+                cp = decoded;
+            } else |_| {
+                seq_len = 1;
+                cp = 0xfffd;
+            }
+        }
+        if (cp < 0x20 or cp == 0x7f or (cp >= 0x80 and cp <= 0x9f)) {
             if (pos + 6 > buf.len) break;
             const hex = "0123456789abcdef";
             buf[pos] = '\\';
             buf[pos + 1] = 'u';
             buf[pos + 2] = '0';
             buf[pos + 3] = '0';
-            buf[pos + 4] = hex[c >> 4];
-            buf[pos + 5] = hex[c & 0xf];
+            buf[pos + 4] = hex[(cp >> 4) & 0xf];
+            buf[pos + 5] = hex[cp & 0xf];
             pos += 6;
-        } else if (c < 0x80 or valid) {
-            if (pos + 1 > buf.len) break;
-            buf[pos] = c;
-            pos += 1;
-        } else {
+        } else if (cp == 0xfffd and seq_len == 1) {
             const repl = "\u{FFFD}";
             if (pos + repl.len > buf.len) break;
             @memcpy(buf[pos..][0..repl.len], repl);
             pos += repl.len;
+        } else {
+            if (pos + seq_len > buf.len) break;
+            @memcpy(buf[pos..][0..seq_len], s[i .. i + seq_len]);
+            pos += seq_len;
         }
+        i += seq_len;
     }
     return pos;
 }
@@ -216,6 +293,15 @@ pub fn record(
     // One write per record keeps lines atomic up to PIPE_BUF, so a harness
     // reading concurrently never sees a torn record. Failures are dropped:
     // a dead harness must not take the shell with it.
+    const ignore = compat.posix.Sigaction{
+        .handler = .{ .handler = compat.posix.SIG.IGN },
+        .mask = std.mem.zeroes(compat.posix.sigset_t),
+        .flags = 0,
+    };
+    var old: compat.posix.Sigaction = undefined;
+    _ = compat.posix.sigaction(compat.posix.SIG.PIPE, &ignore, &old);
+    defer _ = compat.posix.sigaction(compat.posix.SIG.PIPE, &old, null);
+
     var off: usize = 0;
     while (off < line.items.len) {
         const n = compat.posix.write(fd, line.items[off..]) catch return;
@@ -260,4 +346,12 @@ test "record: no-op when tracing is disabled" {
     // trace_fd is null in the test binary (fd 3 is not a trace sink), so this
     // must not write anywhere or crash.
     record(std.testing.allocator, "echo hi", "/tmp", 0, 100, 142);
+}
+
+test "escapeJson escapes C1 controls without corrupting valid UTF-8" {
+    const alloc = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    try escapeJson(&out, alloc, "ก\u{009b}\xffค");
+    try std.testing.expectEqualStrings("ก\\u009b\u{FFFD}ค", out.items);
 }

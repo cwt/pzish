@@ -132,10 +132,15 @@ pub fn main(init: std.process.Init) void {
             std.process.exit(1);
         };
 
-        // Stamp the enforced profile into the trace only after apply()
-        // returned, so the label attests what the kernel accepted, not what
-        // was merely requested. `pname` is a fixed profile name, not input.
-        trace.setSandbox(pname);
+        // Stamp the canonical enforced profile into the trace only after
+        // apply() returned, so the label attests what the kernel accepted, not
+        // merely the requested spelling (`read-only` -> `readonly`) and never
+        // claims plain `readonly` when --allow-write granted extra roots.
+        trace.setSandbox(if (n > 0) "readonly+allow-write" else switch (profile) {
+            .unrestricted => "none",
+            .read_only => "readonly",
+            .workdir => "workdir",
+        });
     } else if (res.isSet("allow-write")) {
         compat.writeAll(.stderr(), "pzish: --allow-write needs a restrictive --profile (readonly|workdir)\n") catch {};
         std.process.exit(2);

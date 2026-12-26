@@ -1658,6 +1658,9 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+expect 'trace channel cannot be forged via >&10 (#136)' \
+'{}' 0 \
+"f=\$(mktemp); '$ZISH' -c 'echo \"{\\\"forged\\\":true}\" >&10' 3>\"\$f\" 2>/dev/null; grep -q forged \"\$f\" && echo FORGED || echo {}; rm -f \"\$f\""
 same_as_bash 'function redefining or unsetting itself (#146)' \
     'f() { f() { echo new; }; echo old; }; f; f; g() { unset -f g; echo ok; }; g'
 expect 'startup config does not interpolate $HOME (#142)' \

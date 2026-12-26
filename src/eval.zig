@@ -13,6 +13,7 @@ const brace = @import("brace.zig");
 const parser = @import("parser.zig");
 const builtins = @import("builtins.zig");
 const jobs = @import("jobs.zig");
+const trace = @import("trace.zig");
 const foreground = @import("foreground.zig");
 const session = @import("session.zig");
 
@@ -2441,7 +2442,7 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
     if (std.mem.eql(u8, op, ">&")) {
         // >&digit -> dup that fd into stdout; >&file -> both stdout+stderr to file
         if (target.len > 0 and allDigits(target)) {
-            const src = std.fmt.parseInt(i32, target, 10) catch return;
+            const src = try checkedRedirectSourceFd(target);
             saver.save(STDOUT);
             try compat.posix.dup2(src, STDOUT);
         } else {
@@ -2459,7 +2460,7 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
         // <&digit -> dup that fd into stdin; <&- closes stdin. Bash has no
         // <&file form: a non-number target is an invalid fd dup.
         if (target.len > 0 and allDigits(target)) {
-            const src = std.fmt.parseInt(i32, target, 10) catch return;
+            const src = try checkedRedirectSourceFd(target);
             saver.save(compat.posix.STDIN_FILENO);
             try compat.posix.dup2(src, compat.posix.STDIN_FILENO);
         } else if (target.len == 1 and target[0] == '-') {
@@ -2492,7 +2493,7 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
             saver.save(fd);
             if (compat.posix.fstat(fd)) |_| compat.posix.close(fd) else |_| {}
         } else if (allDigits(target)) {
-            const src = std.fmt.parseInt(i32, target, 10) catch return;
+            const src = try checkedRedirectSourceFd(target);
             saver.save(fd);
             try compat.posix.dup2(src, fd);
         }
@@ -2503,6 +2504,16 @@ fn allDigits(s: []const u8) bool {
     if (s.len == 0) return false;
     for (s) |c| if (c < '0' or c > '9') return false;
     return true;
+}
+
+/// User-visible fd duplications are limited to 0..9. Descriptors at 10+ are
+/// pzish's private infrastructure (the fd-3 trace channel, FdSaver backups,
+/// session pipes/transcripts); allowing `>&10` lets a command forge trace
+/// records and overwrite those internal descriptors (#136).
+fn checkedRedirectSourceFd(target: []const u8) !i32 {
+    const src = std.fmt.parseInt(i32, target, 10) catch return error.BadFileDescriptor;
+    if (src < 0 or src >= 10 or src == trace.protectedFd()) return error.BadFileDescriptor;
+    return src;
 }
 
 pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
