@@ -1193,6 +1193,15 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     for (cmd_children[1..]) |arg_node| {
         const arg = arg_node.value;
 
+        // Array assignment words (`name=(...)`, `name+=(...)`) are collected
+        // verbatim by the lexer (real quotes and `$`, not QB/QE sentinels).
+        // General expansion/IFS splitting here would tear quoted elements apart
+        // before `declare -a`/`local -a` or the assignment evaluator sees them.
+        if (isArrayAssignmentWord(arg)) {
+            try expanded_args.append(shell.allocator, try shell.allocator.dupeSentinel(u8, arg, 0));
+            continue;
+        }
+
         // Skip all expansion for single-quoted strings
         if (arg_node.node_type == .string) {
             try expanded_args.append(shell.allocator, try shell.allocator.dupeSentinel(u8, arg, 0));
@@ -3259,6 +3268,19 @@ fn expandQuotedFields(shell: *Shell, raw: []const u8, out: *std.ArrayList([]cons
     fb.has = true; // a quoted word is a field even when empty
     try walkWord(&fb, raw, true, false);
     try fb.finish();
+}
+
+/// True for a lexer-collected array assignment word `name=(...)` /
+/// `name+=(...)`, whose body must reach the assignment evaluator verbatim.
+fn isArrayAssignmentWord(raw: []const u8) bool {
+    const eq = std.mem.indexOfScalar(u8, raw, '=') orelse return false;
+    if (eq == 0 or raw.len < eq + 3) return false;
+    const name_end = if (raw[eq - 1] == '+') eq - 1 else eq;
+    if (name_end == 0) return false;
+    for (raw[0..name_end]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    }
+    return raw[eq + 1] == '(' and raw[raw.len - 1] == ')';
 }
 
 fn needsQuoteAwareFields(item: []const u8) bool {

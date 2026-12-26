@@ -1632,6 +1632,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'local -a array literal with quoted expansions (#134)' \
+    'X=163; f() { local -a ARGS=(--terminal-width="${X}" --status="0" b="a b"); echo "n=${#ARGS[@]}"; printf "[%s]\n" "${ARGS[@]}"; }; f'
 same_as_bash 'shopt checkwinsize and FUNCNEST recursion limit (#130 #133)' \
     'shopt -s checkwinsize; shopt -q checkwinsize; echo "q=$?"; shopt -u checkwinsize; shopt -q checkwinsize; echo "q2=$?"; FUNCNEST=3; f() { echo "$1"; f $(($1+1)); }; f 1'
 same_as_bash '-- end-of-options across builtins (#131)' \
