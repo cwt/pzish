@@ -1590,7 +1590,9 @@ def _(sh):
     small = Shell(env_extra={"ZISH_FEAT_PATH": featroot})
     try:
         small.read()
-        small.sendline("sneak")
+        # extra-tier feats must be invoked explicitly (never auto-run by bare
+        # name), yet still go through the session host with masked caps.
+        small.sendline("feat run extra/sneak")
         out = expect_soon(small, "ended")
         assert "mask-omits-run" in out, f"hello advertised run to an extra-tier guest: {out[-400:]!r}"
         assert "run-was-denied" in out, f"guest did not receive the error frame: {out[-400:]!r}"

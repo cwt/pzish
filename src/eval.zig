@@ -1464,15 +1464,11 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // removes the ceremony from the common case. A feat nobody can remember
     // how to invoke is a feat nobody uses.
     if (shell.lookupCommand(cmd_name) == null) {
-        if (featResolve(shell.allocator, cmd_name)) |f| {
+        // Bare command fallback is standard-tier only: an untrusted `extra`
+        // feat must never auto-execute by bare name (feat-spec §1.3/#137).
+        if (featResolve(shell, cmd_name, .standard)) |f| {
             defer shell.allocator.free(f.bin);
-            // Same rule as `feat run`: untrusted extra feats never run as root.
-            // Reached by a different path, so the check has to be repeated here
-            // rather than assumed.
-            if (f.tier == .extra and compat.posix.geteuid() == 0) {
-                try shell.stdout().writeAll("feat: refusing to run extra feat as root\n");
-                return 126;
-            }
+            if (checkExecutableDeps(shell, f.bin) != 0) return 127;
             if (f.kind == .session) {
                 // Async when there is a live interactive prompt to return to;
                 // sync (blocking host) everywhere else. isatty(stdout) is the
@@ -5303,24 +5299,28 @@ const FeatKind = enum { oneshot, session };
 /// (`~/.zish/feats`) comes first, so a user install shadows a shipped feat, then
 /// the read-only system root shipped beside the binary. `bufs` backs the
 /// returned slices and must outlive them; returns how many roots were filled (0-2).
-pub fn featRoots(alloc: std.mem.Allocator, bufs: *[2][std.fs.max_path_bytes]u8, out: *[2][]const u8) usize {
-    if (compat.getEnvVarOwned(alloc, "ZISH_FEAT_PATH")) |p| {
-        defer alloc.free(p);
-        if (p.len < bufs[0].len) {
-            @memcpy(bufs[0][0..p.len], p);
-            out[0] = bufs[0][0..p.len];
-            return 1;
-        }
-        return 0;
-    } else |_| {}
+pub fn featRoots(shell: *Shell, bufs: *[2][std.fs.max_path_bytes]u8, out: *[2][]const u8) usize {
+    // An exported shell variable must override the launch environment; an
+    // empty ZISH_FEAT_PATH or HOME must never turn into "/standard" or
+    // "/.zish/feats" at the filesystem root (#137).
+    const env_zp = compat.getEnvVarOwned(shell.allocator, "ZISH_FEAT_PATH") catch null;
+    defer if (env_zp) |p| shell.allocator.free(p);
+    const zp = shell.variables.get("ZISH_FEAT_PATH") orelse env_zp orelse "";
+    if (zp.len > 0 and zp.len < bufs[0].len) {
+        @memcpy(bufs[0][0..zp.len], zp);
+        out[0] = bufs[0][0..zp.len];
+        return 1;
+    }
     var n: usize = 0;
-    if (compat.getEnvVarOwned(alloc, "HOME")) |home| {
-        defer alloc.free(home);
+    const env_home = compat.getEnvVarOwned(shell.allocator, "HOME") catch null;
+    defer if (env_home) |p| shell.allocator.free(p);
+    const home = shell.variables.get("HOME") orelse env_home orelse "";
+    if (home.len > 0) {
         if (std.fmt.bufPrint(&bufs[n], "{s}/.zish/feats", .{home})) |p| {
             out[n] = p;
             n += 1;
         } else |_| {}
-    } else |_| {}
+    }
     if (feat_path.systemFeatDir(&bufs[n])) |p| {
         out[n] = p;
         n += 1;
@@ -5369,16 +5369,23 @@ fn featParseRef(raw: []const u8) ?struct { tier: ?FeatTier, name: []const u8 } {
 }
 
 /// Resolve a feat reference to an absolute executable path + tier, or null.
-fn featResolve(alloc: std.mem.Allocator, raw: []const u8) ?struct { tier: FeatTier, bin: []u8, kind: FeatKind } {
+fn featResolve(shell: *Shell, raw: []const u8, allow_tier: ?FeatTier) ?struct { tier: FeatTier, bin: []u8, kind: FeatKind } {
+    const alloc = shell.allocator;
     const parsed = featParseRef(raw) orelse return null;
 
     var root_bufs: [2][std.fs.max_path_bytes]u8 = undefined;
     var roots: [2][]const u8 = undefined;
-    const nroots = featRoots(alloc, &root_bufs, &roots);
+    const nroots = featRoots(shell, &root_bufs, &roots);
 
     var candidates: [2]FeatTier = undefined;
     var ncand: usize = 0;
-    if (parsed.tier) |t| {
+    if (allow_tier) |only| {
+        if (parsed.tier) |t| {
+            if (t != only) return null;
+        }
+        candidates[ncand] = only;
+        ncand += 1;
+    } else if (parsed.tier) |t| {
         candidates[ncand] = t;
         ncand += 1;
     } else {
@@ -5421,14 +5428,23 @@ fn featResolve(alloc: std.mem.Allocator, raw: []const u8) ?struct { tier: FeatTi
                         } else |_| {}
                     }
                 }
+                // Reject spoofed/invalid manifest fields (#137).
+                if (featManifestField(content, "name")) |n| {
+                    if (!std.mem.eql(u8, n, parsed.name)) continue;
+                }
+                if (featManifestField(content, "tier")) |t| {
+                    if (!std.mem.eql(u8, t, tier_name)) continue;
+                }
                 if (featManifestField(content, "kind")) |kv| {
-                    if (std.mem.eql(u8, kv, "session")) kind = .session;
+                    if (std.mem.eql(u8, kv, "session")) kind = .session
+                    else if (!std.mem.eql(u8, kv, "oneshot")) continue;
                 }
             } else |_| {}
 
-            // must exist and be a regular file
-            const f = std.Io.Dir.cwd().openFile(compat.io(), resolved, .{}) catch continue;
-            f.close(compat.io());
+            // Must exist, be a regular file, and have an executable bit (#137).
+            const st = std.Io.Dir.cwd().statFile(compat.io(), resolved, .{}) catch continue;
+            if (st.kind != .file) continue;
+            if (@intFromEnum(st.permissions) & 0o111 == 0) continue;
             return .{ .tier = tier, .bin = alloc.dupe(u8, resolved) catch return null, .kind = kind };
         }
     }
@@ -5543,9 +5559,10 @@ pub fn parseScriptDeps(content: []const u8, out: *[MaxScriptDeps][]const u8) usi
 /// Resolve each name into `d`: missing names and `extra` hits are recorded,
 /// nothing is printed. One resolver, so the declaration check, the static
 /// report and the runtime probe cannot disagree about what resolves.
-fn resolveFeatNames(alloc: std.mem.Allocator, names: []const []const u8, d: *ScriptDeps) void {
+fn resolveFeatNames(shell: *Shell, names: []const []const u8, d: *ScriptDeps) void {
+    const alloc = shell.allocator;
     for (names) |name| {
-        const resolved = featResolve(alloc, name) orelse {
+        const resolved = featResolve(shell, name, null) orelse {
             if (d.nmissing < d.missing.len) {
                 d.missing[d.nmissing] = name;
                 d.nmissing += 1;
@@ -5562,12 +5579,12 @@ fn resolveFeatNames(alloc: std.mem.Allocator, names: []const []const u8, d: *Scr
 
 /// Resolve everything a script declares. Silent: `runScriptFile` refuses the
 /// run, `feat deps` reports, and both diagnose through `scriptDepsDiagnose`.
-pub fn checkScriptDeps(alloc: std.mem.Allocator, content: []const u8) ScriptDeps {
+pub fn checkScriptDeps(shell: *Shell, content: []const u8) ScriptDeps {
     var d = ScriptDeps{};
     const p = parseLeading(content, &d.names);
     d.n = p.n;
     d.unknown = p.unknown;
-    resolveFeatNames(alloc, d.names[0..d.n], &d);
+    resolveFeatNames(shell, d.names[0..d.n], &d);
     return d;
 }
 
@@ -5578,7 +5595,7 @@ pub fn checkScriptDeps(alloc: std.mem.Allocator, content: []const u8) ScriptDeps
 fn featRootsDiagnose(shell: *Shell) void {
     var root_bufs: [2][std.fs.max_path_bytes]u8 = undefined;
     var roots: [2][]const u8 = undefined;
-    const nroots = featRoots(shell.allocator, &root_bufs, &roots);
+    const nroots = featRoots(shell, &root_bufs, &roots);
     var i: usize = 0;
     while (i < nroots) : (i += 1) {
         shell.stderr().print("pzish:   searched: {s}\n", .{roots[i]}) catch {};
@@ -5610,9 +5627,14 @@ pub fn scriptDepsDiagnose(shell: *Shell, label: []const u8, d: *const ScriptDeps
 /// non-script binary has no header and checks nothing; a static binary is
 /// megabytes of image and no comment block, so only the head is read.
 fn checkExecutableDeps(shell: *Shell, path: []const u8) u8 {
-    const head = std.Io.Dir.cwd().readFileAlloc(compat.io(), path, shell.allocator, .limited(16 * 1024)) catch return 0;
-    defer shell.allocator.free(head);
-    const d = checkScriptDeps(shell.allocator, head);
+    // Only the leading 16 KiB can hold `# zish-deps:`; a larger script must
+    // still be checked, so read a bounded prefix rather than skipping on size.
+    const file = std.Io.Dir.cwd().openFile(compat.io(), path, .{}) catch return 0;
+    defer file.close(compat.io());
+    var buf: [16 * 1024]u8 = undefined;
+    const n = compat.posix.read(file.handle, &buf) catch return 0;
+    const head = buf[0..n];
+    const d = checkScriptDeps(shell, head);
     if (d.ok()) return 0;
     scriptDepsDiagnose(shell, path, &d);
     return 127;
@@ -5630,7 +5652,7 @@ fn featNeedCommand(shell: *Shell, args: []const []const u8) !u8 {
         return 2;
     }
     var d = ScriptDeps{};
-    resolveFeatNames(shell.allocator, args, &d);
+    resolveFeatNames(shell, args, &d);
     if (d.ok()) return 0;
     scriptDepsDiagnose(shell, "feat need", &d);
     return 127;
@@ -5678,7 +5700,7 @@ fn featDepsPrint(shell: *Shell, content: []const u8) !u8 {
         bad = 1;
     }
     for (names[0..p.n]) |name| {
-        const resolved = featResolve(shell.allocator, name) orelse {
+        const resolved = featResolve(shell, name, null) orelse {
             try shell.stdout().print("-\t{s}\tmissing\n", .{name});
             bad = 1;
             continue;
@@ -5696,33 +5718,46 @@ fn featDepsPrint(shell: *Shell, content: []const u8) !u8 {
     return bad;
 }
 
-/// Minimal stripped envp for untrusted `extra` feats: HOME + a shrunk PATH.
-/// No other variables leak across the trust boundary. Owned so the parent can
-/// free it after fork.
-fn featStrippedEnv(alloc: std.mem.Allocator, tier_dir: []const u8) ?Envp {
-    const home = compat.getEnvVarOwned(alloc, "HOME") catch return null;
-    defer alloc.free(home);
-    const home_s = std.fmt.allocPrint(alloc, "HOME={s}", .{home}) catch return null;
-    defer alloc.free(home_s);
-    const home_env = alloc.dupeSentinel(u8, home_s, 0) catch return null;
-    errdefer alloc.free(home_env);
-    const path_s = std.fmt.allocPrint(alloc, "PATH={s}/bin:/usr/local/bin:/usr/bin:/bin", .{tier_dir}) catch return null;
-    defer alloc.free(path_s);
-    const path_env = alloc.dupeSentinel(u8, path_s, 0) catch return null;
-    errdefer alloc.free(path_env);
-
-    const envp = alloc.alloc(?[*:0]const u8, 3) catch return null;
-    errdefer alloc.free(envp);
+/// Minimal stripped envp for untrusted `extra` feats: HOME (when set), a
+/// shrunk PATH including the feat's own bin dir, and locale variables. No
+/// other variables leak across the trust boundary. Fails closed on OOM — the
+/// caller must refuse to exec rather than falling back to `environ()` (#137).
+fn featStrippedEnv(shell: *Shell, bin_dir: []const u8) !Envp {
+    const alloc = shell.allocator;
     var owned: std.ArrayList([]u8) = .empty;
-    errdefer owned.deinit(alloc);
-    // Include the NUL sentinel in the owned slices so deinit frees the exact
-    // allocation size returned by dupeSentinel.
-    owned.append(alloc, home_env.ptr[0 .. home_env.len + 1]) catch return null;
-    owned.append(alloc, path_env.ptr[0 .. path_env.len + 1]) catch return null;
-    envp[0] = home_env.ptr;
-    envp[1] = path_env.ptr;
-    envp[2] = null;
-    return .{ .ptrs = envp, .owned = owned, .alloc = alloc };
+    errdefer {
+        for (owned.items) |o| alloc.free(o);
+        owned.deinit(alloc);
+    }
+    var ptrs: std.ArrayList(?[*:0]const u8) = .empty;
+    errdefer ptrs.deinit(alloc);
+
+    const add = struct {
+        fn f(a: std.mem.Allocator, o: *std.ArrayList([]u8), p: *std.ArrayList(?[*:0]const u8), kv: []const u8) !void {
+            const dz = try a.dupeSentinel(u8, kv, 0);
+            errdefer a.free(dz);
+            try o.append(a, dz.ptr[0 .. dz.len + 1]);
+            try p.append(a, dz.ptr);
+        }
+    }.f;
+
+    const env_home = compat.getEnvVarOwned(alloc, "HOME") catch null;
+    defer if (env_home) |h| alloc.free(h);
+    if (shell.variables.get("HOME") orelse env_home) |home| {
+        try add(alloc, &owned, &ptrs, try std.fmt.allocPrint(alloc, "HOME={s}", .{home}));
+    }
+    try add(alloc, &owned, &ptrs, try std.fmt.allocPrint(alloc, "PATH={s}:/usr/local/bin:/usr/bin:/bin", .{bin_dir}));
+    for ([_][]const u8{ "LANG", "LC_ALL", "LC_CTYPE" }) |key| {
+        if (compat.getEnvVarOwned(alloc, key)) |val| {
+            defer alloc.free(val);
+            // Reject control bytes so an inherited locale cannot inject envp.
+            var clean = true;
+            for (val) |c| if (c < 0x20 or c == 0x7f) { clean = false; break; };
+            if (clean) try add(alloc, &owned, &ptrs, try std.fmt.allocPrint(alloc, "{s}={s}", .{ key, val }));
+        } else |_| {}
+    }
+    try ptrs.append(alloc, null);
+    return .{ .ptrs = try ptrs.toOwnedSlice(alloc), .owned = owned, .alloc = alloc };
 }
 
 fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []const []const u8) !u8 {
@@ -5735,9 +5770,12 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
         held.deinit(shell.allocator);
     }
 
-    const argv0 = try shell.allocator.dupeSentinel(u8, bin_path, 0);
+    // spec §5: argv[0] is the feat's bin name, while execve uses the full path.
+    const argv0 = try shell.allocator.dupeSentinel(u8, std.fs.path.basename(bin_path), 0);
     try held.append(shell.allocator, argv0.ptr[0 .. argv0.len + 1]);
     argv[0] = argv0.ptr;
+    const exec_path = try shell.allocator.dupeSentinel(u8, bin_path, 0);
+    try held.append(shell.allocator, exec_path.ptr[0 .. exec_path.len + 1]);
     var n: usize = 1;
     for (sub_args) |a| {
         const dz = try shell.allocator.dupeSentinel(u8, a, 0);
@@ -5751,11 +5789,11 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
     defer if (env) |*e| e.deinit();
     const envp: [*:null]const ?[*:0]const u8 = blk: {
         if (tier == .extra) {
-            if (featStrippedEnv(shell.allocator, "")) |e| {
-                env = e;
-                break :blk e.ptr();
-            }
-            break :blk compat.posix.environ();
+            // Fail closed: never leak the host environment to an untrusted
+            // extra feat when the stripped env cannot be built (#137).
+            const bin_dir = std.fs.path.dirname(bin_path) orelse return 126;
+            env = featStrippedEnv(shell, bin_dir) catch return 126;
+            break :blk env.?.ptr();
         }
         if (buildEnvironmentOwned(shell)) |e| {
             env = e;
@@ -5782,7 +5820,7 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
     if (pid == 0) {
         // own pgroup + terminal, THEN default signals (Session.setupChild)
         fg_session.setupChild();
-        compat.posix.execveZ(argv0.ptr, argv_ptr, envp) catch {
+        compat.posix.execveZ(exec_path.ptr, argv_ptr, envp) catch {
             compat.posix.exit(127);
         };
     }
@@ -5821,7 +5859,10 @@ const FeatEntry = struct {
 };
 
 fn featEntryLessThan(_: void, a: FeatEntry, b: FeatEntry) bool {
-    if (std.mem.order(u8, a.tier, b.tier) != .eq) return std.mem.order(u8, a.tier, b.tier) == .lt;
+    // spec §4: ordered by tier (standard before extra) then name.
+    const ar: u8 = if (std.mem.eql(u8, a.tier, "standard")) 0 else 1;
+    const br: u8 = if (std.mem.eql(u8, b.tier, "standard")) 0 else 1;
+    if (ar != br) return ar < br;
     return std.mem.order(u8, a.name, b.name) == .lt;
 }
 
@@ -5847,7 +5888,7 @@ fn appendJsonField(
 fn featList(shell: *Shell, alloc: std.mem.Allocator, format: FeatListFormat) !u8 {
     var root_bufs: [2][std.fs.max_path_bytes]u8 = undefined;
     var roots: [2][]const u8 = undefined;
-    const nroots = featRoots(alloc, &root_bufs, &roots);
+    const nroots = featRoots(shell, &root_bufs, &roots);
 
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -5876,12 +5917,14 @@ fn featList(shell: *Shell, alloc: std.mem.Allocator, format: FeatListFormat) !u8
                 var key_buf: [std.fs.max_path_bytes]u8 = undefined;
                 const key = std.fmt.bufPrint(&key_buf, "{s}/{s}", .{ tier_name, entry.name }) catch continue;
                 if (seen.contains(key)) continue;
-                try seen.put(try aa.dupe(u8, key), {});
 
                 var mf_path_buf: [std.fs.max_path_bytes]u8 = undefined;
                 const mf_path = std.fmt.bufPrint(&mf_path_buf, "{s}/{s}/feat.toml", .{ tier_dir, entry.name }) catch continue;
                 const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), mf_path, alloc, .limited(16 * 1024)) catch continue;
                 defer alloc.free(content);
+                // Only suppress the shadowed root once this manifest actually
+                // loaded; an empty/malformed user dir must not hide a shipped feat.
+                try seen.put(try aa.dupe(u8, key), {});
 
                 // Manifest strings are owned by the arena; they outlive `content`.
                 const get = struct {
@@ -5934,7 +5977,7 @@ fn featList(shell: *Shell, alloc: std.mem.Allocator, format: FeatListFormat) !u8
 }
 
 fn featHelp(shell: *Shell, alloc: std.mem.Allocator, raw: []const u8) !u8 {
-    const resolved = featResolve(alloc, raw) orelse {
+    const resolved = featResolve(shell, raw, null) orelse {
         try shell.stdout().writeAll("feat: not found\n");
         return 1;
     };
@@ -6013,7 +6056,7 @@ fn featCmd(shell: *Shell, args: []const []const u8) !u8 {
     }
     if (std.mem.eql(u8, sub, "run")) {
         if (args.len < 3) return 2;
-        const resolved = featResolve(alloc, args[2]) orelse {
+        const resolved = featResolve(shell, args[2], null) orelse {
             try shell.stdout().writeAll("feat: not found\n");
             return 127;
         };
@@ -6028,6 +6071,14 @@ fn featCmd(shell: *Shell, args: []const []const u8) !u8 {
         // here, rather than surfacing as "not found" from the middle of a run.
         // A non-script bin has no header and checks nothing.
         if (checkExecutableDeps(shell, resolved.bin) != 0) return 127;
+        if (resolved.kind == .session) {
+            // Even via explicit `feat run`, a session feat must go through the
+            // host substrate (hello, capability mask, sanitizer) — never exec
+            // raw on the terminal (#137).
+            if (shell.running and compat.posix.isatty(compat.posix.STDOUT_FILENO))
+                return try session.launchSession(shell, args[2], resolved.bin, args[3..], resolved.tier == .extra);
+            return try session.hostSessionFeat(shell, resolved.bin, args[3..], resolved.tier == .extra);
+        }
         return try featExec(shell, resolved.tier, resolved.bin, args[3..]);
     }
     try shell.stderr().print("feat: unknown subcommand: {s}\n", .{sub});

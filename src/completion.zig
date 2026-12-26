@@ -3261,7 +3261,7 @@ fn featCollectNames(self: *Shell, matches: *std.ArrayList([]const u8), pattern: 
 
     var root_bufs: [2][std.fs.max_path_bytes]u8 = undefined;
     var roots: [2][]const u8 = undefined;
-    const nroots = @import("eval.zig").featRoots(self.allocator, &root_bufs, &roots);
+    const nroots = @import("eval.zig").featRoots(self, &root_bufs, &roots);
 
     const tiers = [_][]const u8{ "standard", "extra" };
     var ri: usize = 0;

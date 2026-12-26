@@ -958,7 +958,7 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
     // feat dependencies does not get to run when they do not resolve. 127,
     // because what is missing is a command the script needs, and nothing of
     // the script has run yet.
-    const deps = eval.checkScriptDeps(self.allocator, content);
+    const deps = eval.checkScriptDeps(self, content);
     if (!deps.ok()) {
         eval.scriptDepsDiagnose(self, script_path, &deps);
         self.stdout().flush() catch {};
