@@ -1661,6 +1661,12 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+expect 'session .meta cannot delete arbitrary files or panic on host pid (#139)' \
+$'swept\nKEEP\nno session 1' 0 \
+"t=\$(mktemp -d); mkdir -p \"\$t/.zish/sessions\"; echo KEEP > \"\$t/victim\";
+printf '{\"id\":1,\"host\":99999999999,\"state\":\"running\",\"ctl\":\"%s/victim\",\"name\":\"evil\"}\\n' \"\$t\" > \"\$t/.zish/sessions/1.meta\";
+HOME=\"\$t\" '$ZISH' -c 'session list | sed -n \"s/.*\\[stale.*/swept/p\"; cat \"\$HOME/victim\"; session kill 1 2>&1 | sed -n \"s/session: no session 1/no session 1/p\"' 2>/dev/null;
+rm -rf \"\$t\""
 # BSD VM CI runs as root, where extra feats are refused outright; the
 # stripped-env half of this check only applies to non-root runs.
 dfy137_setup="t=\$(mktemp -d); mkdir -p \"\$t/extra/sneaky/bin\" \"\$t/standard/probe/bin\";

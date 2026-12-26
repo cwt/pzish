@@ -502,12 +502,12 @@ fn openCtlFifo(alloc: std.mem.Allocator, id: u32) Ctl {
         alloc.free(path);
         return .{ .fd = -1, .w_fd = -1, .path = null };
     }
-    const rfd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true }, 0) catch {
+    const rfd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true, .NOFOLLOW = true }, 0) catch {
         std.Io.Dir.deleteFileAbsolute(compat.io(), pathz) catch {};
         alloc.free(path);
         return .{ .fd = -1, .w_fd = -1, .path = null };
     };
-    const wfd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true }, 0) catch {
+    const wfd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true, .NOFOLLOW = true }, 0) catch {
         compat.posix.close(rfd);
         std.Io.Dir.deleteFileAbsolute(compat.io(), pathz) catch {};
         alloc.free(path);
@@ -567,7 +567,7 @@ fn writeMeta(shell: *Shell, s: *const Session) void {
 
     var pz: [std.fs.max_path_bytes]u8 = undefined;
     const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{path}, 0) catch return;
-    const fd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600) catch return;
+    const fd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true, .NOFOLLOW = true }, 0o600) catch return;
     defer compat.posix.close(fd);
     writeAllFd(fd, b.items);
 }
@@ -591,7 +591,7 @@ fn openTranscript(shell: *Shell, id: u32, name: []const u8) !Transcript {
     errdefer alloc.free(path);
     var zbuf: [std.fs.max_path_bytes]u8 = undefined;
     const pathz = try std.fmt.bufPrintSentinel(&zbuf, "{s}", .{path}, 0);
-    const fd = try compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600);
+    const fd = try compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true, .NOFOLLOW = true }, 0o600);
 
     var hdr: [200]u8 = undefined;
     const h = std.fmt.bufPrint(&hdr, "{{\"t\":\"start\",\"id\":{d},\"name\":\"{s}\",\"ts\":{d}}}\n", .{ id, safe[0..nlen], compat.timestamp() }) catch "";
@@ -1041,12 +1041,43 @@ fn deliverAnswer(shell: *Shell, s: *Session, text: []const u8) bool {
 /// for what it cost; short enough that the registry does not grow forever.
 const ENDED_META_TTL_SECS = 60 * 60;
 
+/// Bounds-check a JSON `host` pid before any cast or kill(pid, 0) (#139).
+fn jsonHostPid(parsed: std.json.Value) ?compat.posix.pid_t {
+    const raw = objInt(parsed, "host") orelse return null;
+    if (raw <= 0) return null;
+    return std.math.cast(compat.posix.pid_t, raw) orelse null;
+}
+
+/// A `.meta` "ctl" path is only trusted when it is a direct child of the
+/// sessions directory (no `..`, no subdirectories) and refers to a FIFO owned
+/// by us. This keeps a forged/corrupted registry record from deleting or
+/// overwriting arbitrary files (#139).
+fn safeCtlFilename(dir_path: []const u8, ctl: []const u8) ?[]const u8 {
+    if (ctl.len <= dir_path.len + 1) return null;
+    if (!std.mem.startsWith(u8, ctl, dir_path) or ctl[dir_path.len] != '/') return null;
+    const name = ctl[dir_path.len + 1 ..];
+    if (std.mem.indexOfScalar(u8, name, '/') != null or std.mem.indexOf(u8, name, "..") != null) return null;
+    return name;
+}
+
+fn ctlIsSafeFifo(dir_path: []const u8, ctl: []const u8) bool {
+    const name = safeCtlFilename(dir_path, ctl) orelse return false;
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const full = std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ dir_path, name }) catch return false;
+    const st = std.Io.Dir.cwd().statFile(compat.io(), full, .{}) catch return false;
+    if (st.kind != .named_pipe) return false;
+    var zbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const fullz = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{full}, 0) catch return false;
+    const pst = compat.posix.statPath(fullz, false) orelse return false;
+    return pst.uid == compat.posix.geteuid();
+}
+
 /// Remove a registry record and its control FIFO. They are keyed by the record,
 /// so they must be swept together or the FIFOs accumulate.
-fn sweepRecord(full: []const u8, parsed: std.json.Value) void {
+fn sweepRecord(dir_path: []const u8, full: []const u8, parsed: std.json.Value) void {
     std.Io.Dir.deleteFileAbsolute(compat.io(), full) catch {};
     if (objStr(parsed, "ctl")) |ctl| {
-        if (ctl.len > 0) {
+        if (ctl.len > 0 and ctlIsSafeFifo(dir_path, ctl)) {
             var cz: [std.fs.max_path_bytes]u8 = undefined;
             if (std.fmt.bufPrintSentinel(&cz, "{s}", .{ctl}, 0)) |ctlz| {
                 std.Io.Dir.deleteFileAbsolute(compat.io(), ctlz) catch {};
@@ -1086,7 +1117,7 @@ pub fn listRegistry(shell: *Shell, json: bool) !void {
         const parsed = std.json.parseFromSlice(std.json.Value, alloc, content, .{}) catch continue;
         defer parsed.deinit();
 
-        const host: i64 = objInt(parsed.value, "host") orelse 0;
+        const host_pid = jsonHostPid(parsed.value);
         const id: i64 = objInt(parsed.value, "id") orelse 0;
         const name = objStr(parsed.value, "name") orelse "?";
         const state = objStr(parsed.value, "state") orelse "?";
@@ -1097,14 +1128,14 @@ pub fn listRegistry(shell: *Shell, json: bool) !void {
 
         // liveness: kill(host, 0) — 0 or EPERM = exists, ESRCH = gone.
         const ended = std.mem.eql(u8, state, "ended");
-        const alive = host > 0 and hostAlive(@intCast(host));
+        const alive = if (host_pid) |p| hostAlive(p) else false;
         const ts: i64 = objInt(parsed.value, "ts") orelse 0;
         const expired = ended and ts > 0 and compat.timestamp() - ts > ENDED_META_TTL_SECS;
         // Swept when the host died without finishing, or when a finished record
         // has outlived its window. A finished record stays even if its host is
         // gone: for a spawned-and-reclaimed worker the host dying *is* the
         // normal end, and its cost is exactly what needs to remain readable.
-        if (expired or (!alive and !ended)) sweepRecord(full, parsed.value);
+        if (expired or (!alive and !ended)) sweepRecord(dir_path, full, parsed.value);
         // Routine aging of a finished record is bookkeeping, not an event: a
         // supervisor needs to see a *worker* vanish, not a TTL fire.
         if (expired) continue;
@@ -1120,7 +1151,7 @@ pub fn listRegistry(shell: *Shell, json: bool) !void {
             try line.appendSlice(alloc, "{\"id\":");
             try line.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{id}) catch "0");
             try line.appendSlice(alloc, ",\"host\":");
-            try line.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{host}) catch "0");
+            try line.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{host_pid orelse 0}) catch "0");
             try line.appendSlice(alloc, ",\"name\":\"");
             try appendJsonEscaped(&line, alloc, name);
             try line.appendSlice(alloc, "\",\"state\":\"");
@@ -1136,9 +1167,9 @@ pub fn listRegistry(shell: *Shell, json: bool) !void {
             try line.appendSlice(alloc, "}\n");
             try out.writeAll(line.items);
         } else if (!alive and !ended) {
-            try out.print("[{d}] {s}  [stale host {d}, swept]\n", .{ id, name, host });
+            try out.print("[{d}] {s}  [stale host {d}, swept]\n", .{ id, name, host_pid orelse 0 });
         } else {
-            try out.print("[{d}] {s}  {s}  host={d}  {s}\n", .{ id, name, shown, host, transcript });
+            try out.print("[{d}] {s}  {s}  host={d}  {s}\n", .{ id, name, shown, host_pid orelse 0, transcript });
             if (q.len > 0) try out.print("    ? {s}\n", .{q});
         }
         found = true;
@@ -1242,13 +1273,15 @@ fn sendRemoteCtl(shell: *Shell, id: u32, line: []const u8) !u8 {
         const parsed = std.json.parseFromSlice(std.json.Value, alloc, content, .{}) catch continue;
         defer parsed.deinit();
 
+        const state = objStr(parsed.value, "state") orelse "";
+        if (std.mem.eql(u8, state, "ended")) continue;
         const mid = objInt(parsed.value, "id") orelse continue;
         if (mid != id) continue;
-        const host = objInt(parsed.value, "host") orelse continue;
+        const host = jsonHostPid(parsed.value) orelse continue;
         if (host == compat.posix.getpid()) continue; // ours would have hit findById
-        if (!hostAlive(@intCast(host))) continue;
+        if (!hostAlive(host)) continue;
         const ctl = objStr(parsed.value, "ctl") orelse continue;
-        if (ctl.len == 0) continue;
+        if (ctl.len == 0 or !ctlIsSafeFifo(dir_path, ctl)) continue;
         matches += 1;
         if (ctl_path == null) ctl_path = alloc.dupe(u8, ctl) catch null;
     }
@@ -1266,7 +1299,7 @@ fn sendRemoteCtl(shell: *Shell, id: u32, line: []const u8) !u8 {
     const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{ctl_path.?}, 0) catch return 1;
     // O_NONBLOCK write-open: ENXIO = no reader = the host died since the
     // liveness probe. Loud, never hangs.
-    const fd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true }, 0) catch {
+    const fd = compat.posix.openZ(pathz.ptr, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true, .NOFOLLOW = true }, 0) catch {
         try err.print("session: host for session {d} is gone\n", .{id});
         return 1;
     };
