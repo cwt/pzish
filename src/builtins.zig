@@ -2414,6 +2414,7 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
 fn shopt(shell: *Shell, args: []const []const u8) !u8 {
     const Opt = struct { name: []const u8, ptr: ?*bool };
     const opts = [_]Opt{
+        .{ .name = "checkwinsize", .ptr = &shell.opt_checkwinsize },
         .{ .name = "expand_aliases", .ptr = &shell.expand_aliases },
         .{ .name = "extglob", .ptr = &shell.opt_extglob },
         .{ .name = "nullglob", .ptr = &shell.opt_nullglob },

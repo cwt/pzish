@@ -5129,6 +5129,16 @@ pub fn installPositionals(shell: *Shell, args: []const []const u8) !void {
 pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !u8 {
     const body = shell.functions.get(name) orelse return error.FunctionNotFound;
 
+    // Optional FUNCNEST guard (bash): 0/unset means unlimited, matching bash's
+    // default; a positive integer bounds recursion before the C stack is exhausted.
+    if (shell.variables.get("FUNCNEST")) |limit_str| {
+        const limit = std.fmt.parseInt(usize, std.mem.trim(u8, limit_str, " \t"), 10) catch 0;
+        if (limit > 0 and shell.function_depth >= limit) {
+            try shell.stderr().print("pzish: {s}: maximum function nesting level exceeded ({d})\n", .{ name, limit });
+            return 1;
+        }
+    }
+
     // A function gets its own $1..$#, restored on return (POSIX).
     var saved: std.ArrayList([]u8) = .empty;
     defer {

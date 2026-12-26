@@ -250,6 +250,7 @@ exit_code: u8 = 0, // status carried by error.ShellExit
 return_code: u8 = 0, // status carried by error.FunctionReturn
 function_depth: usize = 0, // active function calls (return outside them is an error)
 exit_trap_ran: bool = false, // EXIT trap runs at most once (guards re-entrancy too)
+opt_checkwinsize: bool = false, // shopt -s checkwinsize: sync COLUMNS/LINES after commands
 last_bg_pid: compat.posix.pid_t = 0, // PID of the most recent background command ($!)
 
 // local-variable scoping. Each active function call pushes a frame; `local x`
@@ -1007,6 +1008,22 @@ const TerminalSize = struct {
     height: usize,
 };
 
+/// bash's `shopt -s checkwinsize` refreshes COLUMNS/LINES after each command
+/// from the terminal's current size. pzish's editor already tracks TIOCGWINSZ
+/// directly, so this only syncs the shell variables when the option is on.
+fn syncWinsizeVars(self: *Shell) void {
+    if (!self.opt_checkwinsize) return;
+    const ws = posix.ioctlWinsize(posix.STDOUT_FILENO) orelse return;
+    if (ws.col == 0 or ws.row == 0) return;
+    var buf: [16]u8 = undefined;
+    if (std.fmt.bufPrint(&buf, "{d}", .{ws.col})) |s| {
+        eval.setShellVar(self, "COLUMNS", s) catch {};
+    } else |_| {}
+    if (std.fmt.bufPrint(&buf, "{d}", .{ws.row})) |s| {
+        eval.setShellVar(self, "LINES", s) catch {};
+    } else |_| {}
+}
+
 fn getTerminalSize(_: *Shell) TerminalSize {
     const ws = posix.ioctlWinsize(posix.STDOUT_FILENO) orelse
         return .{ .width = 80, .height = 24 };
@@ -1590,6 +1607,7 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
 
     const exit_code = try self.executeCommandInternal(processed);
     self.last_exit_code = exit_code;
+    self.syncWinsizeVars();
 
     if (tracing) {
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
