@@ -722,8 +722,8 @@ printf '\n%s\n' "redirection"
 # anything past the ~64 KiB pipe buffer blocked the shell forever. They also
 # leaked the write end when the write failed. Now materialised to a temp file.
 expect "here string small"             $'hello here' 0 'cat <<< "hello here"'
-expect "here string past pipe buffer"  $'70001'      0 'x=$(head -c 70000 /dev/zero | tr "\0" "x"); cat <<< "$x" | wc -c'
-expect "here string 100k"              $'100001'     0 'x=$(head -c 100000 /dev/zero | tr "\0" "x"); cat <<< "$x" | wc -c'
+expect "here string past pipe buffer"  $'70001'      0 'x=$(head -c 70000 /dev/zero | tr "\0" "x"); cat <<< "$x" | wc -c | tr -d " "'
+expect "here string 100k"              $'100001'     0 'x=$(head -c 100000 /dev/zero | tr "\0" "x"); cat <<< "$x" | wc -c | tr -d " "'
 expect "here string leaves no temp"    $'clean'      0 'cat <<< hi >/dev/null; ls /tmp/zish_herestr_* >/dev/null 2>&1 && echo dirty || echo clean'
 # A numeric-fd redirect (`3>file`) must not clobber the shell's own stdin. The
 # shell parked its fd backups at 3/4/5 via plain dup(); `true 3>file` then
