@@ -12,7 +12,8 @@ const glob = @import("glob.zig");
 const compat = @import("compat.zig");
 const foreground = @import("foreground.zig");
 const session_mod = @import("session.zig");
-const libc = @cImport({ @cInclude("stdio.h"); });
+// libc's variadic snprintf gives exact C printf flags/precision/%g semantics.
+const c_snprintf = @extern(*const fn ([*]u8, usize, [*:0]const u8, ...) callconv(.c) c_int, .{ .name = "snprintf" });
 
 /// One builtin: a name and the function that runs it.
 ///
@@ -1045,7 +1046,7 @@ fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const 
                 break :blk2 @as(f64, 0.0);
             };
         };
-        n = libc.snprintf(&out, out.len, spec_c, val);
+        n = c_snprintf(&out, out.len, spec_c, val);
     } else if (spec.specifier == 'd' or spec.specifier == 'i') {
         const parsed = printfParseInt(arg, true);
         if (!parsed.ok) invalid.* = true;
@@ -1053,12 +1054,12 @@ fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const 
             out_of_range.* = true;
             try shell.stderr().print("printf: {s}: Numerical result out of range\n", .{arg});
         }
-        n = libc.snprintf(&out, out.len, spec_c, @as(c_longlong, parsed.val));
+        n = c_snprintf(&out, out.len, spec_c, @as(c_longlong, parsed.val));
     } else {
         const parsed = printfParseInt(arg, false);
         if (!parsed.ok) invalid.* = true;
         if (parsed.range) out_of_range.* = true;
-        n = libc.snprintf(&out, out.len, spec_c, @as(c_ulonglong, @bitCast(parsed.val)));
+        n = c_snprintf(&out, out.len, spec_c, @as(c_ulonglong, @bitCast(parsed.val)));
     }
     if (n > 0) try writer.writeAll(out[0 .. @min(@as(usize, @intCast(n)), out.len - 1)]);
 }
