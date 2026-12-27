@@ -170,7 +170,8 @@ pub fn preprocess(
     delimiter: []const u8,
 ) ![]const u8 {
     // Find << position (quote/comment aware — must agree with findDelimiter)
-    const heredoc_pos: usize = findOp(command) orelse 0;
+    const heredoc_pos: usize = findOp(command) orelse return error.InvalidHeredoc;
+    if (heredoc_pos + 2 > command.len) return error.InvalidHeredoc;
 
     const hd_flags = flags(command, heredoc_pos);
 

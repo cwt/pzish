@@ -629,51 +629,44 @@ pub const Parser = struct {
     }
 
     fn parseif(self: *Self) parsererror!*const ast.AstNode {
-        const if_token = self.current_token;
-        try self.nextToken(); // consume 'if'
+        const alloc = self.builder.arena.allocator();
+        const Clause = struct {
+            cond: *const ast.AstNode,
+            branch: *const ast.AstNode,
+            line: u32,
+            column: u32,
+        };
+        var clauses: std.ArrayListUnmanaged(Clause) = .empty;
+        defer clauses.deinit(alloc);
 
-        // parse condition (full and-or list up to 'then')
-        const condition = try self.parseconditionlist(.Then);
-
-        // expect 'then'
-        if (self.current_token.ty != .Then) {
-            return error.UnexpectedToken;
+        while (true) {
+            const tok = self.current_token;
+            try self.nextToken(); // consume 'if' / 'elif'
+            const condition = try self.parseconditionlist(.Then);
+            if (self.current_token.ty != .Then) return error.UnexpectedToken;
+            try self.nextToken(); // consume 'then'
+            const then_branch = try self.parsecommandlist();
+            try clauses.append(alloc, .{ .cond = condition, .branch = then_branch, .line = tok.line, .column = tok.column });
+            if (self.current_token.ty == .Elif) continue; // iterative elif chain (#157)
+            break;
         }
-        try self.nextToken(); // consume 'then'
-
-        // parse then branch
-        const then_branch = try self.parsecommandlist();
 
         var else_branch: ?*const ast.AstNode = null;
-
-        // handle elif/else clause
-        if (self.current_token.ty == .Elif) {
-            // elif is like a nested if in the else branch
-            else_branch = try self.parseif();
-        } else if (self.current_token.ty == .Else) {
+        if (self.current_token.ty == .Else) {
             try self.nextToken(); // consume 'else'
             else_branch = try self.parsecommandlist();
-
-            // expect 'fi' after else
-            if (self.current_token.ty != .Fi) {
-                return error.UnexpectedToken;
-            }
-            try self.nextToken(); // consume 'fi'
-        } else {
-            // no else/elif, expect 'fi'
-            if (self.current_token.ty != .Fi) {
-                return error.UnexpectedToken;
-            }
-            try self.nextToken(); // consume 'fi'
         }
+        if (self.current_token.ty != .Fi) return error.UnexpectedToken;
+        try self.nextToken(); // consume 'fi'
 
-        return self.builder.createif(
-            condition,
-            then_branch,
-            else_branch,
-            if_token.line,
-            if_token.column,
-        );
+        // Fold clauses from the tail so the AST is identical to nested ifs.
+        var i = clauses.items.len;
+        while (i > 0) {
+            i -= 1;
+            const c = clauses.items[i];
+            else_branch = try self.builder.createif(c.cond, c.branch, else_branch, c.line, c.column);
+        }
+        return else_branch.?;
     }
 
     fn parsewhile(self: *Self) parsererror!*const ast.AstNode {
@@ -1080,32 +1073,44 @@ pub const Parser = struct {
         return left;
     }
 
-    // unary := '!' unary | '(' or_expr ')' | primary
-    // Note: a leading `!` is lexed as a plain Word token here.
+    // unary := '!'* ('(' or_expr ')' | primary)
+    // Note: a leading `!` is lexed as a plain Word token here. Consume
+    // consecutive `!` iteratively and guard `(` recursion (#157).
     fn parsetestUnary(self: *Self) parsererror!*const ast.AstNode {
         while (self.current_token.ty == .NewLine) try self.nextToken();
 
-        // negation: `!` as a standalone word negates the following sub-expression
-        if (self.current_token.ty == .Word and std.mem.eql(u8, self.current_token.value, "!")) {
-            const tok = self.current_token;
+        var neg_tok = self.current_token;
+        var negations: usize = 0;
+        while (self.current_token.ty == .Word and std.mem.eql(u8, self.current_token.value, "!")) {
+            neg_tok = self.current_token;
+            negations += 1;
             try self.nextToken(); // consume '!'
-            const sub = try self.parsetestUnary();
-            const children = [_]*const ast.AstNode{sub};
-            return self.builder.createnode(.test_expression, "!", &children, tok.line, tok.column);
+            while (self.current_token.ty == .NewLine) try self.nextToken();
         }
+        // `!` is involutive: collapse consecutive negations by parity so a long
+        // run cannot blow the AST traversal depth (bash evaluates them cleanly).
+        negations %= 2;
 
-        // parenthesized grouping
+        var node: *const ast.AstNode = undefined;
         if (self.current_token.ty == .LeftParen) {
+            if (self.recursion_depth >= types.MAX_RECURSION_DEPTH) return error.RecursionLimitExceeded;
+            self.recursion_depth = try types.checkedAdd(types.RecursionDepth, self.recursion_depth, 1);
+            defer self.recursion_depth -= 1;
             try self.nextToken(); // consume '('
             while (self.current_token.ty == .NewLine) try self.nextToken();
-            const inner = try self.parsetestOr();
+            node = try self.parsetestOr();
             while (self.current_token.ty == .NewLine) try self.nextToken();
             if (self.current_token.ty != .RightParen) return error.UnexpectedToken;
             try self.nextToken(); // consume ')'
-            return inner;
+        } else {
+            node = try self.parsetestPrimary();
         }
 
-        return self.parsetestPrimary();
+        while (negations > 0) : (negations -= 1) {
+            const children = [_]*const ast.AstNode{node};
+            node = try self.builder.createnode(.test_expression, "!", &children, neg_tok.line, neg_tok.column);
+        }
+        return node;
     }
 
     // primary := operand+ where operands are words/strings/expansions.

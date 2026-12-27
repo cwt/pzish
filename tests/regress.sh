@@ -1661,6 +1661,10 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+expect 'many ! in [[ ]] do not overflow parser stack (#157)' 'ok' 0 \
+    "b=\$(printf '! %.0s' \$(seq 1 20000)); (ulimit -s 512; '$ZISH' -c \"[[ \$b a ]]\" 2>/dev/null) && echo ok"
+expect 'long elif chain fails cleanly without stack overflow (#157)' 'no_crash' 0 \
+    "python3 -c 's=\"if false; then :; \" + \"elif false; then :; \" * 2500 + \"else :; fi\"; open(\"\$WORK/elif_chain.sh\",\"w\").write(s)'; (ulimit -s 512; '$ZISH' \"\$WORK/elif_chain.sh\" 2>/dev/null); rc=\$?; [ \"\$rc\" -lt 128 ] && echo no_crash"
 same_as_bash 'brace extreme integer steps stay literal (#155)' \
     'echo {1..5..-170141183460469231731687303715884105728}; echo {a..z..-170141183460469231731687303715884105728}; echo {1..5..170141183460469231731687303715884105727}; echo {a..z..170141183460469231731687303715884105727}; echo {1..5..2}'
 same_as_bash 'printf %T -1 and kill invalid signal/pid do not panic (#158)' \

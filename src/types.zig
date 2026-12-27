@@ -18,9 +18,9 @@ pub const RecursionDepth = u8;
 
 // bounds-checked operations
 pub fn checkedAdd(comptime T: type, a: T, b: T) !T {
-    const result = @as(u64, a) + @as(u64, b);
-    if (result > std.math.maxInt(T)) return error.IntegerOverflow;
-    return @intCast(result);
+    const res = @addWithOverflow(a, b);
+    if (res[1] != 0) return error.IntegerOverflow;
+    return res[0];
 }
 
 // secure string validation
@@ -59,4 +59,12 @@ comptime {
     if (MAX_RECURSION_DEPTH > 255) {
         @compileError("recursion depth must fit in u8");
     }
+}
+
+test "checkedAdd catches overflow for unsigned and signed types (#157)" {
+    try std.testing.expectEqual(@as(u8, 200), try checkedAdd(u8, 100, 100));
+    try std.testing.expectError(error.IntegerOverflow, checkedAdd(u8, 200, 100));
+    try std.testing.expectError(error.IntegerOverflow, checkedAdd(u64, std.math.maxInt(u64), 1));
+    try std.testing.expectEqual(@as(i64, -3), try checkedAdd(i64, -5, 2));
+    try std.testing.expectError(error.IntegerOverflow, checkedAdd(i64, std.math.minInt(i64), -1));
 }
