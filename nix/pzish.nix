@@ -92,8 +92,10 @@ stdenv.mkDerivation {
     homepage = "https://github.com/cwt/pzish";
     license = lib.licenses.mit;
     mainProgram = "pzish";
-    # Cross-POSIX build: native CI jobs are green on Linux, macOS (arm64 and
-    # Intel), FreeBSD, OpenBSD, and NetBSD. Sandbox enforcement is per-backend:
+    # Cross-POSIX build: native CI jobs are green on Linux, macOS Intel,
+    # FreeBSD, OpenBSD, and NetBSD; macOS arm64 CI is gated on a self-hosted
+    # Apple Silicon runner (vars.MACOS_ARM64_RUNNER), and aarch64-macos is
+    # cross-built in CI. Sandbox enforcement is per-backend:
     # Linux uses Landlock + seccomp, macOS uses Seatbelt, OpenBSD uses unveil +
     # pledge (`readonly` only), and FreeBSD/NetBSD fail closed with Unsupported
     # (see docs/portable-plan.md).
@@ -101,6 +103,7 @@ stdenv.mkDerivation {
       "x86_64-linux"
       "aarch64-linux"
       "aarch64-darwin"
+      "x86_64-darwin"
       "x86_64-freebsd"
       "x86_64-openbsd"
       "x86_64-netbsd"

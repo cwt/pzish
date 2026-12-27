@@ -126,7 +126,7 @@ Deliberately *not* in the denylist: `socket` (the agent must reach its model),
 `unshare`/`mount` (rootless containers, `nix build`), `bpf` (observability),
 `memfd`/`execveat` (glibc, CPython, Wayland use them, and anonymous exec is
 still Landlock-write-bounded). Those belong to explicit named profiles, not a
-silent default. See [agents.md](agents.md) for the network design.
+silent default. Network access is deliberately left unrestricted; see [agents.md](agents.md).
 
 ### Structured output instead of screen-scraping
 

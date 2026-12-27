@@ -12,6 +12,7 @@
         "x86_64-linux"
         "aarch64-linux"
         "aarch64-darwin"
+        "x86_64-darwin"
         "x86_64-freebsd"
         "x86_64-openbsd"
         "x86_64-netbsd"

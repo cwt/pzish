@@ -69,9 +69,8 @@ Temporary-copy probe after applying only those gates:
 ### Phase 1 — Central compatibility shims
 
 - [x] `src/compat.zig`
-  - [x] Add `is_debug_build` and `optimize_mode_name` using enum ordinal
-        checks (`@intFromEnum(builtin.mode)`), reusable from source without
-        version branches.
+  - [x] Add `optimize_mode_name` using `compat.optimize_mode_name`;
+        `is_debug_build` is not present (only `optimize_mode_name` exists).
   - [x] Make `enumFields(T)` dual-safe:
         `if (@hasField(@TypeOf(info), "field_names"))` → 0.17
         `field_names`/`field_values`; else 0.16 `info.fields`.
@@ -88,7 +87,8 @@ Temporary-copy probe after applying only those gates:
 - [x] `build.zig`
   - [x] Add the `OptimizeMode` debug gate:
         `const OptimizeMode = @TypeOf(optimize); const debug_mode = if (@hasField(OptimizeMode, "debug")) .debug else .Debug;`
-        and use it for `enable_lto` and `strip` decisions.
+        and use it for `enable_lto`; `strip` in root `build.zig` is still
+        `b.option(...) orelse false` (only `feats/jevx/build.zig` gates strip).
   - [x] Replace unconditional `run_cmd.addPassthruArgs()` with the dual
         pattern:
         ```zig

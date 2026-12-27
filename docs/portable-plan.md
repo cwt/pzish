@@ -247,7 +247,8 @@ cross-build is not portability.
   0.16.0 and 0.17.x) and keep the `<prefix>/share/pzish/feats` derivation.
   - Moved the one shared derivation to `src/feat_path.zig`
     (`systemFeatDir`), using `std.process.executableDirPath(compat.io(), ...)`;
-    `eval.zig` calls `feat_path.systemFeatDir`. Added a pure path-derivation
+    `eval.zig` calls `feat_path.systemFeatDir` (the old `completion.zig`
+    import was dead and removed). Added a pure path-derivation
     unit test plus an executable-path end-to-end check.
 - [x] In `src/completion.zig featSystemDir()`, call the same shared helper
   (one owner; do not duplicate path logic).
@@ -480,8 +481,8 @@ to `usize` before calling `std.os.linux.errno`.
       DragonFly's login `/etc/profile` fortune (bash prints it, pzish does not),
       strict RFC 3629 rejection of UTF-8 surrogates that bash's libc accepts,
       and a `cat`-to-own-stdout loop that affects bash too. `pty_test.py` passes
-      except the pidfd-dependent async session test (BSD falls back to sync
-      host by design). Burst raw-mode input required coalescing line-editor
+      except the pidfd-dependent async session test (the async host still runs on
+      BSD; individual `run` tool children wait inline without pidfd). Burst raw-mode input required coalescing line-editor
       redraws while stdin has queued bytes.
   - [x] Cross-compile matrix for all supported targets, combined with the
         no-Linux-syscall source gate.
@@ -631,5 +632,5 @@ zig build -Dtarget=x86_64-netbsd -Dfeats=all --prefix /tmp/pzish-netbsd
 
 # Guard check (scripts/check-linux-apis.sh; CI uses --fail)
 # fail if std.os.linux appears outside allow-listed platform/backend files
-# fail if @backingInt or @fromBackingInt appears anywhere in src/feats/build.zig
+# @backingInt / @fromBackingInt are gated in .github/workflows/ci.yaml (not scripts/check-linux-apis.sh)
 ```

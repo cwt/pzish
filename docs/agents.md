@@ -139,7 +139,7 @@ sandboxed and read the denials.
 
 - Restrict the network. A sandboxed agent can still make requests, and
   exfiltrate anything it is allowed to read. That's a design choice, not an
-  oversight — the agent needs to reach its model. See "Network" below.
+  oversight — the agent needs to reach its model. Network access is deliberately left unrestricted by `--profile`; there is no separate network sandbox.
 - Restrict reads. Every profile can read the whole filesystem, credentials
   included. This bounds damage, not disclosure.
 - Restrict process creation or signals.

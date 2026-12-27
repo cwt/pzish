@@ -40,15 +40,16 @@ case "$os" in
     Linux) ;;
     Darwin)
         # macOS is a source-build preview: the shell and all feats build, and
-        # native macOS CI (arm64 + Intel) is green (build + unit tests + smoke +
-        # regress.sh with Homebrew bash). There are no prebuilt macOS release
+        # native macOS Intel CI is green (build + unit tests + smoke +
+        # regress.sh with Homebrew bash); arm64 CI is gated on a self-hosted
+        # Apple Silicon runner (aarch64-macos is cross-built in CI). There are no prebuilt macOS release
         # binaries yet, so install.sh builds from source.
         macos_preview=1
         if ! have zig; then
             die "macOS support needs to be built from source (no prebuilt binaries yet).
 
-Native macOS CI (arm64 and Intel) is green, but prebuilt macOS release
-binaries are not published yet.
+Native macOS Intel CI is green (arm64 CI is gated on a self-hosted Apple
+Silicon runner), but prebuilt macOS release binaries are not published yet.
 
 Install Zig 0.16.0 or 0.17.x and re-run:
   brew install zig

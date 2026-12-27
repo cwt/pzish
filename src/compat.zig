@@ -703,7 +703,8 @@ pub const posix = struct {
             return fileStatFromStatx(&st);
         } else {
             // Use Zig's target-aware libc binding: on Darwin x86_64 this is
-            // fstatat$INODE64 and on NetBSD __fstatat50, so the kernel fills
+            // fstatat$INODE64 on Darwin, and plain fstatat on NetBSD
+            // (Zig 0.16 maps NetBSD fstat to __fstat50), so the kernel fills
             // the struct layout Zig declares. AT_FDCWD/AT_SYMLINK_NOFOLLOW
             // come from the target's table, not a Linux number.
             var cst: system.Stat = undefined;

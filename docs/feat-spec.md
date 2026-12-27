@@ -38,8 +38,8 @@ The three tiers exist to assign **trust and capability**, not to organize files.
 - User/community-installed. Not shipped.
 - **Explicitly untrusted.** A feat in this tier is treated as hostile input.
 - Separate process, never auto-run, never auto-used by scripts, never run as
-  root without warning, executed with a stripped environment.
-- Only invoked by an explicit `pzish feat run extra/<name> ...`.
+  root (execution as root is refused with status 126), executed with a stripped environment.
+- Only invoked by an explicit `pzish -c 'feat run extra/<name> ...'`.
 
 ## 2. Registry layout
 
@@ -75,14 +75,13 @@ The manifest is **data from a possibly-hostile source**. pzish reads **only**:
     bin         (string, optional)  executable name; default = <name>
     completion  (array, optional)   CLI hints, see §6 (not yet consumed by the shell)
 
-Every other field is **ignored, unconditionally**. Do not parse more. A malformed
-or over-large manifest is rejected as invalid; it is never silently defaulted.
+Every other field is **ignored, unconditionally**. Do not parse more. Malformed or over-large manifests fail closed (unreadable manifest fields are never trusted).
 
 ## 4. The `feat` builtin
 
 Wired into `builtins.zig` via `isBuiltin`/`dispatch` under the name `feat`.
 
-    pzish feat list [-n] [--json[=brief|full]]
+    pzish -c 'feat list' [-n] [--json[=brief|full]]
                           list installed feats, ordered by tier then name so a
                           program can diff or cache the result. `-n` prints
                           names only; `--json` prints one JSON object per line
@@ -91,13 +90,13 @@ Wired into `builtins.zig` via `isBuiltin`/`dispatch` under the name `feat`.
                           version, bin, usage, and help. A harness renders its
                           own tool schema from the JSONL form, so a newly
                           installed feat is callable with no harness change.
-    pzish feat help <name> print the feat's `help` line
-    pzish feat run <name> [args...]
+    pzish -c 'feat help' <name> print the feat's `help` line
+    pzish -c 'feat run' <name> [args...]
                           resolve <name> in the registry, exec its bin with args
-    pzish feat deps <file|->    print what a script declares it needs
+    pzish -c 'feat deps' <file|->    print what a script declares it needs
                           (`tier\tname\tpath` per dep, `-\tname\tmissing` when
                           unresolved), exit 0 only if all resolve — see §12
-    pzish feat need <name>...   resolve now, exit non-zero if any is missing
+    pzish -c 'feat need' <name>...   resolve now, exit non-zero if any is missing
                           (prints nothing when all resolve). The runtime half
                           of §12: a dependency that depends on a mode has no
                           declaration to read
@@ -114,10 +113,10 @@ Resolution order: `standard` before `extra` on name collision; an explicit
 - **argv[0]**  = the feat's `bin` (not `pzish`).
 - **stdin/stdout/stderr** are inherited. A feat must be a normal Unix program:
   read stdin, write stdout, exit 0 on success non-zero on failure. It must be
-  directly executable on PATH and stand alone in a pipeline — `pzish feat run
+  directly executable on PATH and stand alone in a pipeline — `pzish -c 'feat run'
   standard/jsonlstats | jq '.total'` must work.
-- **environment** for standard: inherited. For **extra**: stripped — `PATH` (to
-  bin dir), `HOME`, locale, and nothing else, unless the user explicitly opts in.
+- **environment** for standard: inherited. For **extra**: stripped: `HOME` plus a shortened `PATH`, with locale and all other
+  variables removed.
 - **resources**: no promises. Do not depend on timing.
 - **exit codes**: 0 success; non-zero failure. Feats should follow the regular
   convention (1 general error, 2 usage error) but pzish does not interpret them.
@@ -157,10 +156,8 @@ request, but that is out of this contract and must not be relied upon.
 
 ## 7. Security notes (minimal, non-negotiable)
 
-1. **extra is untrusted.** Exec it in a stripped environment, never as root by
-   default, and only via explicit `feat run`.
-2. **Manifest is hostile input** for extra; read only the documented manifest fields (§3), reject
-   the rest.
+1. **extra is untrusted.** Exec it in a stripped environment, refused outright when running as root (exit 126), and only via explicit `feat run`.
+2. **Manifest is hostile input** for extra; read only the documented manifest fields (§3), ignore unknown fields.
 3. **Never elevate.** pzish does not grant a feat privileges beyond the user; a
    feat gets exactly the user's ambient permissions.
 4. **Version pinning only** — no auto-update. Updating is an explicit
@@ -294,7 +291,7 @@ A script declares the feats it needs in its **leading comment block**:
   (`standard/web`), and `#` starts a trailing comment.
 - **`extra` is refused, not resolved.** §1.3: an untrusted extra feat is never
   auto-used by a script. Declaring one fails the run, and `feat deps`.
-- `pzish feat deps <file|->` is the static half of the same contract: one
+- `pzish -c 'feat deps' <file|->` is the static half of the same contract: one
   `tier\tname\tpath` line per declared feat (`-\tname\tmissing` when it does
   not resolve), exit 0 only if every one resolves. A deploy proves the image it
   just built can run a script without running it.
