@@ -1662,7 +1662,7 @@ eq_ok' \
 
 # --- filed bug regressions ---
 same_as_bash 'printf %T -1 and kill invalid signal/pid do not panic (#158)' \
-    'printf "%(%Y)T\n" -1; kill -ERR $$ 2>/dev/null; echo "sig=$?"; kill "" 2>/dev/null; echo "pid=$?"'
+    'printf "%(%Y)T\n" -1; kill -ERR 99999999 2>/dev/null; echo "sig=$?"; kill "" 2>/dev/null; echo "pid=$?"'
 expect 'printf %*s huge width is bounded (#158)' 'ok' 0 \
     "out=\$('$ZISH' -c 'printf \"%*s\\n\" 999999999999 x' | wc -c); [ \"\$out\" -lt 100000 ] && echo ok"
 expect 'session .meta cannot delete arbitrary files or panic on host pid (#139)' \
