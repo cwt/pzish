@@ -139,9 +139,13 @@ jobs:
         run: ./scripts/check-linux-apis.sh --fail
 
       # --prefix keeps the cross output away from zig-out (a foreign binary there
-      # once broke bench.sh with "Exec format error").
+      # once broke bench.sh with "Exec format error"). Create bin/ explicitly:
+      # with a restored Zig cache, the default `install pzish` step can hit
+      # FileNotFound if the runner's /tmp prefix directory is absent.
       - name: cross-build ${{ matrix.target }} (shell + all feats)
-        run: zig build -Dtarget=${{ matrix.target }} -Dfeats=all -Dlto=false --prefix /tmp/out-${{ matrix.target }}
+        run: |
+          mkdir -p /tmp/out-${{ matrix.target }}/bin
+          zig build -Dtarget=${{ matrix.target }} -Dfeats=all -Dlto=false --prefix /tmp/out-${{ matrix.target }}
 
       - name: compile compat tests for ${{ matrix.target }}
         run: zig test src/compat.zig -target ${{ matrix.target }} -lc --test-no-exec

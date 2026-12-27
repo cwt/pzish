@@ -478,9 +478,10 @@ to `usize` before calling `std.os.linux.errno`.
       and `zig build test -Dfeats=all` pass; 19 feats build. CI adds a
       `DragonFly 6.4` VM job via `vmactions/dragonflybsd-vm` running
       `scripts/ci-bsd.sh`, with GNU coreutils exposed unprefixed and `ZISH_SKIP`
-      for 5 reference-bash differences (DragonFly's login `/etc/profile` fortune
-      that bash prints and pzish does not, plus strict RFC 3629 rejection of
-      UTF-8 surrogates that bash's libc accepts). `pty_test.py` passes
+      for 6 reference-bash differences (DragonFly's login `/etc/profile` fortune
+      that bash prints and pzish does not, strict RFC 3629 rejection of UTF-8
+      surrogates that bash's libc accepts, and root's `access(X_OK)` on a FIFO
+      making bash's `[ -x fifo ]` true). `pty_test.py` passes
       except the pidfd-dependent async session test (the async host still runs on
       BSD; individual `run` tool children wait inline without pidfd). Burst raw-mode input required coalescing line-editor
       redraws while stdin has queued bytes.
