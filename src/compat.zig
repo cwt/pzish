@@ -268,9 +268,12 @@ pub const posix = struct {
         }
     }
     /// libc `ioctl(int, unsigned long, ...)` with the true unsigned request
-    /// type. Zig's std.c declares `c_int` on macOS/BSD, which would sign-extend
-    /// 0x80047476 on 64-bit ABIs (#162).
-    pub const libcIoctl = @extern(*const fn (c_int, c_ulong, ?*anyopaque) callconv(.c) c_int, .{ .name = "ioctl" });
+    /// type and variadic third argument. Zig's std.c declares `c_int`, which
+    /// would sign-extend 0x80047476 on 64-bit ABIs (#162); a non-variadic 3-arg
+    /// extern passed the arg pointer wrongly on macOS arm64/Darwin 27 (EFAULT
+    /// for TIOCSPGRP in #190, garbage winsize for TIOCGWINSZ), so declare
+    /// ioctl variadic like libc does.
+    pub const libcIoctl = @extern(*const fn (c_int, c_ulong, ...) callconv(.c) c_int, .{ .name = "ioctl" });
 
     pub const tcgetpgrp = std.posix.tcgetpgrp;
     pub const tcsetpgrp = std.posix.tcsetpgrp;
@@ -281,7 +284,7 @@ pub const posix = struct {
     /// Query terminal dimensions through the target's TIOCGWINSZ ioctl table.
     pub fn ioctlWinsize(fd: fd_t) ?winsize {
         var ws: winsize = undefined;
-        if (libcIoctl(fd, @intCast(T.IOCGWINSZ), @ptrCast(&ws)) != 0) return null;
+        if (libcIoctl(fd, @intCast(T.IOCGWINSZ), &ws) != 0) return null;
         return ws;
     }
     pub const timeval = std.posix.timeval;
