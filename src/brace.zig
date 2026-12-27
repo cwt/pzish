@@ -162,13 +162,18 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
         // try numeric range
         if (std.fmt.parseInt(i64, range_start_str, 10)) |start_num| {
             if (std.fmt.parseInt(i64, range_end_str, 10)) |end_num| {
-                // Parse step magnitude in i128 so minInt step and huge spans
-                // never overflow; direction comes from the endpoints (bash).
-                var step_mag: u128 = 1;
+                // Parse step as i64 (bash's intmax_t); out-of-range steps leave
+                // the brace expression literal. Magnitude is unsigned so even
+                // minInt(i64) cannot overflow on negation (#155).
+                var step_mag: u64 = 1;
                 if (step_str) |ss| {
-                    if (std.fmt.parseInt(i128, ss, 10)) |sv| {
-                        step_mag = if (sv < 0) @intCast(-sv) else @intCast(sv);
-                    } else |_| {}
+                    const sv = std.fmt.parseInt(i64, ss, 10) catch {
+                        const result = try allocator.alloc([]const u8, 1);
+                        result[0] = try allocator.dupe(u8, input);
+                        return result;
+                    };
+                    // 0 -% sv handles minInt(i64) without overflow.
+                    step_mag = @intCast(if (sv < 0) @as(i64, 0) -% sv else sv);
                 }
                 if (step_mag == 0) step_mag = 1;
 
@@ -185,18 +190,17 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                     return result;
                 }
 
-                const step: i128 = if (s128 <= e128) @intCast(step_mag) else -@as(i128, @intCast(step_mag));
+                const ascending = s128 <= e128;
+                const step: i128 = if (ascending) @intCast(step_mag) else -@as(i128, @intCast(step_mag));
                 var n: i128 = s128;
                 while (true) {
                     var buf: [32]u8 = undefined;
                     const num_str = formatPadded(&buf, @intCast(n), pad_width) catch break;
                     try expansions.append(allocator, try allocator.dupe(u8, num_str));
-                    // stop once we would pass end_num (step may overshoot)
-                    if (step > 0) {
-                        if (n + step > e128) break;
-                    } else {
-                        if (n + step < e128) break;
-                    }
+                    // Compare remaining unsigned distance against step_mag
+                    // instead of computing n + step (which can overflow).
+                    const remaining: u128 = if (ascending) @intCast(e128 - n) else @intCast(n - e128);
+                    if (remaining < step_mag) break;
                     n += step;
                 }
             } else |_| {}
@@ -205,24 +209,26 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
             if (range_start_str.len == 1 and range_end_str.len == 1) {
                 const start_char = range_start_str[0];
                 const end_char = range_end_str[0];
-                var step_mag: i128 = 1;
+                var step_mag: u64 = 1;
                 if (step_str) |ss| {
-                    if (std.fmt.parseInt(i128, ss, 10)) |sv| {
-                        step_mag = if (sv < 0) -sv else sv;
-                    } else |_| {}
+                    const sv = std.fmt.parseInt(i64, ss, 10) catch {
+                        const result = try allocator.alloc([]const u8, 1);
+                        result[0] = try allocator.dupe(u8, input);
+                        return result;
+                    };
+                    // 0 -% sv handles minInt(i64) without overflow.
+                    step_mag = @intCast(if (sv < 0) @as(i64, 0) -% sv else sv);
                 }
                 if (step_mag == 0) step_mag = 1;
-                const step: i128 = if (start_char <= end_char) step_mag else -step_mag;
+                const ascending = start_char <= end_char;
+                const step: i128 = if (ascending) @intCast(step_mag) else -@as(i128, @intCast(step_mag));
                 var c: i128 = start_char;
                 while (true) {
                     // Bash's C-locale collation skips 0x5C ('\\') in single-byte
                     // ranges, emitting an empty expansion for that position.
                     try expansions.append(allocator, try allocator.dupe(u8, if (c == 0x5C) "" else &[_]u8{@intCast(c)}));
-                    if (step > 0) {
-                        if (c + step > end_char) break;
-                    } else {
-                        if (c + step < end_char) break;
-                    }
+                    const remaining: u128 = if (ascending) @intCast(@as(i128, end_char) - c) else @intCast(c - @as(i128, end_char));
+                    if (remaining < step_mag) break;
                     c += step;
                 }
             }

@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'brace extreme integer steps stay literal (#155)' \
+    'echo {1..5..-170141183460469231731687303715884105728}; echo {a..z..-170141183460469231731687303715884105728}; echo {1..5..170141183460469231731687303715884105727}; echo {a..z..170141183460469231731687303715884105727}; echo {1..5..2}'
 same_as_bash 'printf %T -1 and kill invalid signal/pid do not panic (#158)' \
     'printf "%(%Y)T\n" -1; kill -ERR 99999999 2>/dev/null; echo "sig=$?"; kill "" 2>/dev/null; echo "pid=$?"'
 expect 'printf %*s huge width is bounded (#158)' 'ok' 0 \
