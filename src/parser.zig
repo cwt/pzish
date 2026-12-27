@@ -420,25 +420,10 @@ pub const Parser = struct {
                     }
                 },
                 .String, .DoubleQuotedString => {
-                    // Check if this quoted token is an assignment (VAR="value")
-                    // Only treat as assignment if no command words yet
-                    if (words.items.len == 0 and isAssignmentWord(self.current_token.value)) {
-                        const eq_pos = std.mem.indexOfScalar(u8, self.current_token.value, '=').?;
-                        const token = self.current_token;
-
-                        const name = token.value[0..eq_pos];
-                        const value = token.value[eq_pos + 1 ..];
-
-                        const assignment = try self.builder.createassignment(name, value, token.line, token.column);
-                        try self.nextToken();
-
-                        // collect as prefix
-                        try prefix_assignments.append(self.builder.arena.allocator(), assignment);
-                        continue;
-                    } else {
-                        const word = try self.parseword();
-                        try words.append(self.builder.arena.allocator(), word);
-                    }
+                    // A wholly quoted `"x=1"` is a command word, never an
+                    // assignment (`x="1"` has `x=` as a separate Word token).
+                    const word = try self.parseword();
+                    try words.append(self.builder.arena.allocator(), word);
                 },
                 // process substitution <(cmd) or >(cmd)
                 .ProcessSubstIn, .ProcessSubstOut => {
@@ -576,6 +561,23 @@ pub const Parser = struct {
         var cmd = base_cmd;
         while (try self.parseredirectspec()) |r| cmd = try self.wrapredirect(cmd, r);
         return cmd;
+    }
+
+    /// In word positions (`for x in ...`, `case ... in`, `[[ ... ]]`), shell
+    /// keywords are ordinary words (bash) (#179).
+    fn parseWordOrKeyword(self: *Self) parsererror!*const ast.AstNode {
+        switch (self.current_token.ty) {
+            .Word, .String, .DoubleQuotedString, .ParameterExpansion, .CommandSubstitution,
+            .ProcessSubstIn, .ProcessSubstOut => return self.parseword(),
+            .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In,
+            .Select, .Case, .Esac, .Function => {
+                const tok = self.current_token;
+                const node = try self.builder.createword(tok.value, tok.line, tok.column);
+                try self.nextToken();
+                return node;
+            },
+            else => return self.parseword(),
+        }
     }
 
     fn parseword(self: *Self) parsererror!*const ast.AstNode {
@@ -795,11 +797,15 @@ pub const Parser = struct {
 
         while (self.current_token.ty != .Semicolon and
             self.current_token.ty != .NewLine and
-            self.current_token.ty != .Do and
             self.current_token.ty != .Eof)
         {
+            // A `do` followed by `;` or newline is a word in the `in` list
+            // (`for x in do; do ...`), not the loop-body keyword (#179).
+            if (self.current_token.ty == .Do and
+                self.peek_token.ty != .Semicolon and self.peek_token.ty != .NewLine)
+                break;
             if (values.items.len >= self.source_len) return error.TooManyArguments;
-            try values.append(alloc, try self.parseword());
+            try values.append(alloc, try self.parseWordOrKeyword());
         }
 
         if (self.current_token.ty == .Semicolon) try self.nextToken();
@@ -827,7 +833,7 @@ pub const Parser = struct {
         const case_token = self.current_token;
         try self.nextToken(); // consume 'case'
 
-        const expr = try self.parseword();
+        const expr = try self.parseWordOrKeyword();
 
         if (self.current_token.ty != .In) {
             return error.UnexpectedToken;
@@ -889,6 +895,15 @@ pub const Parser = struct {
         return self.parsecommandlist();
     }
 
+    fn isCasePatternToken(ty: lexer.TokenType) bool {
+        return switch (ty) {
+            .Word, .String, .DoubleQuotedString, .ParameterExpansion,
+            .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In,
+            .Select, .Case, .Esac, .Function => true,
+            else => false,
+        };
+    }
+
     fn parsecaseitem(self: *Self) parsererror!*const ast.AstNode {
         const item_token = self.current_token;
         const allocator = self.builder.arena.allocator();
@@ -905,11 +920,7 @@ pub const Parser = struct {
         var branches = try std.ArrayList(*const ast.AstNode).initCapacity(allocator, 4);
 
         // first pattern
-        if (self.current_token.ty != .Word and self.current_token.ty != .String and
-            self.current_token.ty != .DoubleQuotedString and self.current_token.ty != .ParameterExpansion)
-        {
-            return error.UnexpectedToken;
-        }
+        if (!isCasePatternToken(self.current_token.ty)) return error.UnexpectedToken;
         {
             const tok = self.current_token;
             try branches.append(allocator, try self.patternNode(tok));
@@ -919,11 +930,7 @@ pub const Parser = struct {
         // additional patterns separated by '|'
         while (self.current_token.ty == .Pipe) {
             try self.nextToken(); // consume '|'
-            if (self.current_token.ty != .Word and self.current_token.ty != .String and
-                self.current_token.ty != .DoubleQuotedString and self.current_token.ty != .ParameterExpansion)
-            {
-                return error.UnexpectedToken;
-            }
+            if (!isCasePatternToken(self.current_token.ty)) return error.UnexpectedToken;
             const tok = self.current_token;
             try branches.append(allocator, try self.patternNode(tok));
             try self.nextToken();
@@ -1132,8 +1139,10 @@ pub const Parser = struct {
 
         loop: while (true) {
             switch (self.current_token.ty) {
-                .Word, .String, .DoubleQuotedString, .ParameterExpansion, .CommandSubstitution, .ProcessSubstIn, .ProcessSubstOut => {
-                    const word = try self.parseword();
+                .Word, .String, .DoubleQuotedString, .ParameterExpansion, .CommandSubstitution, .ProcessSubstIn, .ProcessSubstOut,
+                .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In,
+                .Select, .Case, .Esac, .Function => {
+                    const word = try self.parseWordOrKeyword();
                     try words.append(self.builder.arena.allocator(), word);
                 },
                 .RedirectInput => {

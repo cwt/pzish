@@ -27,10 +27,12 @@ pub fn checkedAdd(comptime T: type, a: T, b: T) !T {
 pub fn validateShellSafe(input: []const u8) !void {
     if (input.len > MAX_COMMAND_LENGTH) return error.InputTooLong;
 
-    for (input) |c| {
-        // reject dangerous characters
+    for (input, 0..) |c, idx| {
+        // reject dangerous characters; CRLF line endings are normalized by the lexer.
         switch (c) {
-            0...31 => if (c != '\t' and c != '\n') return error.ControlCharacter,
+            0...31 => if (c != '\t' and c != '\n' and
+                !(c == '\r' and idx + 1 < input.len and input[idx + 1] == '\n'))
+                return error.ControlCharacter,
             127 => return error.DeleteCharacter,
             else => {},
         }

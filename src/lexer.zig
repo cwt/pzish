@@ -129,6 +129,7 @@ pub const Lexer = struct {
     test_bracket_depth: usize = 0, // inside [[ ... ]], (( is grouping, not arith command
     test_paren_depth: usize = 0, // grouping parens inside [[ ... ]] (#167)
     test_pattern_rhs: bool = false, // after ==/!=/=~ inside [[ ]]: read RHS as one word
+    escaped_word: bool = false, // current token began with a backslash escape
 
     // token building
     token_start: usize,
@@ -300,8 +301,10 @@ pub const Lexer = struct {
         }
 
         self.rotateBuf();
+        const escaped = self.escaped_word;
+        self.escaped_word = false;
         return Token{
-            .ty = if (ty == .Word) classifyWord(value) else ty,
+            .ty = if (ty == .Word and !escaped) classifyWord(value) else ty,
             .value = value,
             .line = self.token_line,
             .column = self.token_col,
@@ -575,6 +578,7 @@ pub const Lexer = struct {
                             _ = self.advance();
                         },
                         '\\' => {
+                            self.escaped_word = true;
                             self.state = .esc;
                             _ = self.advance();
                         },
@@ -621,6 +625,14 @@ pub const Lexer = struct {
                                 return self.makeTokenValue(.SemiAnd, ";&");
                             }
                             return self.makeTokenValue(.Semicolon, ";");
+                        },
+                        '\r' => {
+                            if (self.peekN(1) == @as(u8, '\n')) {
+                                _ = self.advance(); // CRLF -> single newline (#179)
+                                return self.makeTokenValue(.NewLine, "\n");
+                            }
+                            self.state = .word;
+                            _ = self.advance();
                         },
                         '\n' => {
                             _ = self.advance();
@@ -1475,7 +1487,7 @@ pub const Lexer = struct {
                             // A backslash-quoted character that brace expansion,
                             // globbing or splitting would otherwise act on is
                             // marked as a one-byte quoted region (`\{a,b\}`, `\*`).
-                            '{', '}', ',', '*', '?', '[', ']', '~', ' ', '\t' => {
+                            '{', '}', ',', '*', '?', '[', ']', '~', ' ', '\t', '!' => {
                                 self.bufAppend(QUOTE_BEGIN);
                                 self.bufAppend(ch);
                                 self.bufAppend(QUOTE_END);
