@@ -157,6 +157,10 @@ fi
 # Install
 # ---------------------------------------------------------------------------
 
+# curl/wget leave the downloaded file non-executable; make it runnable before
+# the smoke test (install -m 755 below only applies to the final destination).
+chmod 755 "$tmp/pzish"
+
 # Smoke-test the staged binary before replacing anything on the user's PATH.
 "$tmp/pzish" -c 'test $((6 * 7)) -eq 42' >/dev/null 2>&1 \
     || die "downloaded/built binary failed its smoke test"
