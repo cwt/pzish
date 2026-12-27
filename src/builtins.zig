@@ -447,11 +447,11 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
     if (path_start < args.len and std.mem.eql(u8, args[path_start], "--")) path_start += 1;
     if (path_start >= args.len) {
         if (shell.dir_stack.items.len == 0) {
-            try shell.stdout().writeAll("pushd: no other directory\n");
+            try shell.stderr().writeAll("pushd: no other directory\n");
             return 1;
         }
         const top = shell.dir_stack.pop() orelse {
-            try shell.stdout().writeAll("pushd: no other directory\n");
+            try shell.stderr().writeAll("pushd: no other directory\n");
             return 1;
         };
         var top_owned = true;
@@ -493,12 +493,12 @@ pub fn popd(shell: *Shell, args: []const []const u8) !u8 {
     _ = args;
 
     if (shell.dir_stack.items.len == 0) {
-        try shell.stdout().writeAll("popd: directory stack empty\n");
+        try shell.stderr().writeAll("popd: directory stack empty\n");
         return 1;
     }
 
     const path = shell.dir_stack.pop() orelse {
-        try shell.stdout().writeAll("popd: directory stack empty\n");
+        try shell.stderr().writeAll("popd: directory stack empty\n");
         return 1;
     };
     defer shell.allocator.free(path);
@@ -620,7 +620,7 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
     if (argv.len >= 3 and std.mem.eql(u8, argv[1], "-v")) {
         const name = argv[2];
         const base = if (std.mem.indexOfScalar(u8, name, '[')) |lb| name[0..lb] else name;
-        const valid = base.len > 0 and isValidIdentifier(base) and
+        const valid = base.len > 0 and isValidName(base) and
             (std.mem.indexOfScalar(u8, name, '[') == null or std.mem.endsWith(u8, name, "]"));
         if (!valid) {
             try shell.stderr().print("printf: `{s}': not a valid identifier\n", .{name});
@@ -1430,14 +1430,14 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
 
     // Validate variable names before reading (bash: `read 123` -> status 1).
     if (array_var) |name| {
-        if (!isValidIdentifier(name)) {
+        if (!isValidName(name)) {
             try shell.stderr().print("read: `{s}': not a valid identifier\n", .{name});
             return 1;
         }
     }
     if (varnames_start < args.len) {
         for (args[varnames_start..]) |name| {
-            if (!isValidIdentifier(name)) {
+            if (!isValidName(name)) {
                 try shell.stderr().print("read: `{s}': not a valid identifier\n", .{name});
                 return 1;
             }
@@ -1982,7 +1982,7 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
     for (args[idx..]) |arg| {
         const eq_pos = std.mem.indexOfScalar(u8, arg, '=');
         const name = if (eq_pos) |pos| arg[0..pos] else arg;
-        if (!isValidIdentifier(name)) {
+        if (!isValidName(name)) {
             try shell.stderr().print("pzish: declare: `{s}': not a valid identifier\n", .{name});
             return 1;
         }
@@ -2030,7 +2030,7 @@ fn readonly(shell: *Shell, args: []const []const u8) !u8 {
         if (arg.len > 1 and arg[0] == '-') continue; // -p/-a/-A/-i etc.
         const eq = std.mem.indexOfScalar(u8, arg, '=');
         const name = if (eq) |pos| arg[0..pos] else arg;
-        if (!isValidIdentifier(name)) {
+        if (!isValidName(name)) {
             try shell.stderr().print("pzish: readonly: `{s}': not a valid identifier\n", .{name});
             return 1;
         }
@@ -2256,13 +2256,13 @@ fn shift(shell: *Shell, args: []const []const u8) !u8 {
 
 fn getopts(shell: *Shell, args: []const []const u8) !u8 {
     if (args.len < 3) {
-        try shell.stdout().writeAll("getopts: usage: getopts optstring name\n");
+        try shell.stderr().writeAll("getopts: usage: getopts optstring name\n");
         return 1;
     }
 
     const optstring = args[1];
     const varname = args[2];
-    if (!isValidIdentifier(varname)) {
+    if (!isValidName(varname)) {
         try shell.stderr().print("getopts: `{s}': not a valid identifier\n", .{varname});
         return 1;
     }
@@ -2396,7 +2396,7 @@ fn source(shell: *Shell, args: []const []const u8) !u8 {
     var start: usize = 1;
     if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
     if (start >= args.len) {
-        try shell.stdout().print("{s}: filename argument required\n", .{args[0]});
+        try shell.stderr().print("{s}: filename argument required\n", .{args[0]});
         return 1;
     }
     return sourceFileWithArgs(shell, args[0], args[start], args[start + 1 ..]);
@@ -2574,7 +2574,7 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
         };
     }
     if (i >= args.len) {
-        try shell.stdout().writeAll("type: usage: type [-atp] name [name ...]\n");
+        try shell.stderr().writeAll("type: usage: type [-atp] name [name ...]\n");
         return 1;
     }
 
@@ -3195,7 +3195,7 @@ fn disown(shell: *Shell, args: []const []const u8) !u8 {
         if (shell.job_table.getCurrentJob()) |job| {
             shell.job_table.removeJob(job.id);
         } else {
-            try shell.stdout().writeAll("disown: no current job\n");
+            try shell.stderr().writeAll("disown: no current job\n");
             return 1;
         }
         return 0;
@@ -3288,7 +3288,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
     var cmd_start: usize = 1;
     if (cmd_start < args.len and std.mem.eql(u8, args[cmd_start], "--")) cmd_start += 1;
     if (cmd_start + 1 >= args.len) {
-        try shell.stdout().writeAll("trap: usage: trap [-lp] [cmd] [signal ...]\n");
+        try shell.stderr().writeAll("trap: usage: trap [-lp] [cmd] [signal ...]\n");
         return 1;
     }
 
@@ -3401,15 +3401,6 @@ fn exit(shell: *Shell, args: []const []const u8) !u8 {
     // (the guard in runExitTrap prevents further recursion).
     shell.runExitTrap();
     return error.ShellExit;
-}
-
-fn isValidIdentifier(s: []const u8) bool {
-    if (s.len == 0) return false;
-    if (!std.ascii.isAlphabetic(s[0]) and s[0] != '_') return false;
-    for (s[1..]) |c| {
-        if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
-    }
-    return true;
 }
 
 /// Bash exit/return statuses are taken modulo 256 (negative values wrap too).
