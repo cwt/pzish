@@ -57,7 +57,7 @@ grep -q "mv .*extra/gfdemo .*standard" "$T/out1" \
     && ok "install message shows the promotion step" \
     || bad "no promotion hint in install output"
 
-out=$(GF_SECRET=leaked ZC gfdemo)
+out=$(GF_SECRET=leaked ZC 'feat run extra/gfdemo')
 case "$out" in
     *"demo-ran secret=none"*) ok "extra tier strips the environment at run time" ;;
     *"demo-ran"*)             bad "feat ran but saw the parent env: $out" ;;
@@ -123,7 +123,7 @@ if GF "file://$T/srcdemo.tar.gz" >"$T/outsrc" 2>&1; then
 else
     bad "source package failed: $(cat "$T/outsrc")"
 fi
-out=$(ZC srcdemo 2>&1)
+out=$(ZC 'feat run extra/srcdemo' 2>&1)
 [ "$out" = "built-from-source" ] \
     && ok "locally-built binary runs" || bad "built binary bad output: $out"
 [ -f "$T/feats/extra/srcdemo/src/main.c" ] \
