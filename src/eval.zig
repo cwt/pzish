@@ -154,7 +154,7 @@ pub fn forkChildArena() std.heap.ArenaAllocator {
 }
 
 // Clean up process substitution children - close fds, unlink FIFO paths, reap
-fn cleanupProcessSubst(shell: *Shell) void {
+pub fn cleanupProcessSubst(shell: *Shell) void {
     for (0..shell.proc_subst_count) |i| {
         if (shell.proc_subst_fds[i] >= 0) {
             compat.posix.close(shell.proc_subst_fds[i]);
@@ -287,10 +287,18 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
             compat.posix.close(f);
         }
 
-        // run command using /bin/sh for simplicity and safety
-        const cmd_z = shell.allocator.dupeSentinel(u8, cmd, 0) catch compat.posix.exit(1);
+        // Expand shell variables in the child's command text and pass the
+        // exported environment to /bin/sh, so both `$(echo "$x")` (shell-local)
+        // and `$(echo "$FOO")` (exported) work, while `$$` names this child
+        // process for `/bin/sh` (#172).
+        shell.clearTraps();
+        jobs.resetChildSignals();
+        shell.shell_pid = compat.posix.getpid();
+        const expanded_cmd = shell.expandVariables(cmd) catch compat.posix.exit(1);
+        const env = buildEnvironment(shell) catch compat.posix.environ();
+        const cmd_z = shell.allocator.dupeSentinel(u8, expanded_cmd, 0) catch compat.posix.exit(1);
         const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", cmd_z.ptr, null };
-        compat.posix.execvpeZ("/bin/sh", &argv, compat.posix.environ()) catch {};
+        compat.posix.execvpeZ("/bin/sh", &argv, env) catch {};
         compat.posix.exit(127);
     }
 
@@ -897,9 +905,6 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len == 0) return 1;
     shell.current_cmd_line = node.line;
-
-    // clean up any process substitution children when command finishes
-    defer cleanupProcessSubst(shell);
 
     // parse prefix assignment count from value field (bounded by node children)
     const PrefixVar = struct {
@@ -1942,6 +1947,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             // may exec in place.
             var child_arena = forkChildArena();
             shell.allocator = child_arena.allocator();
+            shell.clearTraps();
             shell.forked_child = true;
             shell.exec_in_place_node = child;
             const status = evaluateAst(shell, child) catch |err| childStatus(shell, err);
@@ -2602,6 +2608,8 @@ pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
         // ERR trap (unless suppressed like errexit).
         if (last_status != 0 and shell.errexit_suppressed == 0 and !shell.errexit_exempt_last) {
             shell.executeTrap(.ERR);
+            // The ERR trap's own status must not clobber `$?` (#172).
+            shell.last_exit_code = last_status;
         }
         // errexit: exit on non-zero status outside exempt contexts
         if (shell.opt_errexit and shell.errexit_suppressed == 0 and
@@ -4002,13 +4010,8 @@ pub fn evaluateSelect(shell: *Shell, node: *const ast.AstNode) !u8 {
 pub fn evaluateSubshell(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len == 0) return 1;
 
-    // A subshell runs in a forked child so cwd, variables, traps, etc. are
-    // isolated from the parent shell (POSIX ( ... ) semantics).
-    // Inside an existing pipeline stage we are already a forked child, so run
-    // in-process to avoid an extra fork (isolation is already provided).
-    if (shell.forked_child) {
-        return evaluateAst(shell, node.children[0]);
-    }
+    // A subshell always forks, even inside an existing forked pipeline stage or
+    // another subshell: `( x=1; ( x=2 ); echo $x )` must print 1 (#172).
 
     // flush buffered output so the child doesn't inherit and re-emit it
     shell.stdout().flush() catch {};
@@ -4035,6 +4038,7 @@ pub fn evaluateSubshell(shell: *Shell, node: *const ast.AstNode) !u8 {
         fg_session.setupChild();
         var child_arena = forkChildArena();
         shell.allocator = child_arena.allocator();
+        shell.clearTraps();
         shell.forked_child = true;
         // Only the body itself may exec in place. When the body is a compound
         // ( a; b ) evaluateAst descends into nodes that are not this one, and
@@ -4097,6 +4101,7 @@ pub fn evaluateBackground(shell: *Shell, node: *const ast.AstNode) !u8 {
         // This child exists to run `command`; when that is a single external
         // command it may exec in place and avoid a double fork. A compound body
         // ( a; b ) & descends into other nodes, which fork normally.
+        shell.clearTraps();
         shell.forked_child = true;
         shell.exec_in_place_node = command;
 

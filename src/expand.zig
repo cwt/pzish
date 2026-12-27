@@ -1222,6 +1222,7 @@ fn captureForked(sh: *Shell, command: []const u8) !struct { output: []const u8, 
     if (pid == 0) {
         var child_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         sh.allocator = child_arena.allocator();
+        sh.clearTraps();
         @import("jobs.zig").resetChildSignals();
         compat.posix.dup2(capfd, compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
         if (capfd != compat.posix.STDOUT_FILENO) compat.posix.close(capfd);

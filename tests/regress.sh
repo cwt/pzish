@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'subshell nesting, EXIT/ERR traps, and process substitution (#172)' \
+    '( x=1; ( x=2 ); echo $x ); trap "echo EXIT" EXIT; ( true ); trap "true" ERR; false; echo $?; f() { echo step1; cat "$1"; }; f <(echo from_psub); x=hello; cat <(echo "$x"); export FOO=1; cat <(echo "$FOO")'
 same_as_bash 'command substitution isolation and exit status (#169)' \
     'x=1; y=$(x=2; echo $x); echo "x=$x y=$y"; d1=$(pwd); x=$(cd /tmp; pwd); d2=$(pwd); [ "$d1" = "$d2" ] && echo isolated || echo leaked; x=$(exit 5); echo "after=$?"; set -e; x=$(false); echo "AFTER:$x"'
 same_as_bash 'heredoc shifts, partial-quoted delimiters, empty/multi bodies (#168)' \

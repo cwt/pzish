@@ -1649,6 +1649,9 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     // PROMPT_COMMAND) clean up only their own files, not an outer call's.
     const hd_mark = self.heredoc_temps.items.len;
     defer heredoc.cleanupTemps(self.allocator, &self.heredoc_temps, hd_mark);
+    // Process substitutions live until the OUTERMOST command finishes; closing
+    // them in nested function-body evaluateCommand calls broke `f <(cmd)` (#172).
+    defer if (tracing) eval.cleanupProcessSubst(self);
 
     // Preprocess heredoc: convert << DELIM ... DELIM to file redirect
     const processed = if (try heredoc.findHeader(self.allocator, trimmed)) |hdr|
@@ -1776,7 +1779,16 @@ pub fn consumePendingTrap(self: *Shell) void {
 pub fn runExitTrap(self: *Shell) void {
     if (self.exit_trap_ran) return;
     self.exit_trap_ran = true;
+    // An EXIT trap sees the shell's exit status in `$?` (#172).
+    if (self.exit_code != 0) self.last_exit_code = self.exit_code;
     self.executeTrap(TrapTable.Signal.EXIT);
+}
+
+/// Reset every inherited trap in a forked child (subshells do not inherit
+/// parent trap handlers, apart from ignored signals) (#172).
+pub fn clearTraps(self: *Shell) void {
+    self.traps.deinit();
+    self.traps.allocator = self.allocator;
 }
 
 /// Apply declare attributes (-i integer, -l lower, -u upper) to a value,
