@@ -1009,9 +1009,20 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
             return shell.requestLoopControl(.break_loop, 1);
         }
     }
-    // break N / continue N: break out of N enclosing loops
+    // break N / continue N: expand the count and reject invalid levels (#170).
     if ((std.mem.eql(u8, raw_cmd, "break") or std.mem.eql(u8, raw_cmd, "continue")) and cmd_children.len == 2) {
-        const n = std.fmt.parseInt(u32, cmd_children[1].value, 10) catch 1;
+        const expanded = shell.expandVariablesNoTildeZ(cmd_children[1].value) catch return 1;
+        defer expanded.deinit(shell.allocator);
+        const arg = std.mem.trim(u8, expanded.slice, " \t\n\r");
+        const n = std.fmt.parseInt(u32, arg, 10) catch {
+            try shell.stderr().print("pzish: {s}: {s}: numeric argument required\n", .{ raw_cmd, arg });
+            return error.InvalidLoopArg;
+        };
+        if (n == 0) {
+            try shell.stderr().print("pzish: {s}: {s}: loop count out of range\n", .{ raw_cmd, arg });
+            if (shell.loop_depth > 0) shell.loop_break = 1;
+            return error.InvalidLoopCount;
+        }
         return if (raw_cmd[0] == 'b')
             shell.requestLoopControl(.break_loop, n)
         else
@@ -2022,8 +2033,6 @@ pub fn evaluateNegate(shell: *Shell, node: *const ast.AstNode) !u8 {
     const res = evaluateAst(shell, node.children[0]);
     shell.unsuppressErrexit();
     const status = try res;
-    // control-flow sentinels (break/continue) must pass through untouched
-    if (status == 253 or status == 254) return status;
     return if (status == 0) 1 else 0;
 }
 
@@ -2537,8 +2546,6 @@ pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
         last_status = try evaluateAst(shell, child);
         shell.last_exit_code = last_status;
         shell.consumePendingTrap();
-        // propagate break/continue signals up
-        if (last_status == 253 or last_status == 254) return last_status;
         // ERR trap (unless suppressed like errexit).
         if (last_status != 0 and shell.errexit_suppressed == 0 and !shell.errexit_exempt_last) {
             shell.executeTrap(.ERR);
@@ -2947,30 +2954,44 @@ pub fn evaluateIf(shell: *Shell, node: *const ast.AstNode) !u8 {
 }
 
 // LoopAction: how the enclosing loop should react to a body's exit status.
-const LoopAction = enum { normal, continue_loop, break_loop };
+const LoopAction = enum { normal, continue_loop, break_loop, propagate_break, propagate_continue };
 
-// Consult break/continue sentinels + level counters. Decrements the level so
-// that `break N` / `continue N` propagate through N enclosing loops. When this
-// loop is the target (level reaches 1) the sentinel is consumed here; otherwise
-// the caller must re-propagate the sentinel to the outer loop.
-fn loopControl(shell: *Shell, status: u8) LoopAction {
-    if (status == 254) { // break
-        if (shell.loop_break > 1) {
-            shell.loop_break -= 1;
-            return .break_loop; // still targeting an outer loop
-        }
-        shell.loop_break = 0;
-        return .break_loop;
+fn loopActionFor(shell: *Shell, kind: enum { break_loop, continue_loop }) LoopAction {
+    const counter = if (kind == .break_loop) &shell.loop_break else &shell.loop_continue;
+    if (counter.* > 1) {
+        counter.* -= 1;
+        return if (kind == .break_loop) .propagate_break else .propagate_continue;
     }
-    if (status == 253) { // continue
-        if (shell.loop_continue > 1) {
-            shell.loop_continue -= 1;
-            return .break_loop; // outer loop is the continue target: unwind this one
-        }
-        shell.loop_continue = 0;
-        return .continue_loop;
+    counter.* = 0;
+    return if (kind == .break_loop) .break_loop else .continue_loop;
+}
+
+/// Interpret a loop-body error union: break/continue errors decrement their
+/// level; when this loop is the target they become normal/continue, otherwise
+/// they propagate to the enclosing loop (#170).
+fn runLoopBody(shell: *Shell, res: anyerror!u8) !struct { status: u8, action: LoopAction } {
+    const status = res catch |err| {
+        const action: LoopAction = switch (err) {
+            error.LoopBreak => loopActionFor(shell, .break_loop),
+            error.LoopContinue => loopActionFor(shell, .continue_loop),
+            error.InvalidLoopCount => if (shell.loop_break > 0) blk: {
+                shell.loop_break = 0;
+                break :blk .break_loop;
+            } else return err,
+            else => return err,
+        };
+        const status: u8 = if (err == error.InvalidLoopCount) 1 else 0;
+        return .{ .status = status, .action = action };
+    };
+    return .{ .status = status, .action = .normal };
+}
+
+fn rethrowLoopAction(action: LoopAction) !void {
+    switch (action) {
+        .propagate_break => return error.LoopBreak,
+        .propagate_continue => return error.LoopContinue,
+        else => {},
     }
-    return .normal;
 }
 
 // (( expr )) — evaluate the arithmetic expression(s). Exit status is 0 when the
@@ -3017,11 +3038,12 @@ pub fn evaluateCForLoop(shell: *Shell, node: *const ast.AstNode) !u8 {
             const c = arith.evaluateArithSource(shell, cond_expr) catch return 1;
             if (c == 0) break;
         }
-        const body_status = try evaluateAst(shell, body);
-        switch (loopControl(shell, body_status)) {
-            .break_loop => return if (shell.loop_break > 0 or shell.loop_continue > 0) body_status else 0,
+        const br = try runLoopBody(shell, evaluateAst(shell, body));
+        try rethrowLoopAction(br.action);
+        switch (br.action) {
+            .break_loop => return br.status,
             .continue_loop => last_status = 0, // fall through to the update step
-            .normal => last_status = body_status,
+            else => last_status = br.status,
         }
         if (update_expr.len > 0) _ = arith.evaluateArithSource(shell, update_expr) catch return 1;
     }
@@ -3042,14 +3064,15 @@ pub fn evaluateWhile(shell: *Shell, node: *const ast.AstNode) !u8 {
         const condition = try cond_res;
         if (condition != 0) break;
 
-        const body_status = try evaluateAst(shell, node.children[1]);
-        switch (loopControl(shell, body_status)) {
-            .break_loop => return if (shell.loop_break > 0 or shell.loop_continue > 0) body_status else 0,
+        const br = try runLoopBody(shell, evaluateAst(shell, node.children[1]));
+        try rethrowLoopAction(br.action);
+        switch (br.action) {
+            .break_loop => return br.status,
             .continue_loop => {
                 last_status = 0;
                 continue;
             },
-            .normal => last_status = body_status,
+            else => last_status = br.status,
         }
     }
 
@@ -3070,14 +3093,15 @@ pub fn evaluateUntil(shell: *Shell, node: *const ast.AstNode) !u8 {
         const condition = try cond_res;
         if (condition == 0) break;
 
-        const body_status = try evaluateAst(shell, node.children[1]);
-        switch (loopControl(shell, body_status)) {
-            .break_loop => return if (shell.loop_break > 0 or shell.loop_continue > 0) body_status else 0,
+        const br = try runLoopBody(shell, evaluateAst(shell, node.children[1]));
+        try rethrowLoopAction(br.action);
+        switch (br.action) {
+            .break_loop => return br.status,
             .continue_loop => {
                 last_status = 0;
                 continue;
             },
-            .normal => last_status = body_status,
+            else => last_status = br.status,
         }
     }
 
@@ -3109,14 +3133,15 @@ pub fn evaluateFor(shell: *Shell, node: *const ast.AstNode) !u8 {
     var last_status: u8 = 0;
     for (words.items) |word| {
         try setPlainVar(shell, variable.value, word);
-        const body_status = try evaluateAst(shell, body);
-        switch (loopControl(shell, body_status)) {
-            .break_loop => return if (shell.loop_break > 0 or shell.loop_continue > 0) body_status else 0,
+        const br = try runLoopBody(shell, evaluateAst(shell, body));
+        try rethrowLoopAction(br.action);
+        switch (br.action) {
+            .break_loop => return br.status,
             .continue_loop => {
                 last_status = 0;
                 continue;
             },
-            .normal => last_status = body_status,
+            else => last_status = br.status,
         }
     }
     return last_status;
@@ -3902,21 +3927,16 @@ pub fn evaluateSelect(shell: *Shell, node: *const ast.AstNode) !u8 {
         };
         try setPlainVar(shell, variable.value, choice);
 
-        last_status = try evaluateAst(shell, body);
-        if (last_status == 254) { // break
-            switch (loopControl(shell, last_status)) {
-                .break_loop => return if (shell.loop_break > 0 or shell.loop_continue > 0) last_status else 0,
-                else => return 0,
-            }
-        }
-        if (last_status == 253) { // continue
-            if (shell.loop_continue > 1) {
-                switch (loopControl(shell, last_status)) {
-                    .break_loop => return if (shell.loop_break > 0 or shell.loop_continue > 0) last_status else 0,
-                    else => return 0,
-                }
-            }
-            last_status = 0;
+        const br = try runLoopBody(shell, evaluateAst(shell, body));
+        try rethrowLoopAction(br.action);
+        switch (br.action) {
+            .break_loop => return br.status,
+            .propagate_break, .propagate_continue => unreachable,
+            .continue_loop => {
+                last_status = 0;
+                continue;
+            },
+            .normal => last_status = br.status,
         }
     }
 

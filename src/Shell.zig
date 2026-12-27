@@ -1806,7 +1806,9 @@ pub fn setVarAttrs(self: *Shell, name: []const u8, attrs: VarAttrs) !void {
 
 /// Request break/continue through at most `n` enclosing loops. Outside any
 /// loop, bash prints a diagnostic and continues with status 0.
-pub fn requestLoopControl(self: *Shell, comptime kind: enum { break_loop, continue_loop }, n: u32) u8 {
+/// Signal break/continue as dedicated errors rather than exit statuses 254/253,
+/// so `(exit 254)` inside a loop cannot be mistaken for loop control (#170).
+pub fn requestLoopControl(self: *Shell, comptime kind: enum { break_loop, continue_loop }, n: u32) anyerror!u8 {
     if (self.loop_depth == 0) {
         const word = if (kind == .break_loop) "break" else "continue";
         self.stderr().print("pzish: {s}: only meaningful in a `for', `while', or `until' loop\n", .{word}) catch {};
@@ -1816,10 +1818,10 @@ pub fn requestLoopControl(self: *Shell, comptime kind: enum { break_loop, contin
     const level: u32 = @min(if (n == 0) 1 else n, depth);
     if (kind == .break_loop) {
         self.loop_break = level;
-        return 254;
+        return error.LoopBreak;
     }
     self.loop_continue = level;
-    return 253;
+    return error.LoopContinue;
 }
 
 /// Record the source line where an alias was defined (for parse-time visibility).
@@ -2080,6 +2082,8 @@ pub fn executeCommandInternal(self: *Shell, command: []const u8) !u8 {
 
     return eval.evaluateAst(self, ast_root) catch |err| switch (err) {
         error.GlobNoMatch => 1,
+        error.InvalidLoopCount, error.LoopBreak, error.LoopContinue => 1,
+        error.InvalidLoopArg => 2,
         error.ShellExit => self.exit_code,
         else => err,
     };
