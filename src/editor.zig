@@ -398,10 +398,25 @@ pub const PosTracker = struct {
         }
     }
 
-    pub fn advance(self: *PosTracker, cw: u2, w: u16) void {
+    pub fn advance(self: *PosTracker, cw: u16, w: u16) void {
         if (cw == 0) return;
         if (w == 0) {
             self.col +|= cw;
+            self.via_newline = false;
+            return;
+        }
+        if (cw > 2) {
+            // Multi-cell syllable cluster (Thai "เกาะ", "เกราะ", ...): terminals
+            // advance cell by cell, wrapping mid-cluster at the right margin.
+            var left = cw;
+            while (left > 0) : (left -= 1) {
+                if (self.col + 1 >= w) {
+                    self.row +|= 1;
+                    self.col = 0;
+                } else {
+                    self.col += 1;
+                }
+            }
             self.via_newline = false;
             return;
         }

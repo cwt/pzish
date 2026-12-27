@@ -1285,6 +1285,14 @@ def _(sh):
         shutil.rmtree(d, ignore_errors=True)
 
 
+@test("multi-cell Thai clusters do not overflow display width (#156)")
+def _(sh):
+    sh.send("echo เกาะเกราะกๆๆๆ")
+    out = sh.read(quiet_for=0.3, timeout=3.0)
+    assert "panic" not in out, f"Thai cluster width overflow: {out[-300:]!r}"
+    assert "เกาะเกราะกๆๆๆ" in out, f"Thai text lost: {out[-300:]!r}"
+
+
 @test("Thai cluster cursor editing does not split combining vowels (#126)")
 def _(sh):
     sh.send("echo กั")

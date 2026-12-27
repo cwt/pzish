@@ -80,18 +80,18 @@ fn isUwaInitial(cp: u21) bool {
     };
 }
 
-fn isClusterPair(first: u21, second: u21, after: ?u21) bool {
+fn isClusterPair(first: u21, second: u21, after: ?u21, _: ?u21) bool {
     if (isOnsetCluster(first, second)) {
         const gated_bo_ro = (first == 0x0E1A and second == 0x0E23) or
             (first == 0x0E9A and second == 0x0EA3);
         if (!gated_bo_ro) return true;
         return if (after) |a| isThaiFollowingVowel(a) else false;
     }
-    // ัว nucleus: ว carrying MAI HAN AKAT after a ัว-initial (ตัว, มัว, ปวด).
-    if (isUwaInitial(first) and ((second == 0x0E27 and after == 0x0E31) or
-        (second == 0x0EA7 and after == 0x0EB1)))
-    {
-        return true;
+    // ัว nucleus in raw UTF-8: ต + ั + ว (ตัว, มัว), optionally with a tone
+    // mark between ั and ว (ตั้ว). Lao: ຕ + ັ + ວ.
+    if (isUwaInitial(first)) {
+        if ((second == 0x0E31 or (second >= 0x0E48 and second <= 0x0E4B)) and after == 0x0E27) return true;
+        if ((second == 0x0EB1 or (second >= 0x0EC8 and second <= 0x0ECB)) and after == 0x0EA7) return true;
     }
     return false;
 }
@@ -131,12 +131,14 @@ pub fn clusterLen(text: []const u8, pos: usize) usize {
     const c1 = cpAt(text, p1);
     const p2 = p1 + l1;
     const c2 = cpAt(text, p2);
+    const p3 = if (c2 != null) p2 + unicode.utf8CharLen(text, p2) else p2;
+    const c3 = cpAt(text, p3);
     if (c1 == 0x0E23 and c2 == 0x0E23) {
         cur = p2 + unicode.utf8CharLen(text, p2);
     } else {
         cur = p1;
         if (c1) |second| {
-            if (isClusterPair(base_cp, second, c2)) cur = p2;
+            if (isClusterPair(base_cp, second, c2, c3)) cur = p2;
         }
     }
 
@@ -146,7 +148,7 @@ pub fn clusterLen(text: []const u8, pos: usize) usize {
         if (text[cur] < 0x80) break; // never swallow ASCII/ANSI control bytes
         const l = unicode.utf8CharLen(text, cur);
         const cp = std.unicode.utf8Decode(text[cur .. cur + l]) catch break;
-        if (isThaiCombining(cp) or (l > 1 and unicode.charWidth(cp) == 0) or
+        if (isThaiCombining(cp) or (l > 1 and unicode.charWidth(cp) == 0 and (cp < 0x80 or cp > 0x9f)) or
             isThaiFollowingVowel(cp) or isThaiRightAttaching(cp))
         {
             cur += l;

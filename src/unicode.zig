@@ -217,6 +217,7 @@ pub fn setWidthOverrides(spec: []const u8) void {
         const eq = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
         const cp = std.fmt.parseInt(u21, entry[2..eq], 16) catch continue;
         const width = std.fmt.parseInt(u2, entry[eq + 1 ..], 10) catch continue;
+        if (width > 2) continue; // doc: 0..2
         width_overrides[override_count] = .{ .cp = cp, .width = width };
         override_count += 1;
     }
@@ -759,7 +760,8 @@ fn isKeycapBase(b: u8) bool {
 
 pub const Cluster = struct {
     byte_len: usize,
-    width: u2,
+    /// Display cell width; Thai/Lao syllable clusters can span 4+ cells.
+    width: u16,
 };
 
 /// Decode one display cluster (base char + combining marks, keycap, RI flag
@@ -788,7 +790,7 @@ pub fn nextCluster(text: []const u8, pos: usize) Cluster {
                             const mlen = utf8CharLen(text, end);
                             if (mlen == 1) break;
                             const mcp = std.unicode.utf8Decode(text[end .. end + mlen]) catch break;
-                            if (charWidth(mcp) != 0) break;
+                            if (charWidth(mcp) != 0 or (mcp >= 0x80 and mcp <= 0x9f)) break;
                             end += mlen;
                         }
                         return .{ .byte_len = end - pos, .width = 2 };
@@ -800,7 +802,7 @@ pub fn nextCluster(text: []const u8, pos: usize) Cluster {
             const mlen = utf8CharLen(text, end);
             if (mlen == 1) break;
             const mcp = std.unicode.utf8Decode(text[end .. end + mlen]) catch break;
-            if (charWidth(mcp) != 0) break;
+            if (charWidth(mcp) != 0 or (mcp >= 0x80 and mcp <= 0x9f)) break;
             end += mlen;
         }
         return .{ .byte_len = end - pos, .width = 1 };
@@ -810,7 +812,7 @@ pub fn nextCluster(text: []const u8, pos: usize) Cluster {
     const cp = std.unicode.utf8Decode(text[pos .. pos + clen]) catch return .{ .byte_len = 1, .width = 1 };
     if (thai.isThaiOrLao(cp)) {
         const n = thai.clusterLen(text, pos);
-        var cols: u2 = 0;
+        var cols: u16 = 0;
         var i = pos;
         while (i < pos + n) {
             const l = utf8CharLen(text, i);
@@ -892,18 +894,34 @@ pub fn nextCluster(text: []const u8, pos: usize) Cluster {
 /// split a Thai syllable or a combining sequence.
 pub fn prevCluster(text: []const u8, pos: usize) usize {
     if (pos == 0) return 0;
-    var start = @min(pos, text.len);
+    const end = @min(pos, text.len);
+    // Find a safe ASCII boundary to resync on, so forward cluster scanning
+    // starts at a real cluster start rather than inside a combining sequence.
+    var start: usize = 0;
+    var k = if (end > 0) end - 1 else 0;
     var steps: usize = 0;
-    while (start > 0 and steps < 16) {
-        const cand = utf8PrevChar(text, start);
-        // Keep walking back while the candidate cluster reaches `pos`: a
-        // combining mark scanned on its own also reaches `pos`, and its base
-        // must be included in the same backward step.
-        if (cand + nextCluster(text, cand).byte_len < pos) break;
-        start = cand;
-        steps += 1;
+    while (k > 0 and steps < 64) : (steps += 1) {
+        k -= 1;
+        if (text[k] == ' ' or text[k] == '\t' or text[k] == '\n' or text[k] == '\r') {
+            start = k + 1;
+            break;
+        }
     }
-    return start;
+    if (start == 0 and end > 256) start = end - 256;
+    while (start < end) {
+        const cl = nextCluster(text, start);
+        if (cl.width > 0 or cl.byte_len == 0) break;
+        start += cl.byte_len; // orphan leading marks
+    }
+    var cur = start;
+    var last = start;
+    while (cur < end and cur < pos) {
+        const cl = nextCluster(text, cur);
+        if (cl.byte_len == 0) break;
+        last = cur;
+        cur += cl.byte_len;
+    }
+    return if (cur >= pos) last else start;
 }
 
 /// Total terminal column width of a plain UTF-8 string.
@@ -1196,4 +1214,17 @@ test "ZISH_CODEPOINT_WIDTHS overrides SARA AM display width" {
     try std.testing.expectEqual(@as(usize, 3), displayWidth("กำ"));
     setWidthOverrides("bad,U+0E33=9"); // malformed entries ignored
     try std.testing.expectEqual(@as(u2, 1), charWidth(0x0E33));
+}
+
+test "prevCluster is the exact inverse of nextCluster on complex clusters (#156)" {
+    for ([_][]const u8{ "กี้", "a\u{0301}\u{0302}", "👨‍👩‍👧", "🏳️‍🌈", "1️⃣", "เกาะ", "เกราะ", "กๆๆๆ", "🇹🇭🇺", "hello กี้ world" }) |s| {
+        var pos: usize = 0;
+        while (pos < s.len) {
+            const cl = nextCluster(s, pos);
+            try std.testing.expectEqual(pos, prevCluster(s, pos + cl.byte_len));
+            pos += cl.byte_len;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 12), nextCluster("เกาะ", 0).byte_len);
+    try std.testing.expectEqual(@as(u16, 4), nextCluster("เกาะ", 0).width);
 }
