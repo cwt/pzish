@@ -126,6 +126,7 @@ pub const Lexer = struct {
     column: u32,
     state: State,
     test_bracket_depth: usize = 0, // inside [[ ... ]], (( is grouping, not arith command
+    test_paren_depth: usize = 0, // grouping parens inside [[ ... ]] (#167)
     test_pattern_rhs: bool = false, // after ==/!=/=~ inside [[ ]]: read RHS as one word
 
     // token building
@@ -650,10 +651,12 @@ pub const Lexer = struct {
                             // C-style `for ((;;))` header; "( (" stays a subshell.
                             if (self.peekN(1) == @as(u8, '(') and self.test_bracket_depth == 0)
                                 return self.scanArithCommandHeader();
+                            if (self.test_bracket_depth > 0) self.test_paren_depth += 1;
                             _ = self.advance();
                             return self.makeTokenValue(.LeftParen, "(");
                         },
                         ')' => {
+                            if (self.test_paren_depth > 0) self.test_paren_depth -= 1;
                             _ = self.advance();
                             return self.makeTokenValue(.RightParen, ")");
                         },
@@ -736,6 +739,7 @@ pub const Lexer = struct {
                                 _ = self.advance();
                                 _ = self.advance();
                                 if (self.test_bracket_depth > 0) self.test_bracket_depth -= 1;
+                                self.test_paren_depth = 0;
                                 self.test_pattern_rhs = false;
                                 return self.makeTokenValue(.TestClose, "]]");
                             }
@@ -1483,6 +1487,16 @@ pub const Lexer = struct {
                         return self.makeToken(.Word);
                     }
                     const tc = c.?;
+                    if (tc == ')' and self.test_paren_depth > 0) {
+                        // Closing a grouping paren inside [[ ... ]]: end the
+                        // pattern RHS, emit any accumulated word text, then let
+                        // .normal emit the ')' operator (#167).
+                        self.test_pattern_rhs = false;
+                        self.state = .normal;
+                        if (!self.use_buf and self.pos > self.token_start) return self.makeToken(.Word);
+                        if (self.use_buf and self.buf_len > 0) return self.makeToken(.Word);
+                        continue;
+                    }
                     if (tc == ' ' or tc == '\t' or tc == '\n' or
                         (tc == ']' and self.peekN(1) == @as(u8, ']')) or
                         ((tc == '&' or tc == '|') and self.peekN(1) == tc))
@@ -1546,6 +1560,7 @@ pub const Lexer = struct {
                     }
                     if (tc == '$' and self.peekN(1) == @as(u8, '\'')) {
                         if (!self.use_buf) self.switchToBuf();
+                        self.bufAppend(QUOTE_BEGIN);
                         _ = self.advance(); // $
                         _ = self.advance(); // '
                         while (self.peek()) |qc| {
@@ -1560,15 +1575,22 @@ pub const Lexer = struct {
                                     if (eb >= LIT_DOLLAR and eb <= LIT_CTRL) {
                                         self.bufAppend(LIT_CTRL);
                                         self.bufAppend(eb + 0x40);
+                                    } else if (eb == '$') {
+                                        self.bufAppend(LIT_DOLLAR);
+                                    } else if (eb == '`') {
+                                        self.bufAppend(LIT_BACKTICK);
                                     } else self.bufAppend(eb);
                                 }
                                 var k: usize = 0;
                                 while (k < esc.len) : (k += 1) _ = self.advance();
                                 continue;
                             }
-                            self.bufAppend(qc);
+                            if (qc == '$') self.bufAppend(LIT_DOLLAR)
+                            else if (qc == '`') self.bufAppend(LIT_BACKTICK)
+                            else self.bufAppend(qc);
                             _ = self.advance();
                         }
+                        self.bufAppend(QUOTE_END);
                         continue;
                     }
                     if (tc == '\'') {
@@ -1578,7 +1600,10 @@ pub const Lexer = struct {
                         while (self.peek()) |qc| {
                             _ = self.advance();
                             if (qc == '\'') break;
-                            self.bufAppend(qc);
+                            // Single quotes never expand `$` or backticks (#167).
+                            if (qc == '$') self.bufAppend(LIT_DOLLAR)
+                            else if (qc == '`') self.bufAppend(LIT_BACKTICK)
+                            else self.bufAppend(qc);
                         }
                         self.bufAppend(QUOTE_END);
                         continue;
@@ -1594,15 +1619,21 @@ pub const Lexer = struct {
                             }
                             if (qc == '\\') {
                                 if (self.peekN(1)) |nx| {
-                                    if (nx == '$' or nx == '`' or nx == '"' or nx == '\\') {
+                                    if (nx == '$' or nx == '`') {
+                                        self.bufAppend(if (nx == '$') LIT_DOLLAR else LIT_BACKTICK);
+                                    } else if (nx == '"' or nx == '\\') {
                                         self.bufAppend(nx);
-                                        _ = self.advance();
-                                        _ = self.advance();
-                                        continue;
+                                    } else {
+                                        self.bufAppend('\\');
+                                        self.bufAppend(nx);
                                     }
+                                    _ = self.advance();
+                                    _ = self.advance();
+                                    continue;
                                 }
                             }
-                            if (qc == '$' or qc == '`') self.bufAppend(LIT_DOLLAR) else self.bufAppend(qc);
+                            // Unescaped `$` and backticks expand inside "..." (#167).
+                            self.bufAppend(qc);
                             _ = self.advance();
                         }
                         self.bufAppend(QUOTE_END);
@@ -1611,7 +1642,9 @@ pub const Lexer = struct {
                     if (tc == '\\') {
                         if (self.peekN(1)) |nx| {
                             if (!self.use_buf) self.switchToBuf();
-                            if (nx == '$' or nx == '`') self.bufAppend(if (nx == '$') LIT_DOLLAR else LIT_BACKTICK) else self.bufAppend(nx);
+                            self.bufAppend(QUOTE_BEGIN);
+                            self.bufAppend(if (nx == '$') LIT_DOLLAR else if (nx == '`') LIT_BACKTICK else nx);
+                            self.bufAppend(QUOTE_END);
                             _ = self.advance();
                             _ = self.advance();
                             continue;

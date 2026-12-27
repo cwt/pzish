@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash '[[ ]] RHS quoting, expansion, and grouping (#167)' \
+    'v=hello; [[ hello == "$v" ]] && echo a || echo A; [[ "\$v" == "\$v" ]] && echo b || echo B; [[ hello == '\''$v'\'' ]] && echo c || echo C; [[ ab == $'\''*'\'' ]] && echo d || echo D; [[ ab == \* ]] && echo e || echo E; [[ (foo == foo) ]] && echo f || echo F; [[ ! (a == b) ]] && echo g || echo G'
 same_as_bash 'failed stdout redirect flushes no stale bytes and fails command (#165)' \
     'echo hi >/dev/full; echo after=$?; exec 7</dev/null; echo hi >&7; echo after2=$?'
 expect 'expanded heredoc and herestring leave no temp files (#150)' $'hello X\nhere X\nok' 0 \
