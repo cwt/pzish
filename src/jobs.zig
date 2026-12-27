@@ -106,9 +106,13 @@ pub const Job = struct {
 
     /// Check if any process in job is stopped
     pub fn isStopped(self: *const Job) bool {
+        if (self.processes.items.len == 0) return false;
+        // Multi-stage pipelines stop as a group: wait until every stage has
+        // either stopped or completed so no stale SIGTSTP is left queued (#161).
         for (self.processes.items) |proc| {
-            if (proc.stopped and !proc.completed) return true;
+            if (!proc.stopped and !proc.completed) return false;
         }
+        for (self.processes.items) |proc| if (proc.stopped) return true;
         return false;
     }
 

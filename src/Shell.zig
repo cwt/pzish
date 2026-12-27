@@ -63,10 +63,14 @@ var global_shell: @TypeOf(@as(?*Shell, null)) = null;
 
 /// Signal number delivered to the shell, recorded by the async-signal-safe
 /// handler and consumed at the next statement boundary.
-var pending_trap_signal: u8 = 0;
+// Bitmask of pending async signals so concurrent USR1/USR2 cannot overwrite
+// each other (#161). All operations are async-signal-safe atomics.
+var pending_trap_mask: [4]u32 = @splat(0);
 
 fn trapSignalHandler(sig: posix.SIG) callconv(.c) void {
-    @atomicStore(u8, &pending_trap_signal, @intCast(@intFromEnum(sig)), .monotonic);
+    const num = @intFromEnum(sig);
+    if (num == 0 or num >= 128) return;
+    _ = @atomicRmw(u32, &pending_trap_mask[num / 32], .Or, @as(u32, 1) << @intCast(num % 32), .monotonic);
 }
 
 /// Install/ignore/reset the OS disposition for a real signal. Pseudo-signals
@@ -74,8 +78,21 @@ fn trapSignalHandler(sig: posix.SIG) callconv(.c) void {
 pub fn installSignalDisposition(sig: TrapTable.Signal, cmd: ?[]const u8) void {
     const num: u8 = @intFromEnum(sig);
     if (num == 0 or num >= 250) return;
+    // In an interactive job-control shell, resetting a trap must not restore
+    // SIG_DFL for job-control signals (bash keeps them ignored so `trap - INT`
+    // does not kill the interactive shell) (#161).
+    const interactive_jc = if (@atomicLoad(?*Shell, &global_shell, .acquire)) |sh|
+        sh.job_control
+    else
+        false;
+    const keep_ignored = interactive_jc and
+        (num == @intFromEnum(posix.SIG.INT) or num == @intFromEnum(posix.SIG.QUIT) or
+        num == @intFromEnum(posix.SIG.TSTP) or num == @intFromEnum(posix.SIG.TTIN) or
+        num == @intFromEnum(posix.SIG.TTOU));
     const handler_kind: @TypeOf(posix.SIG.IGN) = if (cmd) |c|
         (if (c.len == 0) posix.SIG.IGN else trapSignalHandler)
+    else if (keep_ignored)
+        posix.SIG.IGN
     else
         posix.SIG.DFL;
     const act = posix.Sigaction{
@@ -1777,10 +1794,16 @@ pub fn executeTrap(self: *Shell, sig: TrapTable.Signal) void {
 
 /// Deliver any signal recorded by the async-signal-safe handler at a safe point.
 pub fn consumePendingTrap(self: *Shell) void {
-    const num = @atomicRmw(u8, &pending_trap_signal, .Xchg, 0, .monotonic);
-    if (num == 0) return;
-    const sig: TrapTable.Signal = @enumFromInt(num);
-    self.executeTrap(sig);
+    for (&pending_trap_mask, 0..) |*word, wi| {
+        const bits = @atomicRmw(u32, word, .Xchg, 0, .monotonic);
+        if (bits == 0) continue;
+        for (0..32) |bit| {
+            if ((bits & (@as(u32, 1) << @intCast(bit))) != 0) {
+                const num = wi * 32 + bit;
+                if (num > 0 and num < 128) self.executeTrap(@enumFromInt(num));
+            }
+        }
+    }
 }
 
 /// Run EXIT trap (call before shell exits)

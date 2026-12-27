@@ -3286,6 +3286,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
     // set trap for each signal
     for (args[cmd_start + 1 ..]) |sig_name| {
         if (TrapTable.Signal.fromName(sig_name)) |sig| {
+            if (sig == .KILL or sig == .STOP) continue; // uncatchable (#161)
             try shell.traps.set(shell.allocator, sig, cmd);
             Shell.installSignalDisposition(sig, cmd);
         } else {
