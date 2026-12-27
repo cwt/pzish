@@ -939,9 +939,17 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
             prefix[i].old_val = val_ptr.*;
             val_ptr.* = expanded;
         } else {
-            const name_copy = shell.allocator.dupe(u8, name) catch continue;
+            const name_copy = shell.allocator.dupe(u8, name) catch {
+                if (prefix[i].tmp_owned) shell.allocator.free(expanded);
+                prefix[i].tmp_val = "";
+                prefix[i].tmp_owned = false;
+                continue;
+            };
             shell.variables.put(name_copy, expanded) catch {
                 shell.allocator.free(name_copy);
+                if (prefix[i].tmp_owned) shell.allocator.free(expanded);
+                prefix[i].tmp_val = "";
+                prefix[i].tmp_owned = false;
                 continue;
             };
         }
@@ -949,7 +957,9 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
 
     // cleanup: restore or remove prefix vars after command.
     // Iterate in REVERSE so duplicate names (A=1 A=2 cmd) restore innermost
-    // first and each allocation is freed exactly once.
+    // first. Ownership of `tmp_val` lives in the variables map once inserted:
+    // the callee may reassign or unset it, so free whatever the map holds now
+    // instead of freeing `tmp_val` separately (#147).
     defer {
         var i = n_prefix;
         while (i > 0) {
@@ -961,14 +971,18 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
                 if (shell.exported.fetchRemove(p.name)) |kv| shell.allocator.free(kv.key);
             }
             if (p.had_old) {
-                if (shell.variables.getPtr(p.name)) |val_ptr| val_ptr.* = p.old_val;
-                if (p.tmp_owned) shell.allocator.free(p.tmp_val);
-            } else {
-                if (shell.variables.fetchRemove(p.name)) |kv| {
-                    shell.allocator.free(kv.key);
-                    if (p.tmp_owned or kv.value.ptr != p.tmp_val.ptr)
-                        shell.allocator.free(kv.value);
+                if (shell.variables.getPtr(p.name)) |val_ptr| {
+                    if (p.tmp_owned or val_ptr.*.ptr != p.tmp_val.ptr)
+                        shell.allocator.free(val_ptr.*);
+                    val_ptr.* = p.old_val;
+                } else {
+                    const name_copy = shell.allocator.dupe(u8, p.name) catch continue;
+                    shell.variables.put(name_copy, p.old_val) catch shell.allocator.free(name_copy);
                 }
+            } else if (shell.variables.fetchRemove(p.name)) |kv| {
+                shell.allocator.free(kv.key);
+                if (p.tmp_owned or kv.value.ptr != p.tmp_val.ptr)
+                    shell.allocator.free(kv.value);
             }
         }
     }
