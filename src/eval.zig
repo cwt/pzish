@@ -2966,8 +2966,11 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     }
 
     // regular scalar assignment
+    shell.last_cmdsubst_status = null;
     const expanded_value = try shell.expandVariables(value);
     defer shell.allocator.free(expanded_value);
+    const subst_status = shell.last_cmdsubst_status orelse 0;
+    shell.last_cmdsubst_status = null;
 
     const new_value: []u8 = if (is_append) blk: {
         const old = shell.variables.get(name) orelse "";
@@ -2978,7 +2981,7 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (shell.variables.getPtr(name)) |value_ptr| {
         shell.allocator.free(value_ptr.*);
         value_ptr.* = final_value;
-        return 0;
+        return subst_status;
     }
 
     // appending to an unset variable is a plain assignment
@@ -2986,7 +2989,7 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     errdefer shell.allocator.free(name_copy);
     errdefer shell.allocator.free(final_value);
     try shell.variables.put(name_copy, final_value);
-    return 0;
+    return subst_status;
 }
 
 pub fn evaluateIf(shell: *Shell, node: *const ast.AstNode) !u8 {

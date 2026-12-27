@@ -1176,9 +1176,9 @@ pub fn executeCommandAndCapture(sh: *Shell, command: []const u8) ![]const u8 {
         return sh.allocator.dupe(u8, cwd);
     }
 
-    return captureInternal(sh, trimmed_cmd) catch
-        executeExternalAndCapture(sh, trimmed_cmd) catch
-        sh.allocator.dupe(u8, "");
+    const cap = try captureForked(sh, trimmed_cmd);
+    sh.last_cmdsubst_status = cap.status;
+    return cap.output;
 }
 
 /// An unlinked O_EXCL temp file for capturing command output. A regular file
@@ -1205,48 +1205,43 @@ pub fn createCaptureFile() !compat.posix.fd_t {
     }
 }
 
-/// Run a command through pzish's own evaluator with stdout captured, returning
-/// the output. stdout is restored afterwards.
-///
-/// The capture sink is an unlinked temp file, not a pipe. This is the whole
-/// point: a regular file never blocks on `write`, so a command emitting more
-/// than a pipe buffer (64 KiB) cannot deadlock — which a pipe would, because
-/// `executeCommand` runs the command and `waitpid`s for it on this same
-/// thread, with nothing draining the pipe until after it returns. Draining the
-/// pipe on a background thread would make the shell briefly multi-threaded while
-/// it `fork`s to exec — a latent deadlock (a child inheriting a mutex the
-/// vanished reader thread held). No thread means the bug class cannot occur.
-///
-/// The file is created O_EXCL with a random name and unlinked immediately, so
-/// there is no on-disk artifact and no symlink/TOCTOU window: after the create
-/// only our fd reaches the inode. It costs no more than the pipe+thread it
-/// replaces — an unlinked tmpfs file versus a `clone` per substitution.
-fn captureInternal(sh: *Shell, command: []const u8) ![]const u8 {
+/// Run a command through pzish's own evaluator in a FORKED subshell with
+/// stdout captured. Forking is what makes `$(...)` isolated (variable, cwd,
+/// function and option changes stay in the child) and preserves its exit status
+/// for `$?` and `set -e` (#169). The capture sink is an unlinked O_EXCL temp
+/// file, so large output cannot deadlock a single-threaded reader.
+fn captureForked(sh: *Shell, command: []const u8) !struct { output: []const u8, status: u8 } {
     const capfd = try createCaptureFile();
     defer compat.posix.close(capfd);
 
-    // Park the backup at fd >= 10 with CLOEXEC (like the redirect backups in
-    // eval.zig): a plain dup() lands at fd 3, where a user redirect `3>file`
-    // inside the captured command would clobber it, and a non-CLOEXEC backup
-    // of the terminal would leak into every child the capture spawns.
-    const stdout_backup = try compat.posix.dupHighCloexec(compat.posix.STDOUT_FILENO);
-    defer compat.posix.close(stdout_backup);
-
-    // Flush pending buffered stdout before swapping the fd so it lands on the
-    // terminal, not in the capture.
-    sh.stdout().flush() catch {};
-    try compat.posix.dup2(capfd, compat.posix.STDOUT_FILENO);
-
-    // executeCommand, not executeCommandInternal: it owns heredoc
-    // preprocessing, so "$(cat <<'EOF' ... EOF)" (the git commit -m idiom)
-    // gets its body instead of running each body line as a command.
-    _ = sh.executeCommand(command) catch {};
+    // Flush pending buffered stdout before forking so it lands on the parent's
+    // terminal rather than being duplicated into the capture.
     sh.stdout().flush() catch {};
 
-    // Restore stdout, then read the capture back from the start.
-    compat.posix.dup2(stdout_backup, compat.posix.STDOUT_FILENO) catch {};
+    const pid = try compat.posix.fork();
+    if (pid == 0) {
+        var child_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        sh.allocator = child_arena.allocator();
+        @import("jobs.zig").resetChildSignals();
+        compat.posix.dup2(capfd, compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
+        if (capfd != compat.posix.STDOUT_FILENO) compat.posix.close(capfd);
+        const status: u8 = sh.executeCommand(command) catch |err| blk: {
+            if (err == error.ParameterNotSet or err == error.UnboundVariable) break :blk @as(u8, 127);
+            break :blk @as(u8, 1);
+        };
+        sh.stdout().flush() catch {};
+        compat.posix.exit(status);
+    }
+
+    const w = compat.posix.waitpid(pid, 0);
+    const status: u8 = if (compat.posix.W.IFEXITED(w.status))
+        compat.posix.W.EXITSTATUS(w.status)
+    else if (compat.posix.W.IFSIGNALED(w.status))
+        @truncate(128 + @as(u32, @intCast(@intFromEnum(compat.posix.W.TERMSIG(w.status)))))
+    else
+        1;
+
     _ = compat.posix.lseek(capfd, 0, 0) catch return error.SeekFailed; // SEEK_SET
-
     var buffer: std.ArrayListUnmanaged(u8) = .empty;
     errdefer buffer.deinit(sh.allocator);
     var tmp: [4096]u8 = undefined;
@@ -1255,16 +1250,5 @@ fn captureInternal(sh: *Shell, command: []const u8) ![]const u8 {
         if (n == 0) break;
         try buffer.appendSlice(sh.allocator, tmp[0..n]);
     }
-    return buffer.toOwnedSlice(sh.allocator);
-}
-
-fn executeExternalAndCapture(sh: *Shell, command: []const u8) ![]const u8 {
-    // Execute external command and capture output
-    const result = try std.process.run(sh.allocator, compat.io(), .{
-        .argv = &[_][]const u8{ "/bin/sh", "-c", command },
-        .stdout_limit = .limited(4096),
-    });
-    defer sh.allocator.free(result.stderr);
-
-    return result.stdout; // caller owns this memory
+    return .{ .output = try buffer.toOwnedSlice(sh.allocator), .status = status };
 }

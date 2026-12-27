@@ -234,6 +234,9 @@ alias_lines: std.StringHashMap(AliasOrigin), // where each alias was defined
 current_cmd_line: u32 = 0,
 current_cmd_seq: u32 = 0,
 command_skip: usize = 1, // how many leading args eval strips for `command`
+/// Exit status of the most recent $(...)/`...` command substitution, consumed
+/// by the enclosing assignment so `x=$(exit 5)` sets `$?` to 5 (#169).
+last_cmdsubst_status: ?u8 = null,
 variables: std.StringHashMap([]const u8),
 // Names that are EXPORTED to child processes. A plain assignment (`x=1`) sets a
 // shell-local variable that must NOT reach children; only `export`ed names and
