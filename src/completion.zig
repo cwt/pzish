@@ -60,6 +60,8 @@ pub const CompletionState = struct {
     menu_lines: usize = 0,
     displayed: bool = false,
     skip_next_slash: bool = false,
+    /// True for history menu (insert full command unescaped) (#164)
+    raw: bool = false,
 
     pub fn init() CompletionState {
         return .{
@@ -173,8 +175,8 @@ fn escapeForShell(allocator: std.mem.Allocator, input: []const u8) ![]const u8 {
     // O(1) lookup table for chars needing escape (comptime generated)
     const escape_table: [256]bool = comptime blk: {
         var table: [256]bool = @splat(false);
-        // space, tab, newline, carriage return
-        for (" \t\n\r") |c| table[c] = true;
+        // space, tab, carriage return (newline handled separately)
+        for (" \t\r") |c| table[c] = true;
         // quotes and backslash
         for ("'\"\\") |c| table[c] = true;
         // brackets and braces
@@ -189,7 +191,8 @@ fn escapeForShell(allocator: std.mem.Allocator, input: []const u8) ![]const u8 {
     // count escapes needed - O(n) with O(1) lookup
     var escape_count: usize = 0;
     for (input) |c| {
-        if (escape_table[c]) escape_count += 1;
+        if (c == '\n' or c == '\r') escape_count += 2
+        else if (escape_table[c]) escape_count += 1;
     }
 
     if (escape_count == 0) return allocator.dupe(u8, input);
@@ -198,12 +201,23 @@ fn escapeForShell(allocator: std.mem.Allocator, input: []const u8) ![]const u8 {
     const result = try allocator.alloc(u8, input.len + escape_count);
     var i: usize = 0;
     for (input) |c| {
-        if (escape_table[c]) {
-            result[i] = '\\';
+        if (c == '\n' or c == '\r') {
+            // A backslash-newline would become a line continuation (deleted by
+            // the lexer). Single-quote the control byte to keep it literal (#164).
+            result[i] = '\'';
+            i += 1;
+            result[i] = c;
+            i += 1;
+            result[i] = '\'';
+            i += 1;
+        } else {
+            if (escape_table[c]) {
+                result[i] = '\\';
+                i += 1;
+            }
+            result[i] = c;
             i += 1;
         }
-        result[i] = c;
-        i += 1;
     }
     return result;
 }
@@ -1436,26 +1450,41 @@ fn tryNpmScriptCompletion(self: *Shell, pattern: []const u8, word_result: WordRe
         matches.deinit(self.allocator);
     }
 
-    // Parse keys within the scripts object
+    // Parse key/value pairs within the scripts object, skipping values so
+    // their strings/commas/braces cannot be mistaken for script names (#164).
     var pos = brace_start + 1;
     var depth: i32 = 1;
     while (pos < text.len and depth > 0) {
-        if (text[pos] == '{') {
+        const c = text[pos];
+        if (c == '{') {
             depth += 1;
             pos += 1;
-        } else if (text[pos] == '}') {
+        } else if (c == '}') {
             depth -= 1;
             pos += 1;
-        } else if (text[pos] == '"' and depth == 1) {
-            // this should be a key
+        } else if (c == '"' and depth == 1) {
             const key_start = pos + 1;
-            const key_end = std.mem.indexOfScalarPos(u8, text, key_start, '"') orelse break;
+            var key_end = key_start;
+            while (key_end < text.len and text[key_end] != '"') : (key_end += 1) {
+                if (text[key_end] == '\\' and key_end + 1 < text.len) key_end += 1;
+            }
             const key = text[key_start..key_end];
-            pos = key_end + 1;
+            pos = if (key_end < text.len) key_end + 1 else key_end;
 
-            // skip past ": "value"
-            const colon = std.mem.indexOfScalarPos(u8, text, pos, ':') orelse break;
-            pos = colon + 1;
+            // skip whitespace and ':' before the value
+            while (pos < text.len and (text[pos] == ' ' or text[pos] == '\t' or text[pos] == '\n')) pos += 1;
+            if (pos < text.len and text[pos] == ':') pos += 1;
+            while (pos < text.len and (text[pos] == ' ' or text[pos] == '\t' or text[pos] == '\n')) pos += 1;
+
+            if (pos < text.len and text[pos] == '"') {
+                pos += 1;
+                while (pos < text.len and text[pos] != '"') : (pos += 1) {
+                    if (text[pos] == '\\' and pos + 1 < text.len) pos += 1;
+                }
+                if (pos < text.len) pos += 1;
+            } else {
+                while (pos < text.len and text[pos] != ',' and text[pos] != '}') pos += 1;
+            }
 
             if (key.len > 0 and std.mem.startsWith(u8, key, pattern)) {
                 const owned = try self.allocator.dupe(u8, key);
@@ -1715,7 +1744,8 @@ fn tryHistoryCompletion(self: *Shell, current_input: []const u8) !bool {
         appended += 1;
     }
     self.completion.mode = true;
-    self.completion.index = 0;
+    self.completion.index = matches.items.len; // first Tab selects match 0 (#164)
+    self.completion.raw = true; // history lines are commands, not shell words (#164)
     self.completion.word_start = 0;
     self.completion.word_end = @intCast(self.edit_buf.len);
     self.completion.original_len = self.edit_buf.len;
@@ -2329,7 +2359,8 @@ fn showFlagCompletionsWithDesc(self: *Shell, matches: *std.ArrayList([]const u8)
         appended += 1;
     }
     self.completion.mode = true;
-    self.completion.index = 0;
+    self.completion.index = matches.items.len; // first Tab selects match 0 (#164)
+    self.completion.raw = false;
     self.completion.word_start = word_result.start;
     self.completion.word_end = word_result.end;
     self.completion.original_len = self.edit_buf.len;
@@ -2635,6 +2666,7 @@ fn showCompletionMatches(self: *Shell, matches: *std.ArrayList([]const u8), word
 
     self.completion.mode = true;
     self.completion.index = self.completion.matches.items.len;
+    self.completion.raw = false;
     self.completion.word_start = word_result.start;
     self.completion.word_end = word_result.end;
     self.completion.original_len = self.edit_buf.len;
@@ -2748,12 +2780,16 @@ fn applyCompletion(self: *Shell, pattern_len: usize) !void {
     const comp_str = match[pattern_len..];
 
     // escape special characters for shell
-    const escaped = escapeForShell(self.allocator, comp_str) catch return;
-    defer self.allocator.free(escaped);
+    const escaped = if (self.completion.raw)
+        self.allocator.dupe(u8, comp_str)
+    else
+        escapeForShell(self.allocator, comp_str);
+    const escaped_str = escaped catch return;
+    defer self.allocator.free(escaped_str);
 
     self.edit_buf.len = @intCast(self.completion.original_len);
     self.edit_buf.cursor = @intCast(self.completion.word_end);
-    _ = self.edit_buf.insertSlice(escaped);
+    _ = self.edit_buf.insertSlice(escaped_str);
 
     // log accepted completion for training data
     const pattern = match[0..pattern_len];
@@ -3391,4 +3427,11 @@ test "commonPrefixLen snaps to UTF-8 character boundary" {
     try std.testing.expectEqual(@as(usize, 3), commonPrefixLen(&.{ "กข", "กค" }));
     try std.testing.expectEqual(@as(usize, 0), commonPrefixLen(&.{ "ก", "ข" }));
     try std.testing.expectEqual(@as(usize, 2), commonPrefixLen(&.{ "abc", "abd" }));
+}
+
+test "escapeForShell keeps newlines literal instead of line continuations (#164)" {
+    const alloc = std.testing.allocator;
+    const escaped = try escapeForShell(alloc, "a\nb");
+    defer alloc.free(escaped);
+    try std.testing.expectEqualStrings("a'\n'b", escaped);
 }
