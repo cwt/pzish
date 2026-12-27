@@ -262,6 +262,8 @@ local_scopes: std.ArrayList(std.ArrayList(SavedLocal)) = .empty,
 // Heredoc temp files (/tmp/zish_heredoc_*) created while processing a command,
 // deleted when that top-level executeCommand call returns so they don't leak.
 heredoc_temps: std.ArrayList([]const u8) = .empty,
+/// pushd/popd directory stack, owned by this Shell instance (#153)
+dir_stack: std.ArrayList([]const u8) = .empty,
 
 // shell options (set -e, -u, -x, -o pipefail, -f/noglob)
 opt_errexit: bool = false, // -e: exit on error
@@ -622,6 +624,8 @@ pub fn deinit(self: *Shell) void {
     self.local_scopes.deinit(self.allocator);
     for (self.heredoc_temps.items) |p| self.allocator.free(p);
     self.heredoc_temps.deinit(self.allocator);
+    for (self.dir_stack.items) |p| self.allocator.free(p);
+    self.dir_stack.deinit(self.allocator);
     for (self.proc_subst_fds, 0..) |fd, i| {
         if (fd >= 0) compat.posix.close(fd);
         if (self.proc_subst_paths[i]) |p| {
@@ -630,7 +634,6 @@ pub fn deinit(self: *Shell) void {
         }
     }
     if (self.log_file) |file| file.close(compat.io());
-    builtins.deinitDirStack(self.allocator);
 
     // Null out global pointer BEFORE freeing — prevents signal handler
     // from dereferencing freed memory if SIGWINCH arrives during shutdown.

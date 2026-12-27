@@ -7,11 +7,14 @@ const posix = compat.posix;
 
 const CryptoContext = crypto_mod.CryptoContext;
 
-// log entry header (unencrypted; extern struct, 40 bytes on 64-bit targets due to u64 alignment padding)
+// log entry header (unencrypted). Wire format is a fixed 40-byte LE layout,
+// byte-compatible with the former 64-bit extern struct but identical on 32-bit
+// and big-endian targets (#154).
 const MAGIC = "ZENT"; // pzish entry
 const VERSION: u8 = 1;
+pub const HEADER_SIZE = 40;
 
-pub const EntryHeader = extern struct {
+pub const EntryHeader = struct {
     magic: [4]u8,
     version: u8,
     reserved: u8,
@@ -19,7 +22,30 @@ pub const EntryHeader = extern struct {
     instance: u8,
     sequence: u64,
     timestamp: u64,
-    padding: [6]u8,
+
+    pub fn toBytes(self: EntryHeader) [HEADER_SIZE]u8 {
+        var buf = std.mem.zeroes([HEADER_SIZE]u8);
+        @memcpy(buf[0..4], &self.magic);
+        buf[4] = self.version;
+        buf[5] = self.reserved;
+        std.mem.writeInt(u16, buf[6..8], self.entry_len, .little);
+        buf[8] = self.instance;
+        std.mem.writeInt(u64, buf[16..24], self.sequence, .little);
+        std.mem.writeInt(u64, buf[24..32], self.timestamp, .little);
+        return buf;
+    }
+
+    pub fn fromBytes(buf: [HEADER_SIZE]u8) EntryHeader {
+        return .{
+            .magic = buf[0..4].*,
+            .version = buf[4],
+            .reserved = buf[5],
+            .entry_len = std.mem.readInt(u16, buf[6..8], .little),
+            .instance = buf[8],
+            .sequence = std.mem.readInt(u64, buf[16..24], .little),
+            .timestamp = std.mem.readInt(u64, buf[24..32], .little),
+        };
+    }
 
     pub fn validate(self: EntryHeader) !void {
         if (!std.mem.eql(u8, &self.magic, MAGIC)) {
@@ -109,6 +135,7 @@ pub const EntryData = struct {
         if (pos + command_len + 4 > data.len) return error.InvalidEntryData;
 
         const command = try allocator.dupe(u8, data[pos .. pos + command_len]);
+        errdefer allocator.free(command);
         pos += command_len;
 
         const exit_code = data[pos];
@@ -180,8 +207,7 @@ pub const LogWriter = struct {
         header.entry_len = 0; // placeholder
         header.instance = self.instance_id;
         header.sequence = self.sequence;
-        header.timestamp = if (entry.timestamp > 0) entry.timestamp else @intCast(compat.timestamp());
-        header.padding = @splat(0);
+        header.timestamp = if (entry.timestamp > 0) entry.timestamp else @intCast(@max(0, @min(compat.timestamp(), std.math.maxInt(u64))));
 
         // AAD from metadata fields (shared owner: EntryHeader.aad())
         const aad_buf = header.aad();
@@ -209,10 +235,10 @@ pub const LogWriter = struct {
         // write data loss). With O_APPEND the kernel does
         // seek-to-end + write as one atomic step, and a single write of a small
         // (<PIPE_BUF) record is not interleaved with other appenders.
-        const header_bytes = std.mem.asBytes(&header);
+        const header_bytes = header.toBytes();
         const record = try self.allocator.alloc(u8, header_bytes.len + encrypted.len);
         defer self.allocator.free(record);
-        @memcpy(record[0..header_bytes.len], header_bytes);
+        @memcpy(record[0..header_bytes.len], &header_bytes);
         @memcpy(record[header_bytes.len..], encrypted);
 
         const fd = try compat.posix.open(log_path, .{
@@ -343,30 +369,34 @@ pub const LogReader = struct {
         defer file.close(compat.io());
 
         var pos: u64 = start_offset;
+        var valid_end: u64 = start_offset;
 
         while (true) {
-            // read header
-            var header: EntryHeader = undefined;
-            const header_bytes = std.mem.asBytes(&header);
-            const n = file.readPositionalAll(compat.io(), header_bytes, pos) catch |err| {
+            // read header into a local buffer; only advance `pos` once the
+            // whole record is valid so a truncated tail cannot corrupt the
+            // committed end_offset (#154).
+            var header_bytes: [HEADER_SIZE]u8 = undefined;
+            const n = file.readPositionalAll(compat.io(), &header_bytes, pos) catch |err| {
                 if (err == error.EndOfStream) break;
                 return err;
             };
-            pos += n;
-
-            if (n == 0) break; // eof
-            if (n < @sizeOf(EntryHeader)) break; // truncated file
-
-            // validate header
+            if (n < HEADER_SIZE) break; // eof or truncated header
+            const header = EntryHeader.fromBytes(header_bytes);
             header.validate() catch break; // corrupted/old format
+            if (header.entry_len > 1024 * 1024) break; // implausible record
+            const record_end = pos + HEADER_SIZE + header.entry_len;
 
             // read encrypted data
             const encrypted = try self.allocator.alloc(u8, header.entry_len);
             defer self.allocator.free(encrypted);
 
-            const data_read = try file.readPositionalAll(compat.io(), encrypted, pos);
-            pos += data_read;
+            const data_read = file.readPositionalAll(compat.io(), encrypted, pos + HEADER_SIZE) catch |err| {
+                if (err == error.EndOfStream) break;
+                return err;
+            };
             if (data_read < header.entry_len) break; // truncated entry
+            pos = record_end;
+            valid_end = record_end;
 
             // AAD same as during encryption (shared owner: EntryHeader.aad())
             const aad_buf = header.aad();
@@ -388,7 +418,7 @@ pub const LogReader = struct {
             try entries.append(self.allocator, entry);
         }
 
-        end_offset.* = pos;
+        end_offset.* = valid_end;
     }
 };
 
@@ -475,8 +505,6 @@ test "EntryHeader.aad is stable and matches across independently-built headers" 
     h1.instance = 42;
     h1.sequence = 7;
     h1.timestamp = 1234567890;
-    h1.padding = @splat(0xAA); // must NOT affect the AAD
-
     var h2 = std.mem.zeroes(EntryHeader);
     h2.magic = MAGIC[0..4].*;
     h2.version = VERSION;
@@ -485,8 +513,11 @@ test "EntryHeader.aad is stable and matches across independently-built headers" 
     h2.instance = 42;
     h2.sequence = 7;
     h2.timestamp = 1234567890;
-    h2.padding = @splat(0); // different padding than h1
-
+    const bytes = h1.toBytes();
+    const decoded = EntryHeader.fromBytes(bytes);
+    try std.testing.expectEqual(h1.sequence, decoded.sequence);
+    try std.testing.expectEqual(h1.timestamp, decoded.timestamp);
+    try std.testing.expectEqual(h1.entry_len, decoded.entry_len);
     try std.testing.expectEqualSlices(u8, &h1.aad(), &h2.aad());
 
     // spot-check the layout: magic, version, reserved, instance, 0-pad,
@@ -602,7 +633,8 @@ test "readAllStrict fails closed on wrong password key (#144)" {
     const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{log_path}, 0) catch return;
     const file = try fs.createFileAbsolute(compat.io(), log_path, .{ .truncate = true });
     defer file.close(compat.io());
-    try compat.writeAll(file, std.mem.asBytes(&header));
+    const header_bytes = header.toBytes();
+    try compat.writeAll(file, &header_bytes);
     try compat.writeAll(file, encrypted);
     _ = pathz;
 

@@ -12,6 +12,7 @@ const LogWriter = log_mod.LogWriter;
 const LogReader = log_mod.LogReader;
 
 // Security constants - prevent DoS attacks
+const MAX_POOL_SIZE = 16 * 1024 * 1024;
 const MAX_COMMAND_LENGTH = types.MAX_COMMAND_LENGTH; // Use consistent limit from types
 const MAX_HISTORY_ENTRIES = 10000; // Hard limit to prevent memory exhaustion
 const DEFAULT_CAPACITY = 1000; // Default size
@@ -114,12 +115,47 @@ pub const History = struct {
     /// (new + cross-session commands dropped).
     fn ensurePoolSpace(self: *Self, needed: usize) !void {
         if (self.string_pool_used + needed <= self.string_pool.len) return;
-        var new_size = self.string_pool.len;
+        // Reclaim bytes left by evicted entries before growing: eviction
+        // removes entries but never returned their pool bytes (#154).
+        var live: usize = 0;
+        for (self.entries.items) |e| live += e.command_len;
+        if (live + needed < self.string_pool_used / 2) {
+            const new_pool = try self.allocator.alloc(u8, @max(1024, @min((live + needed) * 2, MAX_POOL_SIZE)));
+            errdefer self.allocator.free(new_pool);
+            var off: usize = 0;
+            for (self.entries.items) |*e| {
+                @memcpy(new_pool[off..][0..e.command_len], self.getCommand(e.*));
+                e.command_offset = @intCast(off);
+                off += e.command_len;
+            }
+            self.allocator.free(self.string_pool);
+            self.string_pool = new_pool;
+            self.string_pool_used = off;
+            if (self.string_pool_used + needed <= self.string_pool.len) return;
+        }
+        var new_size = @max(self.string_pool.len, 1024);
         while (self.string_pool_used + needed > new_size) new_size *|= 2;
+        if (new_size > MAX_POOL_SIZE) return error.CommandTooLong;
         self.string_pool = try self.allocator.realloc(self.string_pool, new_size);
     }
 
-    pub fn addCommand(self: *Self, command: []const u8, exit_code: u8) !void {
+    fn nowU32() u32 {
+    return @intCast(@max(0, @min(compat.timestamp(), std.math.maxInt(u32))));
+}
+
+/// Resolve a slot key for `command`, probing on collision so two distinct
+/// commands never alias the same hash_map entry (#154).
+fn resolveHash(self: *Self, command: []const u8, initial: u64) u64 {
+    var h = initial;
+    while (self.hash_map.get(h)) |idx| {
+        if (idx < self.entries.items.len and
+            std.mem.eql(u8, self.getCommand(self.entries.items[idx]), command)) return h;
+        h +%= 1;
+    }
+    return h;
+}
+
+pub fn addCommand(self: *Self, command: []const u8, exit_code: u8) !void {
         // Security: Input validation
         if (command.len == 0) return;
         if (command.len > MAX_COMMAND_LENGTH) return error.CommandTooLong;
@@ -137,11 +173,12 @@ pub const History = struct {
         // Calculate hash for deduplication
         const command_hash = std.hash.Wyhash.hash(0, command);
 
+        const key = self.resolveHash(command, command_hash);
         // Check if command already exists - move to end for recency
-        if (self.hash_map.get(command_hash)) |existing_index| {
+        if (self.hash_map.get(key)) |existing_index| {
             var entry = self.entries.items[existing_index];
             entry.frequency = @min(65535, entry.frequency + 1);
-            entry.timestamp = @intCast(compat.timestamp());
+            entry.timestamp = nowU32();
             entry.exit_code = exit_code;
             entry.flags = if (exit_code == 0) HistoryEntry.SUCCESSFUL_FLAG else 0;
 
@@ -155,7 +192,7 @@ pub const History = struct {
 
                 // update hash_map for swapped entry
                 try self.hash_map.put(last_entry.command_hash, existing_index);
-                try self.hash_map.put(command_hash, last_index);
+                try self.hash_map.put(key, last_index);
             } else {
                 // already at end, just update in place
                 self.entries.items[last_index] = entry;
@@ -175,6 +212,7 @@ pub const History = struct {
         try self.ensurePoolSpace(command.len);
 
         // Store command in string pool for cache efficiency
+        if (self.string_pool_used > std.math.maxInt(u32)) return error.CommandTooLong;
         const command_offset: u32 = @intCast(self.string_pool_used);
         @memcpy(self.string_pool[self.string_pool_used..self.string_pool_used + command.len], command);
         self.string_pool_used += command.len;
@@ -184,14 +222,15 @@ pub const History = struct {
             .command_offset = command_offset,
             .command_len = @intCast(command.len),
             .frequency = 1,
-            .timestamp = @intCast(compat.timestamp()),
+            .timestamp = nowU32(),
             .exit_code = exit_code,
             .flags = if (exit_code == 0) HistoryEntry.SUCCESSFUL_FLAG else 0,
         };
 
         const entry_index: u32 = @intCast(self.entries.items.len);
         try self.entries.append(self.allocator, entry);
-        try self.hash_map.put(command_hash, entry_index);
+        errdefer _ = self.entries.pop();
+        try self.hash_map.put(key, entry_index);
 
         // mark dirty for save
         self.dirty = true;
@@ -254,7 +293,7 @@ pub const History = struct {
         }
 
         self.log_offset = end_offset;
-        self.sortByTimestamp();
+        self.sortByTimestamp() catch return;
     }
 
     // Security: Validate that command contains only safe characters
@@ -315,6 +354,7 @@ pub const History = struct {
         }
 
         var matches = try std.ArrayList(SearchMatch).initCapacity(allocator, 20);
+        errdefer matches.deinit(allocator);
 
         // Score-based matching with frequency and recency weighting
         for (self.entries.items, 0..) |entry, i| {
@@ -332,7 +372,7 @@ pub const History = struct {
                 // clock-skewed peer can write a shared-history entry timestamped
                 // in the future; plain u32 subtraction would underflow and panic
                 // on every Ctrl-R until it ages out.
-                const now = @as(u32, @intCast(compat.timestamp()));
+                const now = @as(u32, nowU32());
                 const age = now -| entry.timestamp;
                 if (age < 3600) {
                     score += 2.0; // Bonus for commands used in last hour
@@ -379,6 +419,9 @@ pub const History = struct {
     /// save all entries to encrypted log
     pub fn save(self: *Self) !void {
         if (!self.dirty) return; // nothing to save
+        // Mark clean up front: a transient append error must not make deinit
+        // re-append every entry on top of the existing log (#154).
+        self.dirty = false;
 
         // write all current entries
         for (self.entries.items) |entry| {
@@ -410,7 +453,7 @@ pub const History = struct {
         }
 
         // sort by timestamp to restore chronological order
-        self.sortByTimestamp();
+        try self.sortByTimestamp();
 
         // compact on startup if bloated (>2x unique entries)
         // fast: batch write + single fsync, no per-entry overhead
@@ -425,7 +468,7 @@ pub const History = struct {
     }
 
     /// sort entries by timestamp and rebuild hash_map indices
-    fn sortByTimestamp(self: *Self) void {
+    fn sortByTimestamp(self: *Self) !void {
         // O(n log n) heap sort. An insertion sort would be O(n²) and make
         // interactive startup crawl on large history files. Heap sort is
         // equivalent for our purpose (equal timestamps
@@ -437,9 +480,10 @@ pub const History = struct {
         }.lessThan);
 
         // rebuild hash_map with new indices
+        try self.hash_map.ensureTotalCapacity(@intCast(self.entries.items.len));
         self.hash_map.clearRetainingCapacity();
         for (self.entries.items, 0..) |entry, i| {
-            self.hash_map.put(entry.command_hash, @intCast(i)) catch {};
+            self.hash_map.putAssumeCapacity(entry.command_hash, @intCast(i));
         }
     }
 
@@ -453,15 +497,26 @@ pub const History = struct {
         );
         defer self.allocator.free(log_path);
 
+        // Unique O_EXCL temp name: a fixed path lets concurrent shells clobber
+        // each other and follows a planted symlink (#154).
+        var rnd: [8]u8 = undefined;
+        compat.posix.randomBytes(&rnd);
         const tmp_path = try std.fmt.allocPrint(
             self.allocator,
-            "{s}/current.log.enc.tmp",
-            .{self.log_writer.log_dir},
+            "{s}/current.log.enc.tmp.{s}",
+            .{ self.log_writer.log_dir, std.fmt.bytesToHex(rnd, .lower) },
         );
         defer self.allocator.free(tmp_path);
 
+        // Snapshot the log size before writing; if another shell appends while
+        // we compact, abort instead of overwriting those entries on rename.
+        const before_size = self.getLogFileSize();
+
         // write all entries to temp file in one batch
-        const file = try std.Io.Dir.createFileAbsolute(compat.io(), tmp_path, .{ .permissions = .fromMode(0o600) });
+        const file = try std.Io.Dir.createFileAbsolute(compat.io(), tmp_path, .{
+            .exclusive = true,
+            .permissions = .fromMode(0o600),
+        });
         errdefer {
             file.close(compat.io());
             std.Io.Dir.deleteFileAbsolute(compat.io(), tmp_path) catch {};
@@ -474,8 +529,6 @@ pub const History = struct {
             const plaintext = try log_entry.serialize(self.allocator);
             defer self.allocator.free(plaintext);
 
-            // zero-initialize so implicit extern-struct padding bytes are not
-            // undefined stack garbage written to disk
             var header = std.mem.zeroes(log_mod.EntryHeader);
             header.magic = "ZENT".*;
             header.version = 1;
@@ -484,20 +537,22 @@ pub const History = struct {
             header.instance = self.log_writer.instance_id;
             header.sequence = seq;
             header.timestamp = entry.timestamp;
-            header.padding = @splat(0);
 
             // AAD from metadata fields (shared owner: EntryHeader.aad())
             const aad_buf = header.aad();
 
             const encrypted = try self.crypto.encrypt(plaintext, &aad_buf);
             defer self.allocator.free(encrypted);
-
+            if (encrypted.len > std.math.maxInt(u16)) return error.CommandTooLong;
             header.entry_len = @intCast(encrypted.len);
 
-            try compat.writeAll(file, std.mem.asBytes(&header));
+            const header_bytes = header.toBytes();
+            try compat.writeAll(file, &header_bytes);
             try compat.writeAll(file, encrypted);
             seq += 1;
         }
+
+        if (self.getLogFileSize() != before_size) return error.CompactionConflict;
 
         // one fsync, then atomic rename
         try file.sync(compat.io());
@@ -562,7 +617,7 @@ pub const History = struct {
         const disk_ts: u32 = if (disk_entry.timestamp > 0)
             @intCast(@min(disk_entry.timestamp, std.math.maxInt(u32)))
         else
-            @intCast(compat.timestamp());
+            nowU32();
 
         // check if exists in memory
         if (self.hash_map.get(disk_entry.command_hash)) |existing_index| {
@@ -578,7 +633,8 @@ pub const History = struct {
             // add new entry from disk (grow the pool if needed)
             try self.ensurePoolSpace(disk_entry.command.len);
 
-            const command_offset: u32 = @intCast(self.string_pool_used);
+            if (self.string_pool_used > std.math.maxInt(u32)) return error.CommandTooLong;
+        const command_offset: u32 = @intCast(self.string_pool_used);
             @memcpy(
                 self.string_pool[self.string_pool_used .. self.string_pool_used + disk_entry.command.len],
                 disk_entry.command,

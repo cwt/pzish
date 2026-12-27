@@ -290,12 +290,14 @@ pub fn preprocess(
         }
     };
     defer file.close(compat.io());
+    // Unlink on any error after creation (including write failure); ownership
+    // transfers to `temps` only once it is recorded there (#153).
+    errdefer std.Io.Dir.deleteFileAbsolute(compat.io(), tmp_path) catch {};
     compat.writeAll(file, content) catch return error.WriteError;
     compat.writeAll(file, "\n") catch return error.WriteError;
 
     // Record for cleanup when the enclosing executeCommand call returns.
     // If recording fails, unlink the temp file rather than leaving it on disk.
-    errdefer std.Io.Dir.deleteFileAbsolute(compat.io(), tmp_path) catch {};
     var owned_path: ?[]u8 = try allocator.dupe(u8, tmp_path);
     defer if (owned_path) |p| allocator.free(p);
     try temps.append(allocator, owned_path.?);

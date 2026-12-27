@@ -221,14 +221,16 @@ test "sweep: glob match" {
 test "sweep: arithmetic" {
     // page_allocator, not testing.allocator: a Shell owns long-lived state that
     // outlives an iteration, so leak accounting here reports noise rather than
-    // findings. Crash-safety is what this target is for.
-    const shell = try Shell.initNonInteractive(std.heap.page_allocator);
-    defer shell.deinit();
-
+    // findings. A fresh Shell per iteration keeps variable/array state from
+    // accumulating across fuzz inputs (#153).
     var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
     const rand = prng.random();
     var buf: [256]u8 = undefined;
-    for (0..iterations(sweep_iterations)) |_| coreArith(shell, randomShellish(rand, &buf));
+    for (0..iterations(sweep_iterations)) |_| {
+        const shell = try Shell.initNonInteractive(std.heap.page_allocator);
+        defer shell.deinit();
+        coreArith(shell, randomShellish(rand, &buf));
+    }
 }
 
 test "sweep: history decode" {

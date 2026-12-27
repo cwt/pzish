@@ -236,8 +236,7 @@ pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
     const mode_str = self.vi.modeIndicatorColored();
 
     // get user
-    const user = compat.getEnvVarOwned(self.allocator, "USER") catch "?";
-    defer if (!std.mem.eql(u8, user, "?")) self.allocator.free(user);
+    const user = posix.getenv("USER") orelse "?";
 
     // get hostname
     var hostname_buf: [posix.HOST_NAME_MAX]u8 = undefined;
@@ -248,8 +247,7 @@ pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
     const cwd = posix.getcwd(&cwd_buf) catch "?";
 
     // simplify home path
-    const home = compat.getEnvVarOwned(self.allocator, "HOME") catch null;
-    defer if (home) |h| self.allocator.free(h);
+    const home = posix.getenv("HOME");
 
     var path_buf: [256]u8 = undefined;
     const display_path = if (home) |h| blk: {

@@ -13,25 +13,6 @@ const compat = @import("compat.zig");
 const foreground = @import("foreground.zig");
 const session_mod = @import("session.zig");
 
-// directory stack for pushd/popd
-var dir_stack: std.ArrayList([]const u8) = undefined;
-var dir_stack_initialized: bool = false;
-
-fn ensureDirStack(allocator: std.mem.Allocator) !void {
-    if (!dir_stack_initialized) {
-        dir_stack = .empty;
-        try dir_stack.ensureTotalCapacity(allocator, 8);
-        dir_stack_initialized = true;
-    }
-}
-
-pub fn deinitDirStack(allocator: std.mem.Allocator) void {
-    if (!dir_stack_initialized) return;
-    for (dir_stack.items) |p| allocator.free(p);
-    dir_stack.deinit(allocator);
-    dir_stack_initialized = false;
-}
-
 /// One builtin: a name and the function that runs it.
 ///
 /// A table rather than a chain of `if (std.mem.eql(...))`. The chain carried
@@ -429,7 +410,6 @@ fn dash(shell: *Shell) !u8 {
 }
 
 pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
-    ensureDirStack(shell.allocator) catch return 1;
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd = logicalCwd(shell, &cwd_buf);
@@ -441,22 +421,31 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
     var path_start: usize = 1;
     if (path_start < args.len and std.mem.eql(u8, args[path_start], "--")) path_start += 1;
     if (path_start >= args.len) {
-        if (dir_stack.items.len == 0) {
+        if (shell.dir_stack.items.len == 0) {
             try shell.stdout().writeAll("pushd: no other directory\n");
             return 1;
         }
-        const top = dir_stack.pop() orelse {
+        const top = shell.dir_stack.pop() orelse {
             try shell.stdout().writeAll("pushd: no other directory\n");
             return 1;
         };
+        var top_owned = true;
+        errdefer if (top_owned) shell.allocator.free(@constCast(top));
         compat.posix.chdir(top) catch {
             try shell.stderr().print("pushd: {s}: no such directory\n", .{top});
-            dir_stack.append(shell.allocator, top) catch {};
+            shell.dir_stack.append(shell.allocator, top) catch {
+                shell.allocator.free(@constCast(top));
+                return 1;
+            };
+            top_owned = false;
             return 1;
         };
         try updatePwdAfterChdir(shell, cwd, top, false);
         shell.allocator.free(@constCast(top)); // free the popped string after successful chdir
-        try dir_stack.append(shell.allocator, try shell.allocator.dupe(u8, cwd));
+        top_owned = false;
+        const cwd_copy = try shell.allocator.dupe(u8, cwd);
+        errdefer shell.allocator.free(cwd_copy);
+        try shell.dir_stack.append(shell.allocator, cwd_copy);
         try printDirStack(shell);
         return 0;
     }
@@ -468,21 +457,22 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
     };
     try updatePwdAfterChdir(shell, cwd, path, false);
 
-    try dir_stack.append(shell.allocator, try shell.allocator.dupe(u8, cwd));
+    const cwd_copy = try shell.allocator.dupe(u8, cwd);
+    errdefer shell.allocator.free(cwd_copy);
+    try shell.dir_stack.append(shell.allocator, cwd_copy);
     try printDirStack(shell);
     return 0;
 }
 
 pub fn popd(shell: *Shell, args: []const []const u8) !u8 {
     _ = args;
-    ensureDirStack(shell.allocator) catch return 1;
 
-    if (dir_stack.items.len == 0) {
+    if (shell.dir_stack.items.len == 0) {
         try shell.stdout().writeAll("popd: directory stack empty\n");
         return 1;
     }
 
-    const path = dir_stack.pop() orelse {
+    const path = shell.dir_stack.pop() orelse {
         try shell.stdout().writeAll("popd: directory stack empty\n");
         return 1;
     };
@@ -503,7 +493,6 @@ pub fn popd(shell: *Shell, args: []const []const u8) !u8 {
 
 pub fn dirs(shell: *Shell, args: []const []const u8) !u8 {
     _ = args;
-    ensureDirStack(shell.allocator) catch return 1;
     try printDirStack(shell);
     return 0;
 }
@@ -512,10 +501,10 @@ fn printDirStack(shell: *Shell) !void {
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd = logicalCwd(shell, &cwd_buf);
     try shell.stdout().print("{s}", .{cwd});
-    var i: usize = dir_stack.items.len;
+    var i: usize = shell.dir_stack.items.len;
     while (i > 0) {
         i -= 1;
-        try shell.stdout().print(" {s}", .{dir_stack.items[i]});
+        try shell.stdout().print(" {s}", .{shell.dir_stack.items[i]});
     }
     try shell.stdout().writeAll("\n");
 }
@@ -2176,14 +2165,14 @@ fn alias(shell: *Shell, args: []const []const u8) !u8 {
             }
 
             const name_copy = try shell.allocator.dupe(u8, name);
+            errdefer shell.allocator.free(name_copy);
             const value_copy = try shell.allocator.dupe(u8, value);
+            errdefer shell.allocator.free(value_copy);
 
-            if (shell.aliases.fetchRemove(name_copy)) |old| {
+            if (try shell.aliases.fetchPut(name_copy, value_copy)) |old| {
                 shell.allocator.free(old.key);
                 shell.allocator.free(old.value);
             }
-
-            try shell.aliases.put(name_copy, value_copy);
             shell.recordAliasLine(name, shell.current_cmd_line);
         } else {
             if (shell.aliases.get(arg)) |value| {

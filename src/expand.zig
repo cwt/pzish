@@ -1039,13 +1039,13 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             // ${VAR:=word} or ${VAR=word} - assign default if unset (or empty w/ colon)
                             if (use_default) {
                                 const expanded_default = try allocOpt(sh, default_value, expand_tilde);
+                                errdefer sh.allocator.free(expanded_default);
                                 // Copy into the result before transferring ownership
                                 // to the variable map; put() failure must not leave a
                                 // dangling slice here.
                                 try result.appendSlice(sh.allocator, expanded_default);
                                 const name_copy = try sh.allocator.dupe(u8, var_name);
                                 errdefer sh.allocator.free(name_copy);
-                                errdefer sh.allocator.free(expanded_default);
                                 if (sh.variables.fetchRemove(name_copy)) |old| {
                                     sh.allocator.free(old.key);
                                     sh.allocator.free(old.value);

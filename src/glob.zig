@@ -41,6 +41,7 @@ pub fn expandGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: GlobO
     if (!hasActiveGlobChars(effective)) {
         // no (unescaped) glob chars, return as-is
         const result = try allocator.alloc([]const u8, 1);
+        errdefer allocator.free(result);
         result[0] = try allocator.dupe(u8, effective);
         return result;
     }
@@ -159,6 +160,12 @@ fn freeList(allocator: std.mem.Allocator, list: *std.ArrayList([]const u8)) void
 // Expands one path component at a time. Splitting at the last '/' and opening
 // the directory half literally can't do `*/main.zig`: there is no directory
 // called `*`, so the pattern silently came back unexpanded.
+fn appendOwned(allocator: std.mem.Allocator, list: *std.ArrayList([]const u8), s: []const u8) !void {
+    const owned = try allocator.dupe(u8, s);
+    errdefer allocator.free(owned);
+    try list.append(allocator, owned);
+}
+
 fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: GlobOptions) ![][]const u8 {
     // leading slashes are kept verbatim (`//x` stays `//x`, as in bash)
     var lead: usize = 0;
@@ -167,7 +174,7 @@ fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: Glo
     // candidate prefixes so far; "" joins as "name", "/" joins as "/name"
     var prefixes = try std.ArrayList([]const u8).initCapacity(allocator, 8);
     errdefer freeList(allocator, &prefixes);
-    try prefixes.append(allocator, try allocator.dupe(u8, pattern[0..lead]));
+    try appendOwned(allocator, &prefixes, pattern[0..lead]);
 
     var it = std.mem.splitScalar(u8, pattern[lead..], '/');
     while (it.next()) |comp| {
@@ -180,15 +187,17 @@ fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: Glo
         for (prefixes.items) |prefix| {
             if (comp.len == 0) {
                 // trailing slash: directories only, keep the slash
-                if (isDirPath(prefix)) try next.append(allocator, try joinPath(allocator, prefix, ""));
+                if (isDirPath(prefix)) {
+                    const joined = try joinPath(allocator, prefix, "");
+                    errdefer allocator.free(joined);
+                    try next.append(allocator, joined);
+                }
             } else if (!hasActiveGlobChars(comp)) {
                 const lit = try unescape(allocator, comp);
                 defer allocator.free(lit);
                 const joined = try joinPath(allocator, prefix, lit);
-                std.Io.Dir.cwd().access(compat.io(), joined, .{}) catch {
-                    allocator.free(joined);
-                    continue;
-                };
+                errdefer allocator.free(joined);
+                std.Io.Dir.cwd().access(compat.io(), joined, .{}) catch continue;
                 try next.append(allocator, joined);
             } else {
                 const dir_path = if (prefix.len == 0) "." else prefix;
@@ -207,7 +216,9 @@ fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: Glo
                     if (!matchGlob(pat_cmp, name_cmp)) continue;
                     // an intermediate component has to be enterable
                     if (!is_last and entry.kind != .directory and entry.kind != .sym_link) continue;
-                    try next.append(allocator, try joinPath(allocator, prefix, entry.name));
+                    const joined = try joinPath(allocator, prefix, entry.name);
+                    errdefer allocator.free(joined);
+                    try next.append(allocator, joined);
                 }
             }
         }
@@ -252,6 +263,7 @@ fn expandRecursiveGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: 
         break :blk try expandSimpleGlob(allocator, pe, opts);
     } else blk: {
         const arr = try allocator.alloc([]const u8, 1);
+        errdefer allocator.free(arr);
         const start_dir = if (prefix.len > 0 and prefix[prefix.len - 1] == '/')
             prefix[0 .. prefix.len - 1]
         else if (prefix.len > 0)

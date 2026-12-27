@@ -107,6 +107,19 @@ fn formatPadded(buf: []u8, n: i64, width: usize) ![]const u8 {
     }
 }
 
+fn literalResult(allocator: std.mem.Allocator, input: []const u8) ![][]const u8 {
+    const result = try allocator.alloc([]const u8, 1);
+    errdefer allocator.free(result);
+    result[0] = try allocator.dupe(u8, input);
+    return result;
+}
+
+fn appendDuped(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged([]const u8), s: []const u8) !void {
+    const owned = try allocator.dupe(u8, s);
+    errdefer allocator.free(owned);
+    try list.append(allocator, owned);
+}
+
 /// Expand brace patterns like {a,b,c} and {1..5}
 /// Returns array of expanded strings (caller owns memory)
 pub fn expandBraces(allocator: std.mem.Allocator, input: []const u8) ![][]const u8 {
@@ -115,24 +128,12 @@ pub fn expandBraces(allocator: std.mem.Allocator, input: []const u8) ![][]const 
 
 fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth: u8) ![][]const u8 {
     // prevent stack overflow from deeply nested braces
-    if (depth >= BRACE_MAX_DEPTH) {
-        const result = try allocator.alloc([]const u8, 1);
-        result[0] = try allocator.dupe(u8, input);
-        return result;
-    }
+    if (depth >= BRACE_MAX_DEPTH) return literalResult(allocator, input);
 
     // fast path: no braces
-    if (std.mem.indexOfScalar(u8, input, '{') == null) {
-        const result = try allocator.alloc([]const u8, 1);
-        result[0] = try allocator.dupe(u8, input);
-        return result;
-    }
+    if (std.mem.indexOfScalar(u8, input, '{') == null) return literalResult(allocator, input);
 
-    const group = findGroup(input) orelse {
-        const result = try allocator.alloc([]const u8, 1);
-        result[0] = try allocator.dupe(u8, input);
-        return result;
-    };
+    const group = findGroup(input) orelse return literalResult(allocator, input);
     const start = group.start;
     const end = group.end;
     const prefix = input[0..start];
@@ -168,9 +169,7 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                 var step_mag: u64 = 1;
                 if (step_str) |ss| {
                     const sv = std.fmt.parseInt(i64, ss, 10) catch {
-                        const result = try allocator.alloc([]const u8, 1);
-                        result[0] = try allocator.dupe(u8, input);
-                        return result;
+                        return literalResult(allocator, input);
                     };
                     // 0 -% sv handles minInt(i64) without overflow.
                     step_mag = @intCast(if (sv < 0) @as(i64, 0) -% sv else sv);
@@ -185,9 +184,7 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                 const e128: i128 = end_num;
                 const span: u128 = if (e128 >= s128) @intCast(e128 - s128) else @intCast(s128 - e128);
                 if (span / step_mag + 1 > BRACE_MAX_RANGE) {
-                    const result = try allocator.alloc([]const u8, 1);
-                    result[0] = try allocator.dupe(u8, input);
-                    return result;
+                    return literalResult(allocator, input);
                 }
 
                 const ascending = s128 <= e128;
@@ -196,7 +193,7 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                 while (true) {
                     var buf: [32]u8 = undefined;
                     const num_str = formatPadded(&buf, @intCast(n), pad_width) catch break;
-                    try expansions.append(allocator, try allocator.dupe(u8, num_str));
+                    try appendDuped(allocator, &expansions, num_str);
                     // Compare remaining unsigned distance against step_mag
                     // instead of computing n + step (which can overflow).
                     const remaining: u128 = if (ascending) @intCast(e128 - n) else @intCast(n - e128);
@@ -212,9 +209,7 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                 var step_mag: u64 = 1;
                 if (step_str) |ss| {
                     const sv = std.fmt.parseInt(i64, ss, 10) catch {
-                        const result = try allocator.alloc([]const u8, 1);
-                        result[0] = try allocator.dupe(u8, input);
-                        return result;
+                        return literalResult(allocator, input);
                     };
                     // 0 -% sv handles minInt(i64) without overflow.
                     step_mag = @intCast(if (sv < 0) @as(i64, 0) -% sv else sv);
@@ -226,7 +221,7 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                 while (true) {
                     // Bash's C-locale collation skips 0x5C ('\\') in single-byte
                     // ranges, emitting an empty expansion for that position.
-                    try expansions.append(allocator, try allocator.dupe(u8, if (c == 0x5C) "" else &[_]u8{@intCast(c)}));
+                    try appendDuped(allocator, &expansions, if (c == 0x5C) "" else &[_]u8{@intCast(c)});
                     const remaining: u128 = if (ascending) @intCast(@as(i128, end_char) - c) else @intCast(c - @as(i128, end_char));
                     if (remaining < step_mag) break;
                     c += step;
@@ -251,12 +246,12 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
             } else if (c == '}') {
                 if (item_depth > 0) item_depth -= 1;
             } else if (c == ',' and item_depth == 0) {
-                try expansions.append(allocator, try allocator.dupe(u8, brace_content[item_start..i]));
+                try appendDuped(allocator, &expansions, brace_content[item_start..i]);
                 item_start = i + 1;
             }
         }
         // last item
-        try expansions.append(allocator, try allocator.dupe(u8, brace_content[item_start..]));
+        try appendDuped(allocator, &expansions, brace_content[item_start..]);
     }
 
     // build results with prefix and suffix, then recursively expand
@@ -275,13 +270,20 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
         const sub_results = try expandBracesWithDepth(allocator, combined, depth + 1);
         defer allocator.free(sub_results);
 
+        var took: usize = 0;
+        errdefer {
+            // sub_results owns every element until it is appended to results
+            for (sub_results[took..]) |s| allocator.free(s);
+        }
         for (sub_results) |sub| {
             // enforce total result limit
             if (results.items.len >= BRACE_MAX_RESULTS) {
                 allocator.free(sub);
+                took += 1;
                 continue;
             }
             try results.append(allocator, sub);
+            took += 1;
         }
     }
 
