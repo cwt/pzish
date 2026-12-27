@@ -195,9 +195,7 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
     defer if (stripped) |*e| e.deinit();
     var built: ?eval.Envp = if (!untrusted) eval.buildEnvironmentOwned(shell) catch null else null;
     defer if (built) |*e| e.deinit();
-    const envp: [*:null]const ?[*:0]const u8 = if (stripped) |*e| e.ptr()
-        else if (built) |*e| e.ptr()
-        else compat.posix.environ();
+    const envp: [*:null]const ?[*:0]const u8 = if (stripped) |*e| e.ptr() else if (built) |*e| e.ptr() else compat.posix.environ();
 
     shell.stdout().flush() catch {};
 

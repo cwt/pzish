@@ -840,7 +840,10 @@ fn tryExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize, depth: 
         // character), including the empty string (#181).
         const c = extAlternativeEnds(body, text, t, &cand, cand.len, nocase);
         var whole_matched = false;
-        for (cand[0..c]) |e| if (e == text.len) { whole_matched = true; break; };
+        for (cand[0..c]) |e| if (e == text.len) {
+            whole_matched = true;
+            break;
+        };
         if (!whole_matched) {
             ends[n] = text.len;
             n += 1;
@@ -865,14 +868,20 @@ fn tryExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize, depth: 
                 const e = cand[ci - 1];
                 if (e <= cur) continue;
                 var dup = false;
-                for (ends[0..n]) |x| if (x == e) { dup = true; break; };
+                for (ends[0..n]) |x| if (x == e) {
+                    dup = true;
+                    break;
+                };
                 if (!dup) {
                     ends[n] = e;
                     n += 1;
                 }
                 if (ns < step_starts.len) {
                     var ds = false;
-                    for (step_starts[0..ns]) |x| if (x == e) { ds = true; break; };
+                    for (step_starts[0..ns]) |x| if (x == e) {
+                        ds = true;
+                        break;
+                    };
                     if (!ds) {
                         step_starts[ns] = e;
                         ns += 1;
@@ -963,7 +972,10 @@ fn extAlternativeEnds(body: []const u8, text: []const u8, t: usize, ends: *[256]
             while (te >= t) {
                 if (matchGlobDepth(alt, text[t..te], 0, nocase)) {
                     var dup = false;
-                    for (ends[0..n]) |e| if (e == te) { dup = true; break; };
+                    for (ends[0..n]) |e| if (e == te) {
+                        dup = true;
+                        break;
+                    };
                     if (!dup and n < max) {
                         ends[n] = te;
                         n += 1;

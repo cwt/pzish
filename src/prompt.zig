@@ -312,8 +312,13 @@ pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
     // format: [M] user@host path (branch) [exit] $
     const len = std.fmt.bufPrint(buf, "{s} {s}{s}@{s}{s} {s}{s}{s}{s}{s} $ ", .{
         mode_str,
-        green, safe_user, safe_hostname, reset,
-        cyan, safe_display_path, reset,
+        green,
+        safe_user,
+        safe_hostname,
+        reset,
+        cyan,
+        safe_display_path,
+        reset,
         branch_str,
         exit_str,
     }) catch return .{ .slice = "$ ", .visible_len = 2 };

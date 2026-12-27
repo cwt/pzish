@@ -20,7 +20,7 @@ pub const NodeType = enum {
     select_loop, // select name in words; do body; done — [variable, word1..wordN, body]
     arith_command, // (( expr )) — value = expression text
     case_statement,
-    case_item,  // pattern) body;;
+    case_item, // pattern) body;;
     function_def,
     assignment,
     redirect, // >, >>, <, 2>, 2>>, 2>&1, >&2, &>, &>>
@@ -33,8 +33,8 @@ pub const NodeType = enum {
 // immutable ast node - no cleanup needed, arena handles lifetime
 pub const AstNode = struct {
     node_type: NodeType,
-    value: []const u8,  // slice into arena memory
-    children: []const *const AstNode,  // const pointers to const data
+    value: []const u8, // slice into arena memory
+    children: []const *const AstNode, // const pointers to const data
     line: u32,
     column: u32,
 
@@ -136,8 +136,8 @@ pub const AstBuilder = struct {
         const node = try allocator.create(AstNode);
         node.* = AstNode{
             .node_type = node_type,
-            .value = try allocator.dupe(u8, value),  // copy into arena
-            .children = try allocator.dupe(*const AstNode, children),  // copy array
+            .value = try allocator.dupe(u8, value), // copy into arena
+            .children = try allocator.dupe(*const AstNode, children), // copy array
             .line = line,
             .column = column,
         };
@@ -209,7 +209,7 @@ pub const AstBuilder = struct {
         // create children array: [variable, value1, value2, ..., body]
         var children = try allocator.alloc(*const AstNode, values.len + 2);
         children[0] = variable;
-        @memcpy(children[1..values.len + 1], values);
+        @memcpy(children[1 .. values.len + 1], values);
         children[children.len - 1] = body;
 
         return self.createnode(.for_loop, "", children, line, column);

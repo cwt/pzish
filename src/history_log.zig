@@ -221,11 +221,7 @@ pub const LogWriter = struct {
         header.entry_len = @intCast(encrypted.len);
 
         // get log file path
-        const log_path = try std.fmt.allocPrint(
-            self.allocator,
-            "{s}/current.log.enc",
-            .{self.log_dir}
-        );
+        const log_path = try std.fmt.allocPrint(self.allocator, "{s}/current.log.enc", .{self.log_dir});
         defer self.allocator.free(log_path);
 
         // Build the whole record (header + ciphertext) contiguously and append
@@ -311,11 +307,7 @@ pub const LogReader = struct {
         }
 
         // read current.log.enc
-        const log_path = try std.fmt.allocPrint(
-            self.allocator,
-            "{s}/current.log.enc",
-            .{self.log_dir}
-        );
+        const log_path = try std.fmt.allocPrint(self.allocator, "{s}/current.log.enc", .{self.log_dir});
         defer self.allocator.free(log_path);
 
         if (strict) {
@@ -342,11 +334,7 @@ pub const LogReader = struct {
             entries.deinit(self.allocator);
         }
 
-        const log_path = try std.fmt.allocPrint(
-            self.allocator,
-            "{s}/current.log.enc",
-            .{self.log_dir}
-        );
+        const log_path = try std.fmt.allocPrint(self.allocator, "{s}/current.log.enc", .{self.log_dir});
         defer self.allocator.free(log_path);
 
         self.readFileFrom(log_path, &entries, offset, end_offset) catch {

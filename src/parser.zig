@@ -158,8 +158,7 @@ pub const Parser = struct {
 
             // stop at control structure closing keywords
             switch (self.current_token.ty) {
-                .Done, .Fi, .Else, .Elif, .Esac, .Then, .RightBrace, .RightParen,
-                .DoubleSemi, .SemiAnd, .SemiSemiAnd => break,
+                .Done, .Fi, .Else, .Elif, .Esac, .Then, .RightBrace, .RightParen, .DoubleSemi, .SemiAnd, .SemiSemiAnd => break,
                 else => {},
             }
 
@@ -183,8 +182,7 @@ pub const Parser = struct {
             } else {
                 // no separator - must be at EOF or closing keyword
                 switch (self.current_token.ty) {
-                    .Eof, .Done, .Fi, .Else, .Elif, .Esac, .Then, .RightBrace, .RightParen,
-                    .DoubleSemi, .SemiAnd, .SemiSemiAnd => {},
+                    .Eof, .Done, .Fi, .Else, .Elif, .Esac, .Then, .RightBrace, .RightParen, .DoubleSemi, .SemiAnd, .SemiSemiAnd => {},
                     else => return error.UnexpectedToken, // syntax error: missing separator
                 }
             }
@@ -567,10 +565,8 @@ pub const Parser = struct {
     /// keywords are ordinary words (bash) (#179).
     fn parseWordOrKeyword(self: *Self) parsererror!*const ast.AstNode {
         switch (self.current_token.ty) {
-            .Word, .String, .DoubleQuotedString, .ParameterExpansion, .CommandSubstitution,
-            .ProcessSubstIn, .ProcessSubstOut => return self.parseword(),
-            .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In,
-            .Select, .Case, .Esac, .Function => {
+            .Word, .String, .DoubleQuotedString, .ParameterExpansion, .CommandSubstitution, .ProcessSubstIn, .ProcessSubstOut => return self.parseword(),
+            .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In, .Select, .Case, .Esac, .Function => {
                 const tok = self.current_token;
                 const node = try self.builder.createword(tok.value, tok.line, tok.column);
                 try self.nextToken();
@@ -897,9 +893,7 @@ pub const Parser = struct {
 
     fn isCasePatternToken(ty: lexer.TokenType) bool {
         return switch (ty) {
-            .Word, .String, .DoubleQuotedString, .ParameterExpansion,
-            .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In,
-            .Select, .Case, .Esac, .Function => true,
+            .Word, .String, .DoubleQuotedString, .ParameterExpansion, .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In, .Select, .Case, .Esac, .Function => true,
             else => false,
         };
     }
@@ -1139,9 +1133,7 @@ pub const Parser = struct {
 
         loop: while (true) {
             switch (self.current_token.ty) {
-                .Word, .String, .DoubleQuotedString, .ParameterExpansion, .CommandSubstitution, .ProcessSubstIn, .ProcessSubstOut,
-                .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In,
-                .Select, .Case, .Esac, .Function => {
+                .Word, .String, .DoubleQuotedString, .ParameterExpansion, .CommandSubstitution, .ProcessSubstIn, .ProcessSubstOut, .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In, .Select, .Case, .Esac, .Function => {
                     const word = try self.parseWordOrKeyword();
                     try words.append(self.builder.arena.allocator(), word);
                 },

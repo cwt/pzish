@@ -27,53 +27,64 @@ pub const LIT_CTRL: u8 = 0x05;
 
 pub const TokenType = enum {
     Word,
-    String,              // quoted string content (for highlighting)
-    DoubleQuotedString,  // double-quoted content
+    String, // quoted string content (for highlighting)
+    DoubleQuotedString, // double-quoted content
 
     // operators
-    Pipe,           // |
-    PipeAll,        // |& (stderr merged into the pipe)
-    And,            // &&
-    Or,             // ||
-    Background,     // &
-    Semicolon,      // ;
-    DoubleSemi,     // ;;
-    SemiAnd,        // ;&  (case fallthrough)
-    SemiSemiAnd,    // ;;& (case continue-testing)
-    NewLine,        // \n
+    Pipe, // |
+    PipeAll, // |& (stderr merged into the pipe)
+    And, // &&
+    Or, // ||
+    Background, // &
+    Semicolon, // ;
+    DoubleSemi, // ;;
+    SemiAnd, // ;&  (case fallthrough)
+    SemiSemiAnd, // ;;& (case continue-testing)
+    NewLine, // \n
 
     // redirects
-    RedirectInput,       // <
-    RedirectOutput,      // >
-    RedirectAppend,      // >>
-    RedirectHereDoc,     // <<<
+    RedirectInput, // <
+    RedirectOutput, // >
+    RedirectAppend, // >>
+    RedirectHereDoc, // <<<
     RedirectHereDocLiteral, // <<
-    RedirectStderr,      // 2>
+    RedirectStderr, // 2>
     RedirectStderrAppend, // 2>>
-    RedirectBoth,        // 2>&1
-    RedirectToStderr,    // >&2
-    RedirectAll,         // &>
-    RedirectAllAppend,   // &>>
-    RedirectFd,          // generic: n>, n>>, n<, n>&m, n<&m, n>&-, >|, >&word
+    RedirectBoth, // 2>&1
+    RedirectToStderr, // >&2
+    RedirectAll, // &>
+    RedirectAllAppend, // &>>
+    RedirectFd, // generic: n>, n>>, n<, n>&m, n<&m, n>&-, >|, >&word
 
     // process substitution
-    ProcessSubstIn,      // <(
-    ProcessSubstOut,     // >(
+    ProcessSubstIn, // <(
+    ProcessSubstOut, // >(
 
     // grouping
-    LeftParen,      // (
-    RightParen,     // )
-    LeftBrace,      // {
-    RightBrace,     // }
-    TestOpen,       // [[
-    TestClose,      // ]]
-    ArithCommand,   // (( ... )) — value holds the inner expression text
+    LeftParen, // (
+    RightParen, // )
+    LeftBrace, // {
+    RightBrace, // }
+    TestOpen, // [[
+    TestClose, // ]]
+    ArithCommand, // (( ... )) — value holds the inner expression text
 
     // keywords
-    If, Then, Else, Elif, Fi,
-    For, While, Until, Do, Done, In,
+    If,
+    Then,
+    Else,
+    Elif,
+    Fi,
+    For,
+    While,
+    Until,
+    Do,
+    Done,
+    In,
     Select,
-    Case, Esac, Function,
+    Case,
+    Esac,
+    Function,
 
     // special
     ParameterExpansion,
@@ -106,8 +117,8 @@ const State = enum {
     dollar,
     dollar_brace,
     dollar_paren,
-    dollar_dparen,  // $((
-    dollar_sq,      // $'...' ANSI-C quoting
+    dollar_dparen, // $((
+    dollar_sq, // $'...' ANSI-C quoting
     // backtick
     tick,
     tick_esc,
@@ -151,8 +162,8 @@ pub const Lexer = struct {
     // Brace-expansion depth of the word around the current ${...}.
     outer_brace_depth: u32 = 0,
     buf_len: usize,
-    buf_idx: u1,  // alternates between 0 and 1
-    use_buf: bool,  // true if we're building into buffer
+    buf_idx: u1, // alternates between 0 and 1
+    use_buf: bool, // true if we're building into buffer
 
     // nesting counters
     paren_depth: u32,
@@ -295,7 +306,7 @@ pub const Lexer = struct {
         // unquoted (, |, ?, +, etc. — keep it in a single word token.
         if (self.test_bracket_depth > 0 and
             (std.mem.eql(u8, value, "=~") or std.mem.eql(u8, value, "==") or
-            std.mem.eql(u8, value, "!=") or std.mem.eql(u8, value, "=")))
+                std.mem.eql(u8, value, "!=") or std.mem.eql(u8, value, "=")))
         {
             self.test_pattern_rhs = true;
         }
@@ -1615,9 +1626,7 @@ pub const Lexer = struct {
                                 while (k < esc.len) : (k += 1) _ = self.advance();
                                 continue;
                             }
-                            if (qc == '$') self.bufAppend(LIT_DOLLAR)
-                            else if (qc == '`') self.bufAppend(LIT_BACKTICK)
-                            else self.bufAppend(qc);
+                            if (qc == '$') self.bufAppend(LIT_DOLLAR) else if (qc == '`') self.bufAppend(LIT_BACKTICK) else self.bufAppend(qc);
                             _ = self.advance();
                         }
                         self.bufAppend(QUOTE_END);
@@ -1631,9 +1640,7 @@ pub const Lexer = struct {
                             _ = self.advance();
                             if (qc == '\'') break;
                             // Single quotes never expand `$` or backticks (#167).
-                            if (qc == '$') self.bufAppend(LIT_DOLLAR)
-                            else if (qc == '`') self.bufAppend(LIT_BACKTICK)
-                            else self.bufAppend(qc);
+                            if (qc == '$') self.bufAppend(LIT_DOLLAR) else if (qc == '`') self.bufAppend(LIT_BACKTICK) else self.bufAppend(qc);
                         }
                         self.bufAppend(QUOTE_END);
                         continue;

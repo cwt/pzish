@@ -140,22 +140,22 @@ pub const History = struct {
     }
 
     fn nowU32() u32 {
-    return @intCast(@max(0, @min(compat.timestamp(), std.math.maxInt(u32))));
-}
-
-/// Resolve a slot key for `command`, probing on collision so two distinct
-/// commands never alias the same hash_map entry (#154).
-fn resolveHash(self: *Self, command: []const u8, initial: u64) u64 {
-    var h = initial;
-    while (self.hash_map.get(h)) |idx| {
-        if (idx < self.entries.items.len and
-            std.mem.eql(u8, self.getCommand(self.entries.items[idx]), command)) return h;
-        h +%= 1;
+        return @intCast(@max(0, @min(compat.timestamp(), std.math.maxInt(u32))));
     }
-    return h;
-}
 
-pub fn addCommand(self: *Self, command: []const u8, exit_code: u8) !void {
+    /// Resolve a slot key for `command`, probing on collision so two distinct
+    /// commands never alias the same hash_map entry (#154).
+    fn resolveHash(self: *Self, command: []const u8, initial: u64) u64 {
+        var h = initial;
+        while (self.hash_map.get(h)) |idx| {
+            if (idx < self.entries.items.len and
+                std.mem.eql(u8, self.getCommand(self.entries.items[idx]), command)) return h;
+            h +%= 1;
+        }
+        return h;
+    }
+
+    pub fn addCommand(self: *Self, command: []const u8, exit_code: u8) !void {
         // Security: Input validation
         if (command.len == 0) return;
         if (command.len > MAX_COMMAND_LENGTH) return error.CommandTooLong;
@@ -214,7 +214,7 @@ pub fn addCommand(self: *Self, command: []const u8, exit_code: u8) !void {
         // Store command in string pool for cache efficiency
         if (self.string_pool_used > std.math.maxInt(u32)) return error.CommandTooLong;
         const command_offset: u32 = @intCast(self.string_pool_used);
-        @memcpy(self.string_pool[self.string_pool_used..self.string_pool_used + command.len], command);
+        @memcpy(self.string_pool[self.string_pool_used .. self.string_pool_used + command.len], command);
         self.string_pool_used += command.len;
 
         const entry = HistoryEntry{
@@ -634,7 +634,7 @@ pub fn addCommand(self: *Self, command: []const u8, exit_code: u8) !void {
             try self.ensurePoolSpace(disk_entry.command.len);
 
             if (self.string_pool_used > std.math.maxInt(u32)) return error.CommandTooLong;
-        const command_offset: u32 = @intCast(self.string_pool_used);
+            const command_offset: u32 = @intCast(self.string_pool_used);
             @memcpy(
                 self.string_pool[self.string_pool_used .. self.string_pool_used + disk_entry.command.len],
                 disk_entry.command,

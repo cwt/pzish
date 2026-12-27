@@ -189,8 +189,7 @@ fn escapeForShell(allocator: std.mem.Allocator, input: []const u8) ![]const u8 {
     // count escapes needed - O(n) with O(1) lookup
     var escape_count: usize = 0;
     for (input) |c| {
-        if (c == '\n' or c == '\r') escape_count += 2
-        else if (escape_table[c]) escape_count += 1;
+        if (c == '\n' or c == '\r') escape_count += 2 else if (escape_table[c]) escape_count += 1;
     }
 
     if (escape_count == 0) return allocator.dupe(u8, input);
@@ -772,9 +771,9 @@ fn tryKillCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
     if (word.len > 0 and word[0] == '-' and std.mem.eql(u8, base_cmd, "kill")) {
         const pattern = word[1..]; // strip leading -
         const signals = [_][]const u8{
-            "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE",
-            "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
-            "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU",
+            "HUP",  "INT",  "QUIT", "ILL",  "TRAP", "ABRT", "BUS",  "FPE",
+            "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "STKFLT",
+            "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU",
         };
         var matches = try std.ArrayList([]const u8).initCapacity(self.allocator, 16);
         defer {
@@ -815,7 +814,10 @@ fn tryKillCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
             if (n == 0) break;
             total += n;
         }
-        if (child.stdout) |*s| { s.close(compat.io()); child.stdout = null; }
+        if (child.stdout) |*s| {
+            s.close(compat.io());
+            child.stdout = null;
+        }
         _ = child.wait(compat.io()) catch {};
 
         var matches = try std.ArrayList([]const u8).initCapacity(self.allocator, 32);
@@ -992,7 +994,10 @@ fn tryJustCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
         if (std.mem.startsWith(u8, name, pattern)) {
             var dup = false;
             for (matches.items) |m| {
-                if (std.mem.eql(u8, m, name)) { dup = true; break; }
+                if (std.mem.eql(u8, m, name)) {
+                    dup = true;
+                    break;
+                }
             }
             if (!dup) {
                 const owned = try self.allocator.dupe(u8, name);
@@ -1093,9 +1098,9 @@ fn tryDockerCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !
 
     // Determine what to complete
     const needs_container = for ([_][]const u8{
-        "start", "stop", "restart", "rm", "logs", "exec", "attach", "inspect",
-        "kill", "pause", "unpause", "top", "stats", "cp", "diff", "export",
-        "port", "rename", "update", "wait",
+        "start", "stop",   "restart", "rm",   "logs",  "exec", "attach", "inspect",
+        "kill",  "pause",  "unpause", "top",  "stats", "cp",   "diff",   "export",
+        "port",  "rename", "update",  "wait",
     }) |s| {
         if (std.mem.eql(u8, subcmd, s)) break true;
     } else false;
@@ -1129,7 +1134,10 @@ fn tryDockerCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !
         if (n == 0) break;
         total += n;
     }
-    if (child.stdout) |*s| { s.close(compat.io()); child.stdout = null; }
+    if (child.stdout) |*s| {
+        s.close(compat.io());
+        child.stdout = null;
+    }
     _ = child.wait(compat.io()) catch {};
 
     var matches = try std.ArrayList([]const u8).initCapacity(self.allocator, 32);
@@ -1304,7 +1312,10 @@ fn tryZigBuildTargetCompletion(self: *Shell, pattern: []const u8, word_result: W
             // deduplicate
             var dup = false;
             for (matches.items) |m| {
-                if (std.mem.eql(u8, m, name)) { dup = true; break; }
+                if (std.mem.eql(u8, m, name)) {
+                    dup = true;
+                    break;
+                }
             }
             if (!dup) {
                 const owned = try self.allocator.dupe(u8, name);
@@ -1324,16 +1335,25 @@ fn tryZigBuildTargetCompletion(self: *Shell, pattern: []const u8, word_result: W
             i = marker + 14;
             continue;
         };
-        if (name_key >= search_end) { i = marker + 14; continue; }
+        if (name_key >= search_end) {
+            i = marker + 14;
+            continue;
+        }
         const name_start = name_key + 9;
-        const name_end = std.mem.indexOfScalarPos(u8, text, name_start, '"') orelse { i = name_start; continue; };
+        const name_end = std.mem.indexOfScalarPos(u8, text, name_start, '"') orelse {
+            i = name_start;
+            continue;
+        };
         const name = text[name_start..name_end];
         i = name_end + 1;
 
         if (name.len > 0 and std.mem.startsWith(u8, name, pattern)) {
             var dup = false;
             for (matches.items) |m| {
-                if (std.mem.eql(u8, m, name)) { dup = true; break; }
+                if (std.mem.eql(u8, m, name)) {
+                    dup = true;
+                    break;
+                }
             }
             if (!dup) {
                 const owned = try self.allocator.dupe(u8, name);
@@ -1413,7 +1433,10 @@ fn tryCargoBinCompletion(self: *Shell, cmd: []const u8, pattern: []const u8, wor
             if (name.len > 0 and std.mem.startsWith(u8, name, pattern)) {
                 var dup = false;
                 for (matches.items) |m| {
-                    if (std.mem.eql(u8, m, name)) { dup = true; break; }
+                    if (std.mem.eql(u8, m, name)) {
+                        dup = true;
+                        break;
+                    }
                 }
                 if (!dup) {
                     const owned = try self.allocator.dupe(u8, name);
@@ -1519,12 +1542,12 @@ fn tryGitCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !boo
     const is_subcommand_pos = parts.next() == null and std.mem.eql(u8, subcommand, pattern);
     if (is_subcommand_pos) {
         const git_subcommands = [_][]const u8{
-            "add",      "bisect",   "blame",    "branch",   "checkout",
-            "cherry-pick", "clean", "clone",    "commit",   "config",
-            "diff",     "fetch",    "grep",     "init",     "log",
-            "merge",    "mv",       "pull",     "push",     "rebase",
-            "remote",   "reset",    "restore",  "revert",   "rm",
-            "show",     "stash",    "status",   "switch",   "tag",
+            "add",         "bisect", "blame",   "branch", "checkout",
+            "cherry-pick", "clean",  "clone",   "commit", "config",
+            "diff",        "fetch",  "grep",    "init",   "log",
+            "merge",       "mv",     "pull",    "push",   "rebase",
+            "remote",      "reset",  "restore", "revert", "rm",
+            "show",        "stash",  "status",  "switch", "tag",
             "worktree",
         };
         for (&git_subcommands) |sc| {
@@ -1627,10 +1650,9 @@ fn tryGitCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !boo
 /// Triggers when user types `| <tab>` or `| gr<tab>` with short prefix.
 fn tryPipeCompletion(self: *Shell, word_result: WordResult) !bool {
     const pipe_targets = [_][]const u8{
-        "grep", "sort", "head", "tail", "wc", "uniq", "cut", "tr",
-        "awk", "sed", "jq", "tee", "xargs", "less", "more",
-        "cat", "rev", "column", "paste", "fold", "fmt",
-        "base64", "md5sum", "sha256sum",
+        "grep", "sort",   "head",  "tail", "wc",    "uniq",   "cut",    "tr",
+        "awk",  "sed",    "jq",    "tee",  "xargs", "less",   "more",   "cat",
+        "rev",  "column", "paste", "fold", "fmt",   "base64", "md5sum", "sha256sum",
     };
 
     const pattern = word_result.word;
@@ -2786,7 +2808,6 @@ fn applyCompletion(self: *Shell, pattern_len: usize) !void {
     self.edit_buf.len = @intCast(self.completion.original_len);
     self.edit_buf.cursor = @intCast(self.completion.word_end);
     _ = self.edit_buf.insertSlice(escaped_str);
-
 }
 
 pub fn displayCompletions(self: *Shell) !void {
@@ -3212,8 +3233,6 @@ pub fn acceptGhostText(self: *Shell) bool {
 
     return true;
 }
-
-
 
 /// Accept one character of ghost text (Alt+E).
 /// Returns true if a char was accepted.

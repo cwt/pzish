@@ -506,12 +506,7 @@ pub const JobTable = struct {
             try writer.print(" {s}\t{s}\n", .{ job.state.symbol(), job.command });
         } else {
             // Standard format
-            try writer.print("[{d}]{c}  {s}\t\t{s}\n", .{
-                job.id,
-                current_marker,
-                job.state.symbol(),
-                job.command
-            });
+            try writer.print("[{d}]{c}  {s}\t\t{s}\n", .{ job.id, current_marker, job.state.symbol(), job.command });
         }
     }
 };

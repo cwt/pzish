@@ -319,8 +319,7 @@ fn findParamOperandEnd(input: []const u8, start: usize, stop_slash: bool) usize 
 }
 
 fn appendLit(sh: *Shell, out: *std.ArrayList(u8), text: []const u8, escape: bool) !void {
-    if (escape) try glob.appendGlobEscaped(sh.allocator, out, text)
-    else try out.appendSlice(sh.allocator, text);
+    if (escape) try glob.appendGlobEscaped(sh.allocator, out, text) else try out.appendSlice(sh.allocator, text);
 }
 
 // ${@:offset} / ${@:offset:len} — positional params starting at `offset`
@@ -514,7 +513,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
             }
 
             // Check for $((arithmetic)) first
-            if (i + 1 < input.len and input[i] == '(' and input[i+1] == '(') {
+            if (i + 1 < input.len and input[i] == '(' and input[i + 1] == '(') {
                 i += 2; // skip ((
                 const expr_start = i;
 
@@ -531,7 +530,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                 }
 
                 if (paren_count == 0) {
-                    const expr = input[expr_start..i-1];
+                    const expr = input[expr_start .. i - 1];
                     i += 1; // consume final ) (first one was consumed in loop)
 
                     // Evaluate arithmetic expression (expansions first)
@@ -910,7 +909,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     }
                 } else if (i < input.len and input[i] == ':' and
                     (paramexp.isSubstringOffset(input[i + 1 ..]) or
-                    (i + 1 < input.len and input[i + 1] == ':')))
+                        (i + 1 < input.len and input[i + 1] == ':')))
                 {
                     // ${VAR:offset} or ${VAR:offset:length} - substring.
                     // Note: ${VAR:-x}, ${VAR:=x}, ${VAR:+x}, ${VAR:?x} are default/alt/assign/error
@@ -979,8 +978,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                                     var buf: [4]u8 = undefined;
                                     const upper = unicode_case.toUpper(cp);
                                     const enc_len = std.unicode.utf8Encode(upper, &buf) catch 0;
-                                    if (enc_len > 0) try result.appendSlice(sh.allocator, buf[0..enc_len])
-                                    else try result.appendSlice(sh.allocator, v[0..n]);
+                                    if (enc_len > 0) try result.appendSlice(sh.allocator, buf[0..enc_len]) else try result.appendSlice(sh.allocator, v[0..n]);
                                     try result.appendSlice(sh.allocator, v[n..]);
                                 }
                             },

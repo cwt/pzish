@@ -531,7 +531,7 @@ fn evaluateTestBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 /// negation, and `-a`/`-o` grouping.
 ///
 /// Public because builtins.testCmd delegates here.
-pub const TestSyntax = error{ TestSyntax };
+pub const TestSyntax = error{TestSyntax};
 
 /// POSIX 1/2/3/4/5+ argument `test` / `[` rules (#177). Returns
 /// error.TestSyntax for malformed expressions (bash exits with status 2).
@@ -858,9 +858,15 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
             var has_E = false;
             for (arg[1..]) |c| {
                 switch (c) {
-                    'e' => { has_e = true; has_E = false; },
+                    'e' => {
+                        has_e = true;
+                        has_E = false;
+                    },
                     'n' => has_n = true,
-                    'E' => { has_E = true; has_e = false; },
+                    'E' => {
+                        has_E = true;
+                        has_e = false;
+                    },
                     else => {
                         valid_flag = false;
                         break;
@@ -1066,7 +1072,8 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     }
     // break N / continue N: expand the count and reject invalid levels (#170).
     if (shell.functions.get(raw_cmd) == null and
-        (std.mem.eql(u8, raw_cmd, "break") or std.mem.eql(u8, raw_cmd, "continue")) and cmd_children.len == 2) {
+        (std.mem.eql(u8, raw_cmd, "break") or std.mem.eql(u8, raw_cmd, "continue")) and cmd_children.len == 2)
+    {
         const expanded = shell.expandVariablesNoTildeZ(cmd_children[1].value) catch return 1;
         defer expanded.deinit(shell.allocator);
         const arg = std.mem.trim(u8, expanded.slice, " \t\n\r");
@@ -1089,7 +1096,8 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // Falls back to normal path if args too large for stack buffers
     // Skip fast paths when prefix assignments exist (node.children layout differs)
     if (n_prefix == 0 and shell.functions.get(raw_cmd) == null and
-        ((raw_cmd.len == 1 and raw_cmd[0] == '[') or std.mem.eql(u8, raw_cmd, "test"))) {
+        ((raw_cmd.len == 1 and raw_cmd[0] == '[') or std.mem.eql(u8, raw_cmd, "test")))
+    {
         if (evaluateTestBuiltinFast(shell, node)) |result| {
             return result;
         } else |err| switch (err) {
@@ -1382,8 +1390,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // Functions override non-special builtins in bash (#173).
     if (!skip_functions and shell.functions.get(cmd_name) != null) {
         return callFunction(shell, cmd_name, expanded_args.items[1..]) catch |err| switch (err) {
-            error.ShellExit, error.FunctionReturn, error.ErrExit,
-            error.UnboundVariable, error.ParameterNotSet => err,
+            error.ShellExit, error.FunctionReturn, error.ErrExit, error.UnboundVariable, error.ParameterNotSet => err,
             else => 1,
         };
     }
@@ -3661,8 +3668,8 @@ fn quotedListIsEmpty(shell: *Shell, inner: []const u8) bool {
 fn isBareAtExpansion(item: []const u8) bool {
     return std.mem.eql(u8, item, "$@") or std.mem.eql(u8, item, "${@}") or
         (item.len >= 2 and item[0] == Shell.LIT_DOLLAR and
-        ((item.len == 2 and item[1] == '@') or
-        (item.len == 4 and item[1] == '{' and item[2] == '@' and item[3] == '}')));
+            ((item.len == 2 and item[1] == '@') or
+                (item.len == 4 and item[1] == '{' and item[2] == '@' and item[3] == '}')));
 }
 
 /// Unquoted "$@" preserves per-parameter field boundaries: each parameter is
@@ -3671,8 +3678,8 @@ fn isBareAtExpansion(item: []const u8) bool {
 fn emitUnquotedAt(fb: *FieldBuilder, exp: []const u8) !bool {
     const is_at = std.mem.eql(u8, exp, "$@") or std.mem.eql(u8, exp, "${@}") or
         (exp.len >= 2 and exp[0] == Shell.LIT_DOLLAR and
-        ((exp.len == 2 and exp[1] == '@') or
-        (exp.len == 4 and exp[1] == '{' and exp[2] == '@' and exp[3] == '}')));
+            ((exp.len == 2 and exp[1] == '@') or
+                (exp.len == 4 and exp[1] == '{' and exp[2] == '@' and exp[3] == '}')));
     if (!is_at) return false;
     const count = positionalCount(fb.shell);
     var k: usize = 1;
@@ -5638,8 +5645,7 @@ fn featResolve(shell: *Shell, raw: []const u8, allow_tier: ?FeatTier) ?struct { 
                     if (!std.mem.eql(u8, t, tier_name)) continue;
                 }
                 if (featManifestField(content, "kind")) |kv| {
-                    if (std.mem.eql(u8, kv, "session")) kind = .session
-                    else if (!std.mem.eql(u8, kv, "oneshot")) continue;
+                    if (std.mem.eql(u8, kv, "session")) kind = .session else if (!std.mem.eql(u8, kv, "oneshot")) continue;
                 }
             } else |_| {}
 
@@ -5954,7 +5960,10 @@ fn featStrippedEnv(shell: *Shell, bin_dir: []const u8) !Envp {
             defer alloc.free(val);
             // Reject control bytes so an inherited locale cannot inject envp.
             var clean = true;
-            for (val) |c| if (c < 0x20 or c == 0x7f) { clean = false; break; };
+            for (val) |c| if (c < 0x20 or c == 0x7f) {
+                clean = false;
+                break;
+            };
             if (clean) try add(alloc, &owned, &ptrs, try std.fmt.allocPrint(alloc, "{s}={s}", .{ key, val }));
         } else |_| {}
     }

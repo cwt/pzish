@@ -121,7 +121,7 @@ pub const EditBuffer = struct {
             std.mem.copyBackwards(
                 u8,
                 self.text[self.cursor + 1 .. self.len + 1],
-                self.text[self.cursor .. self.len],
+                self.text[self.cursor..self.len],
             );
         }
         self.text[self.cursor] = char;
@@ -139,7 +139,7 @@ pub const EditBuffer = struct {
             std.mem.copyBackwards(
                 u8,
                 self.text[self.cursor + take .. self.len + take],
-                self.text[self.cursor .. self.len],
+                self.text[self.cursor..self.len],
             );
         }
         @memcpy(self.text[self.cursor .. self.cursor + take], chars[0..take]);
@@ -332,7 +332,6 @@ pub const EditBuffer = struct {
     fn isWordChar(c: u8) bool {
         return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c >= 0x80;
     }
-
 };
 
 /// Single owner for terminal row/col/deferred-wrap tracking across cursor
@@ -866,7 +865,7 @@ pub const TermView = struct {
         if (truncated_prompt) {
             if (w <= 3) {
                 _ = self.emit("\x1b[0m");
-                _ = self.emit(".. "[0 .. w -| 1]);
+                _ = self.emit(".. "[0..w -| 1]);
             } else {
                 _ = self.emit(prompt[0..prompt_trunc.byte_len]);
                 _ = self.emit("\x1b[0m.. ");
@@ -1001,8 +1000,9 @@ pub const TermView = struct {
         // header line: geometry + computed cursor model
         var w1: std.Io.Writer = .fixed(&buf);
         w1.print("RENDER w={d} h={d} | term.row={d} col={d} rows_owned={d} | render_row={d} col={d} cursor_row={d} col={d} | blen={d} cur={d} | bytes=", .{
-            w, self.term.height, self.term.row, self.term.col, self.term.rows_owned,
-            render_row, render_col, cursor_row, cursor_col, blen, cur,
+            w,          self.term.height, self.term.row, self.term.col, self.term.rows_owned,
+            render_row, render_col,       cursor_row,    cursor_col,    blen,
+            cur,
         }) catch {};
         _ = f.writePositionalAll(compat.io(), w1.buffered(), end) catch return;
         // escaped emitted bytes
@@ -1033,7 +1033,6 @@ pub const TermView = struct {
         self.last_hash = 0xDEADBEEF;
         self.last_cursor = 0xFFFF;
     }
-
 };
 
 // tests
