@@ -1,6 +1,6 @@
 # pzish POSIX portability plan
 
-Status: implemented (core portability + native macOS/BSD/DragonFly CI green, with an optional self-hosted Apple Silicon job; DragonFly uses Zig 0.16.0 via `pkg`; PTY suite in CI and prebuilt non-Linux release assets remain Linux-only)
+Status: implemented (core portability + native macOS/BSD/DragonFly CI green, with an optional self-hosted Apple Silicon job; DragonFly uses Zig 0.16.0 via `pkg`; PTY suite in CI remains Linux-only, prebuilt checksummed release binaries and `gf` feat catalog cover every supported POSIX target)
 Scope: make the pzish shell core and its feat ecosystem run natively on Linux,
 macOS, FreeBSD, OpenBSD, and NetBSD without Linux-specific runtime assumptions.
 Baseline inspected: pzish 0.26.4 (rev 684).
@@ -460,8 +460,9 @@ to `usize` before calling `std.os.linux.errno`.
       `MACOS_ARM64_RUNNER` (GitHub's hosted arm64 runner quota is too unreliable
       to gate on; set that variable to a self-hosted Apple Silicon runner to
       enable blocking arm64 CI). `aarch64-macos` is cross-built with all feats in CI
-      (interactive PTY suite and prebuilt macOS release binaries remain
-      Linux-only in CI; arm64 PTY verified manually).
+      (interactive PTY suite in CI remains Linux-only; macOS arm64 PTY
+      verified manually; both macOS binaries ship on releases, with arm64
+      cross-compiled and ad-hoc signed by Zig).
   - [x] FreeBSD, OpenBSD, NetBSD build + `zig build test` + smoke/regress.
     - Added pinned `vmactions/{freebsd,openbsd,netbsd}-vm` jobs (full commit
       SHAs) with package prepare steps and `scripts/ci-bsd.sh`, which downloads
@@ -492,13 +493,13 @@ to `usize` before calling `std.os.linux.errno`.
       `-Dfeats=all`, runs the source gate, and cross-compiles the compat test
       root with `--test-no-exec`.
 - [x] Update packaging:
-  - [x] `install.sh` macOS preview flow and checksummed release assets.
-    - `install.sh` documents the source-build macOS preview (no unverified
-      binaries), verifies Linux release downloads against
-      `SHA256SUMS-$target` (published by `release.yaml`), and smoke-tests the
-      staged binary before installing. Release assets remain Linux-only for
-      now even though native macOS/BSD runtime CI is green; publishing
-      non-Linux binaries is a separate release-scope decision.
+  - [x] `install.sh` POSIX release installer and checksummed release assets.
+    - `install.sh` normalises the independent `pzish-v<semver>` tag, downloads
+      prebuilt binaries for Linux, macOS, FreeBSD, OpenBSD, NetBSD and
+      DragonFly, verifies them against `SHA256SUMS-$target` (published by
+      `release.yaml`, with BSD `sha256 -q` support), and smoke-tests the
+      staged binary before installing. `release.yaml` publishes the full
+      POSIX matrix plus `.deb` packages and `gf` feat tarballs/index.
   - [x] `.deb`/PKGBUILD remain Linux-specific (fine), add per-OS packaging
         notes only when release artifacts exist.
     - Kept Linux packaging; refreshed stale `/proc/self/exe` comments to the
@@ -508,7 +509,8 @@ to `usize` before calling `std.os.linux.errno`.
     - Native macOS Intel (`macos-15-intel`) and FreeBSD/OpenBSD/NetBSD VM CI
       jobs are green, with `aarch64-macos` cross-built and a best-effort native
       arm64 job; README rows are updated to Supported with honest notes that
-      PTY tests and prebuilt release binaries remain Linux-only.
+      PTY tests in CI remain Linux-only; prebuilt release binaries now cover
+      all supported POSIX targets.
       `pzish.1` documents the per-target profile backends and fail-closed
       behavior.
 - [x] Verify docs examples (`docs/agents.md`, `docs/security.md`,

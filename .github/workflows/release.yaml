@@ -1,13 +1,16 @@
 name: release
 
-# Cut a release by pushing a tag:  git tag v0.22.0 && git push origin v0.22.0
-# The tag is the single source of truth. This workflow refuses to publish if
-# the tag and build.zig.zon disagree, if tests fail, or if any build fails —
-# then creates the GitHub release with the pzish binaries and the feat catalog.
-# (AUR is published by hand from packaging/PKGBUILD — see issue #6.)
+# Cut a release by pushing `pzish-v<version>` (matching build.zig.zon), e.g.
+#   git tag pzish-v0.1.0 && git push origin pzish-v0.1.0
+# pzish keeps an independent version line from upstream rotkonetworks/zish
+# (fork baseline: zish 0.26.4), so identical version numbers never imply
+# feature parity. The tag is the single source of truth: verify fails on a
+# version mismatch or test failure, `create` publishes the release once, and
+# parallel jobs then attach the compiled binaries, checksums, .debs, and feat
+# catalog. (AUR is published by hand from packaging/PKGBUILD.)
 on:
   push:
-    tags: ['v*']
+    tags: ['pzish-v*']
 
 permissions:
   contents: write
@@ -20,14 +23,14 @@ jobs:
       - name: checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: version consistency (tag == build.zig.zon)
+      - name: version consistency (pzish-v<tag> == build.zig.zon)
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME#v}"
+          tag="${GITHUB_REF_NAME#pzish-v}"
           zon="$(grep -oP '\.version\s*=\s*"\K[^"]+' build.zig.zon)"
           echo "tag=$tag  build.zig.zon=$zon"
           if [ "$tag" != "$zon" ]; then
-            echo "::error::tag v$tag does not match build.zig.zon version $zon — bump build.zig.zon before tagging"
+            echo "::error::tag $GITHUB_REF_NAME does not match build.zig.zon version $zon — bump build.zig.zon before tagging"
             exit 1
           fi
 
@@ -39,19 +42,59 @@ jobs:
       - name: test
         run: zig build test
 
-  # ── Build per-arch binaries and attach them to the GitHub release ──────────
-  build:
+  # ── Create the release once so parallel uploads cannot race on creation ────
+  create:
     needs: verify
     runs-on: ubuntu-latest
+    steps:
+      - name: version
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME#pzish-v}" >> "$GITHUB_OUTPUT"
+
+      - name: create release
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
+        with:
+          name: pzish ${{ steps.ver.outputs.version }}
+          body: |
+            pzish ${{ steps.ver.outputs.version }} — Portable Zig Shell for POSIX systems.
+
+            **Independent versioning:** pzish is a fork of `rotkonetworks/zish` (fork baseline `zish 0.26.4`) with its own `pzish-v<version>` tag line. The version number does not correspond to upstream `zish` releases.
+
+            ### Prebuilt binaries (checksummed with `SHA256SUMS-<target>`)
+            - Linux (static musl): `x86_64-linux`, `aarch64-linux`
+            - macOS: `x86_64-macos`, `aarch64-macos` (cross-compiled with Zig, ad-hoc signed — no GitHub-hosted Apple Silicon runner required)
+            - BSD: `x86_64-freebsd`, `x86_64-openbsd`, `x86_64-netbsd`, `x86_64-dragonfly` (DragonFly built natively in the 6.4.2 VM)
+            - Debian/Ubuntu: `pzish_${{ steps.ver.outputs.version }}-1_amd64.deb`, `pzish_${{ steps.ver.outputs.version }}-1_arm64.deb` (static musl, install-tested natively)
+            - Feat catalog: `index.jsonl` + per-arch static-musl tarballs for `gf`
+
+            Install with `sh install.sh` (or `sh install.sh ${{ github.ref_name }}`).
+          prerelease: false
+
+  # ── Build standalone shell binaries for every Zig-supported POSIX target ───
+  # Linux uses static musl (no glibc floor, matching the .deb). macOS and BSD
+  # binaries link against their platform libc via Zig's cross-linker; macOS
+  # Mach-O output carries an ad-hoc code signature.
+  build:
+    needs: create
+    runs-on: ubuntu-latest
     strategy:
-      # Serialize the arch builds: both attach to the same GitHub release, and
-      # softprops/action-gh-release CREATES it if missing. Run in parallel and
-      # the two jobs race to create it — one wins, the other 422s
-      # ("already_exists") and the release ships with only one arch's binary.
-      # One at a time: the first creates the release, the second just uploads.
-      max-parallel: 1
+      fail-fast: false
       matrix:
-        target: [x86_64-linux, aarch64-linux]
+        include:
+          - zig_target: x86_64-linux-musl
+            asset: x86_64-linux
+          - zig_target: aarch64-linux-musl
+            asset: aarch64-linux
+          - zig_target: x86_64-macos
+            asset: x86_64-macos
+          - zig_target: aarch64-macos
+            asset: aarch64-macos
+          - zig_target: x86_64-freebsd
+            asset: x86_64-freebsd
+          - zig_target: x86_64-openbsd
+            asset: x86_64-openbsd
+          - zig_target: x86_64-netbsd
+            asset: x86_64-netbsd
     steps:
       - name: checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -60,40 +103,61 @@ jobs:
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
+          cache-key: ${{ matrix.zig_target }}
 
-      # Static musl: no glibc version floor, so the same binary runs on any
-      # Linux distro. It is the binary the .deb ships, and the deb job runs
-      # the regression suite against it on each arch.
-      - name: build ${{ matrix.target }}
+      - name: build ${{ matrix.asset }}
         run: |
-          zig build --release=safe -Dstrip=true -Dtarget=${{ matrix.target }}-musl -Dlto=false
-          mv zig-out/bin/pzish zig-out/bin/pzish-${{ matrix.target }}
-
-      # install.sh refuses to install a binary it cannot verify, so the
-      # checksum has to ship alongside it. One file per target; GitHub merges
-      # same-named assets across matrix jobs, so each job publishes its own.
-      - name: checksum ${{ matrix.target }}
-        run: |
-          cd zig-out/bin
-          sha256sum pzish-${{ matrix.target }} > SHA256SUMS-${{ matrix.target }}
+          zig build --release=safe -Dstrip=true -Dtarget=${{ matrix.zig_target }} -Dlto=false
+          mv zig-out/bin/pzish pzish-${{ matrix.asset }}
+          sha256sum pzish-${{ matrix.asset }} > SHA256SUMS-${{ matrix.asset }}
 
       - name: attach to release
         uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
         with:
           files: |
-            zig-out/bin/pzish-${{ matrix.target }}
-            zig-out/bin/SHA256SUMS-${{ matrix.target }}
+            pzish-${{ matrix.asset }}
+            SHA256SUMS-${{ matrix.asset }}
+          fail_on_unmatched_files: true
+
+  # ── DragonFly BSD: no Zig libc target, so build natively in the 6.4.2 VM ───
+  dragonfly:
+    needs: create
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: build native DragonFly binary in VM
+        uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2 # v1.3.5
+        with:
+          release: "6.4.2"
+          arch: x86_64
+          mem: 4096
+          cpu: 2
+          copyback: true
+          prepare: pkg install -y bash coreutils curl python312 ca_root_nss zig
+          run: |
+            zig build --release=safe -Dstrip=true -Dlto=false
+            cp zig-out/bin/pzish pzish-x86_64-dragonfly
+            gsha256sum pzish-x86_64-dragonfly > SHA256SUMS-x86_64-dragonfly
+
+      - name: attach to release
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
+        with:
+          files: |
+            pzish-x86_64-dragonfly
+            SHA256SUMS-x86_64-dragonfly
           fail_on_unmatched_files: true
 
   # ── Debian/Ubuntu/Proxmox .deb (static musl), install-tested natively ─────
   # One static binary per arch, so one .deb covers every Debian derivative.
   # Each arch builds and installs on its OWN runner: check.sh runs the full
   # regression suite against the installed /usr/bin/pzish, so arm64 is tested
-  # on arm64 rather than only cross-linked. The release exists (build made it).
+  # on arm64 rather than only cross-linked.
   deb:
-    needs: build
+    needs: create
     strategy:
-      # One arch failing must not cancel the other's upload.
       fail-fast: false
       matrix:
         include:
@@ -110,9 +174,10 @@ jobs:
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
+          cache-key: ${{ matrix.arch }}
 
       - name: build .deb
-        run: packaging/deb/build.sh ${{ matrix.arch }} "${GITHUB_REF_NAME#v}" dist
+        run: packaging/deb/build.sh ${{ matrix.arch }} "${GITHUB_REF_NAME#pzish-v}" dist
 
       - name: install-test .deb
         run: |
@@ -127,10 +192,11 @@ jobs:
 
   # ── Build the feat catalog (static-musl tarballs + index) that gf resolves ─
   # gf's default index is <release>/latest/download/index.jsonl, with each entry
-  # pinning an immutable <release>/download/<tag>/<file> tarball. `make dist-all`
-  # cross-compiles every feat to static musl for both arches and emits the index.
+  # pinning an immutable <release>/download/<tag>/<file> tarball URL + sha256.
+  # `make dist-all` cross-compiles every feat to static musl for both arches and
+  # emits the index, using REL_TAG=${{ github.ref_name }} (pzish-v<version>).
   feats:
-    needs: build   # the release exists by now (build creates it); this attaches
+    needs: create
     runs-on: ubuntu-latest
     steps:
       - name: checkout

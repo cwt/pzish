@@ -127,7 +127,8 @@ dist-agent:
 # Entries are tier "standard": both `make dist-all` and gf's built-in
 # DEFAULT_FEAT_INDEX publish to and resolve from cwt/pzish releases.
 REL_REPO ?= cwt/pzish
-REL_TAG  ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0)
+# pzish uses its own `pzish-v<semver>` tag line, independent of upstream zish.
+REL_TAG  ?= pzish-v$(shell sed -n 's/^ *\.version *= *"\([^"]*\)",/\1/p' build.zig.zon)
 REL_BASE  = https://github.com/$(REL_REPO)/releases/download/$(REL_TAG)
 DIST_ARCHES ?= x86_64 aarch64
 

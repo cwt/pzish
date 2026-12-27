@@ -2,8 +2,8 @@
 #
 # pzish installer.
 #
-#   sh install.sh              install the latest release
-#   sh install.sh v0.16.0      install a specific version
+#   sh install.sh                   install the latest release
+#   sh install.sh pzish-v0.1.0      install a specific release tag
 #   PREFIX=/usr/local sh install.sh
 #
 # Prefers your system package manager when pzish is packaged for it, otherwise
@@ -22,6 +22,17 @@ VERSION="${1:-latest}"
 PREFIX="${PREFIX:-$HOME/.local}"
 BINDIR="$PREFIX/bin"
 
+# Release tags are `pzish-v<semver>` (an independent version line from
+# upstream rotkonetworks/zish). Accept the full tag, `v<semver>`, or bare
+# `<semver>` and normalise to the tag the release assets were published under.
+if [ "$VERSION" = "latest" ]; then
+    TAG=latest
+else
+    ver=${VERSION#pzish-}
+    ver=${ver#v}
+    TAG="pzish-v$ver"
+fi
+
 say()  { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -35,34 +46,16 @@ have() { command -v "$1" >/dev/null 2>&1; }
 os=$(uname -s)
 arch=$(uname -m)
 
-macos_preview=0
 case "$os" in
-    Linux) ;;
-    Darwin)
-        # macOS is a source-build preview: the shell and all feats build, and
-        # native macOS Intel CI is green (build + unit tests + smoke +
-        # regress.sh with Homebrew bash); arm64 CI is gated on a self-hosted
-        # Apple Silicon runner (aarch64-macos is cross-built in CI). There are no prebuilt macOS release
-        # binaries yet, so install.sh builds from source.
-        macos_preview=1
-        if ! have zig; then
-            die "macOS support needs to be built from source (no prebuilt binaries yet).
-
-Native macOS Intel CI is green (arm64 CI is gated on a self-hosted Apple
-Silicon runner), but prebuilt macOS release binaries are not published yet.
-
-Install Zig 0.16.0 or 0.17.x and re-run:
-  brew install zig
-  sh install.sh"
-        fi
-        ;;
-    *)
-        die "unsupported OS: $os (pzish targets POSIX systems; macOS is a preview)"
-        ;;
+    Linux)          os_suffix=linux ;;
+    Darwin)         os_suffix=macos ;;
+    FreeBSD)        os_suffix=freebsd ;;
+    OpenBSD)        os_suffix=openbsd ;;
+    NetBSD)         os_suffix=netbsd ;;
+    DragonFly)      os_suffix=dragonfly ;;
+    *) die "unsupported OS: $os (pzish targets Linux, macOS, and the BSDs)" ;;
 esac
 
-os_suffix=linux
-[ "$os" = "Darwin" ] && os_suffix=macos
 case "$arch" in
     x86_64|amd64)  target="x86_64-$os_suffix" ;;
     aarch64|arm64) target="aarch64-$os_suffix" ;;
@@ -103,27 +96,23 @@ else
     die "need curl or wget"
 fi
 
-if [ "$VERSION" = "latest" ]; then
+if [ "$TAG" = "latest" ]; then
     base="https://github.com/$REPO/releases/latest/download"
 else
-    base="https://github.com/$REPO/releases/download/$VERSION"
+    base="https://github.com/$REPO/releases/download/$TAG"
 fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-if [ "$macos_preview" = "1" ]; then
-    say "macOS preview: no prebuilt binary, building from source..."
-else
-    say "Downloading pzish-$target ($VERSION)..."
-fi
-if [ "$macos_preview" = "1" ] || ! fetch "$base/pzish-$target" "$tmp/pzish"; then
-    [ "$macos_preview" = "1" ] || warn "No release binary for $target."
+say "Downloading pzish-$target ($TAG)..."
+if ! fetch "$base/pzish-$target" "$tmp/pzish"; then
+    warn "No release binary for $target."
     if have zig; then
-        [ "$macos_preview" = "1" ] || say "Zig found — building from source instead."
+        say "Zig found — building from source instead."
         src="$tmp/src"
         mkdir -p "$src"
-        ref=$([ "$VERSION" = "latest" ] && echo main || echo "$VERSION")
+        ref=$([ "$TAG" = "latest" ] && echo main || echo "$TAG")
         fetch "https://github.com/$REPO/archive/$ref.tar.gz" "$tmp/src.tar.gz" \
             || die "could not download source"
         tar -xzf "$tmp/src.tar.gz" -C "$src" --strip-components=1
@@ -142,9 +131,12 @@ else
         elif have shasum; then
             want=$(grep " pzish-$target\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
             got=$(shasum -a 256 "$tmp/pzish" | cut -d' ' -f1)
+        elif have sha256; then
+            want=$(grep " pzish-$target\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
+            got=$(sha256 -q "$tmp/pzish")
         else
             want=""; got=""
-            warn "no sha256sum/shasum available — cannot verify download"
+            warn "no sha256sum/shasum/sha256 available — cannot verify download"
         fi
 
         if [ -n "$want" ]; then

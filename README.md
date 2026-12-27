@@ -8,6 +8,8 @@ Portable Zig Shell — a fast, UTF-8 native, bash-compatible shell for POSIX sys
 > `pzish` is a portable fork of [**rotkonetworks/zish**](https://github.com/rotkonetworks/zish). All original architecture, implementation, and credit belong to **Rotko Networks and the `zish` contributors**.
 >
 > **`pzish` is not intended to compete with upstream `zish`.** Upstream `zish` intentionally focuses on being a lean, Linux-only shell built around zero-libc Linux syscalls and Linux kernel sandboxing (`Landlock` + `seccomp`). `pzish` exists specifically to invest in **cross-POSIX portability** (Linux, macOS, DragonFly BSD, FreeBSD, OpenBSD, NetBSD) and full native UTF-8 support while keeping bash compatibility and the feat ecosystem.
+>
+> **Independent versioning:** `pzish` forked at upstream `zish 0.26.4` but uses its own `pzish-v<semver>` release line starting at `pzish-v0.1.0`. Version numbers are not shared with upstream and do not imply feature parity with the same `zish` version.
 
 ## Portability & UTF-8
 
@@ -18,7 +20,7 @@ compile-only targets remain in development or planned (see
 | Platform | Status | Milestone / notes |
 | --- | --- | --- |
 | Linux (`x86_64`, `aarch64`) | Supported | Full suite (`zig build test -Dfeats=all`, `regress.sh`, `pty_test.py`, `bench.sh`) on Zig 0.16.0 and 0.17.x; Landlock + seccomp sandbox |
-| macOS (`aarch64`, `x86_64`) | Supported | Native `macos-15-intel` CI green and `aarch64-macos` cross-built with all feats; native arm64 job gated on repo variable `MACOS_ARM64_RUNNER` (set it to a self-hosted Apple Silicon runner for blocking arm64 CI; GitHub's hosted arm64 quota is too unreliable to gate on); Seatbelt sandbox backend (interactive PTY suite and prebuilt release binaries remain Linux-only in CI; arm64 PTY verified manually) |
+| macOS (`aarch64`, `x86_64`) | Supported | Native `macos-15-intel` CI green and `aarch64-macos` cross-built with all feats; prebuilt binaries for both arches ship on releases (arm64 cross-compiled with Zig, ad-hoc signed — no Apple Silicon runner quota needed); optional native arm64 job gated on repo variable `MACOS_ARM64_RUNNER`; Seatbelt sandbox backend (arm64 PTY verified manually) |
 | DragonFly BSD (`x86_64`) | Supported | Native DragonFly 6.4.2 VM CI green (`zig build --release=safe -Dlto=false -Dfeats=all`, `zig build test -Dfeats=all`, smoke, `regress.sh`) with Zig 0.16.0 via `pkg` (not in CI cross-build: Zig provides no DragonFly libc); PTY suite verified manually; restrictive profiles fail closed (`Unsupported`, no path-write backend); login-shell `/etc/profile` fortune and strict invalid-UTF-8 handling differ from bash |
 | FreeBSD (`x86_64`) | Supported | Native FreeBSD 15.2 VM CI green (`zig build test -Dfeats=all`, smoke, `regress.sh`); restrictive profiles fail closed (Capsicum cannot express path-write roots for arbitrary children); PTY suite not yet in VM CI |
 | OpenBSD (`x86_64`, `aarch64` cross-build) | Supported | Native OpenBSD 7.8 VM CI green (`zig build test -Dfeats=all`, smoke, `regress.sh`); `unveil`+`pledge` `readonly` backend implemented, `workdir`/`--allow-write` fail closed (unveil resets on exec); PTY suite not yet in VM CI |
@@ -26,8 +28,10 @@ compile-only targets remain in development or planned (see
 
 CI runs native macOS build/unit/smoke/regress jobs on the Intel runner, an
 optional self-hosted Apple Silicon job, FreeBSD/OpenBSD/NetBSD/DragonFly VM jobs,
-and a six-target cross-build matrix (all green); interactive PTY tests and
-prebuilt release binaries currently run on Linux only. Kernel `--profile` sandboxing uses Landlock+seccomp on Linux,
+and a six-target cross-build matrix (all green); interactive PTY tests in CI
+run on Linux only, while prebuilt checksummed release binaries cover Linux,
+macOS (both arches), FreeBSD, OpenBSD, NetBSD and DragonFly BSD, plus static-musl
+`.deb` packages and the `gf` feat catalog. Kernel `--profile` sandboxing uses Landlock+seccomp on Linux,
 Seatbelt on macOS, and unveil+pledge (read-only) on OpenBSD; DragonFly BSD, FreeBSD/NetBSD and
 unsupported profiles fail closed rather than running unrestricted.
 
@@ -37,6 +41,19 @@ Native UTF-8 highlights (built on the UTF-8 PR stack submitted to `rotkonetworks
 - `\uXXXX` and `\UXXXXXXXX` escapes
 - Character-aware `${#var}`, `${var:off:len}`, `read -n`/`read -N`, and `printf "'c"`
 - UTF-8 globbing, POSIX character classes (`[[:alpha:]]`, etc.), regex, and IFS handling
+
+## Install Prebuilt Binaries
+
+```sh
+sh install.sh                    # latest release (verifies SHA256SUMS-<target>)
+sh install.sh pzish-v0.1.0       # a specific release tag (v0.1.0 / 0.1.0 also accepted)
+```
+
+Releases attach checksummed standalone binaries for `x86_64-linux` and
+`aarch64-linux` (static musl), `x86_64-macos` and `aarch64-macos`,
+`x86_64-freebsd`, `x86_64-openbsd`, `x86_64-netbsd`, `x86_64-dragonfly`,
+Debian/Ubuntu `.deb` packages for `amd64`/`arm64`, and the `gf` feat catalog
+(`index.jsonl` + per-arch static-musl tarballs).
 
 ## Build from Source
 
