@@ -2,7 +2,6 @@ const Shell = @This();
 
 const std = @import("std");
 const compat = @import("compat.zig");
-const paramexp = @import("paramexp.zig");
 const prompt_mod = @import("prompt.zig");
 const arith = @import("arith.zig");
 const unicode_case = @import("unicode_case.zig");
@@ -16,9 +15,7 @@ pub const LIT_BACKTICK = lexer.LIT_BACKTICK;
 pub const LIT_CTRL = lexer.LIT_CTRL;
 const parser = @import("parser.zig");
 const ast = @import("ast.zig");
-const glob = @import("glob.zig");
 const hist = @import("history.zig");
-const tty = @import("tty.zig");
 const input_mod = @import("input.zig");
 const completion_mod = @import("completion.zig");
 const eval = @import("eval.zig");
@@ -1246,54 +1243,6 @@ fn log(self: *Shell, last_action: Action) !void {
         try compat.writeAll(file, slice);
     }
 }
-
-/// Log every executed command with exit code and duration for training data.
-pub fn logCommandExecution(command: []const u8, exit_code: u8, elapsed: i64) void {
-    if (command.len == 0 or command.len > 2048) return;
-
-    var path_buf: [512]u8 = undefined;
-    const home = compat.getEnvVarOwned(std.heap.page_allocator, "HOME") catch return;
-    defer std.heap.page_allocator.free(home);
-    const path = std.fmt.bufPrint(&path_buf, "{s}/.zish/command_log.jsonl", .{home}) catch return;
-
-    const file = std.Io.Dir.cwd().openFile(compat.io(), path, .{ .mode = .write_only }) catch |e| switch (e) {
-        error.FileNotFound => std.Io.Dir.cwd().createFile(compat.io(), path, .{}) catch return,
-        else => return,
-    };
-    defer file.close(compat.io());
-    const end_pos = file.length(compat.io()) catch return;
-
-    var cwd_buf: [256]u8 = undefined;
-    const cwd = posix.getcwd(&cwd_buf) catch "?";
-
-    const ts: u64 = @bitCast(compat.timestamp());
-    var buf: [4096]u8 = undefined;
-    var pos: usize = 0;
-    pos += logCopy(&buf, pos, "{\"cmd\":\"");
-    pos = logEscape(&buf, pos, command);
-    pos += logCopy(&buf, pos, "\",\"cwd\":\"");
-    pos = logEscape(&buf, pos, cwd);
-    pos += logCopy(&buf, pos, "\",\"exit\":");
-    pos += (std.fmt.bufPrint(buf[pos..], "{d}", .{exit_code}) catch return).len;
-    pos += logCopy(&buf, pos, ",\"dur\":");
-    pos += (std.fmt.bufPrint(buf[pos..], "{d}", .{elapsed}) catch return).len;
-    pos += logCopy(&buf, pos, ",\"ts\":");
-    pos += (std.fmt.bufPrint(buf[pos..], "{d}", .{ts}) catch return).len;
-    pos += logCopy(&buf, pos, "}\n");
-    file.writePositionalAll(compat.io(), buf[0..pos], end_pos) catch {};
-}
-
-/// Shared helpers for JSON log writing.
-fn logCopy(buf: *[4096]u8, pos: usize, s: []const u8) usize {
-    if (pos + s.len > buf.len) return 0;
-    @memcpy(buf[pos..][0..s.len], s);
-    return s.len;
-}
-
-fn logEscape(buf: *[4096]u8, start: usize, s: []const u8) usize {
-    return trace.escapeJsonFixed(buf, start, s);
-}
-
 
 fn readNextAction(self: *Shell) !Action {
     // Wait for input with poll() before reading, and let EINTR surface: a

@@ -22,8 +22,6 @@ const heredoc = @import("heredoc.zig");
 const prompt_mod = @import("prompt.zig");
 const input_mod = @import("input.zig");
 const completion_mod = @import("completion.zig");
-const dispatch = @import("dispatch.zig");
-const eval = @import("eval.zig");
 const editor = @import("editor.zig");
 const unicode = @import("unicode.zig");
 
@@ -457,8 +455,6 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                         h.addCommand(command, self.last_exit_code) catch {};
                     }
 
-                    // Log command execution for training data
-                    Shell.logCommandExecution(command, self.last_exit_code, elapsed);
                 }
 
                 // flush any command output before rendering new prompt

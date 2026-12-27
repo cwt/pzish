@@ -10,7 +10,6 @@ const argv_mod = @import("argv.zig");
 const glob = @import("glob.zig");
 const Shell = @import("Shell.zig");
 const brace = @import("brace.zig");
-const parser = @import("parser.zig");
 const builtins = @import("builtins.zig");
 const jobs = @import("jobs.zig");
 const trace = @import("trace.zig");

@@ -1,7 +1,6 @@
 // completion.zig - Tab completion logic for pzish
 const std = @import("std");
 const compat = @import("compat.zig");
-const feat_path = @import("feat_path.zig");
 const Shell = @import("Shell.zig");
 const tty = @import("tty.zig");
 const git = @import("git.zig");
@@ -10,7 +9,6 @@ const unicode = @import("unicode.zig");
 const sanitize = @import("sanitize.zig");
 const input_mod = @import("input.zig");
 const keywords = @import("keywords.zig");
-const hist = @import("history.zig");
 
 /// Append a duped match; return false (freeing on error) on OOM.
 fn appendMatchOwned(alloc: std.mem.Allocator, matches: *std.ArrayList([]const u8), s: []const u8) bool {
@@ -1724,7 +1722,6 @@ fn tryHistoryCompletion(self: *Shell, current_input: []const u8) !bool {
         // replace entire input with the history match
         self.edit_buf.clear();
         _ = self.edit_buf.insertSlice(matches.items[0]);
-        logCompletionWith(self.edit_buf.slice(), 0, prefix, matches.items[0], .history_menu);
         try self.renderLine();
         return true;
     }
@@ -2618,7 +2615,6 @@ fn applySingleCompletion(self: *Shell, match: []const u8, word_result: WordResul
     _ = self.edit_buf.insertSlice(escaped);
 
     // log accepted completion for training data
-    logCompletion(self.edit_buf.slice(), word_result.start, pattern, match);
 
     try self.renderLine();
     return true;
@@ -2791,9 +2787,6 @@ fn applyCompletion(self: *Shell, pattern_len: usize) !void {
     self.edit_buf.cursor = @intCast(self.completion.word_end);
     _ = self.edit_buf.insertSlice(escaped_str);
 
-    // log accepted completion for training data
-    const pattern = match[0..pattern_len];
-    logCompletion(self.edit_buf.slice(), self.completion.word_start, pattern, match);
 }
 
 pub fn displayCompletions(self: *Shell) !void {
@@ -2950,70 +2943,6 @@ pub fn displayCompletions(self: *Shell) !void {
     try self.stdout().flush();
     self.completion.displayed = true;
 }
-
-// Log accepted completions to ~/.zish/completion_log.jsonl.
-// Format: {"ctx":"text","pfx":"prefix","cmp":"completion","src":"tab|ghost_h|hist","ts":N}
-const CompletionSource = enum { tab, ghost_history, history_menu };
-
-fn logCompletionWith(cmd: []const u8, word_start: usize, prefix: []const u8, completion: []const u8, source: CompletionSource) void {
-    logCompletionImpl(cmd, word_start, prefix, completion, source);
-}
-
-fn logCompletion(cmd: []const u8, word_start: usize, prefix: []const u8, completion: []const u8) void {
-    logCompletionImpl(cmd, word_start, prefix, completion, .tab);
-}
-
-fn logCompletionImpl(cmd: []const u8, word_start: usize, prefix: []const u8, completion: []const u8, source: CompletionSource) void {
-    var path_buf: [512]u8 = undefined;
-    const home = compat.getEnvVarOwned(std.heap.page_allocator, "HOME") catch return;
-    defer std.heap.page_allocator.free(home);
-    const path = std.fmt.bufPrint(&path_buf, "{s}/.zish/completion_log.jsonl", .{home}) catch return;
-
-    const file = std.Io.Dir.cwd().openFile(compat.io(), path, .{ .mode = .write_only }) catch |e| switch (e) {
-        error.FileNotFound => std.Io.Dir.cwd().createFile(compat.io(), path, .{}) catch return,
-        else => return,
-    };
-    defer file.close(compat.io());
-    // 2 = SEEK_END. On failure (e.g. a non-seekable file planted at the log
-    // path), return WITHOUT writing — otherwise the append would land at offset
-    // 0 and clobber the head of the log. Matches the original std.c.lseek guard.
-    _ = compat.posix.lseek(file.handle, 0, 2) catch return;
-
-    const ctx = cmd[0..@min(word_start, cmd.len)];
-    const ts: u64 = @bitCast(compat.timestamp());
-
-    // write JSON with manual escaping
-    var buf: [4096]u8 = undefined;
-    var pos: usize = 0;
-    pos += copySlice(&buf, pos, "{\"ctx\":\"");
-    pos = writeJsonEscaped(&buf, pos, ctx);
-    pos += copySlice(&buf, pos, "\",\"pfx\":\"");
-    pos = writeJsonEscaped(&buf, pos, prefix);
-    pos += copySlice(&buf, pos, "\",\"cmp\":\"");
-    pos = writeJsonEscaped(&buf, pos, completion);
-    pos += copySlice(&buf, pos, "\",\"src\":\"");
-    pos += copySlice(&buf, pos, switch (source) {
-        .tab => "tab",
-        .ghost_history => "ghost_h",
-        .history_menu => "hist",
-    });
-    pos += copySlice(&buf, pos, "\",\"ts\":");
-    pos += (std.fmt.bufPrint(buf[pos..], "{d}", .{ts}) catch return).len;
-    pos += copySlice(&buf, pos, "}\n");
-
-    _ = compat.posix.write(file.handle, buf[0..pos]) catch {};
-}
-
-fn copySlice(buf: *[4096]u8, pos: usize, s: []const u8) usize {
-    if (pos + s.len > buf.len) return 0;
-    @memcpy(buf[pos..][0..s.len], s);
-    return s.len;
-}
-
-fn writeJsonEscaped(buf: *[4096]u8, start: usize, s: []const u8) usize {
-    return @import("trace.zig").escapeJsonFixed(buf, start, s);
-}
-
 
 // ============================================================
 // Ghost text autosuggestion (fish-style)
@@ -3280,8 +3209,6 @@ pub fn acceptGhostText(self: *Shell) bool {
     self.ghost.len = 0;
 
     // log accepted ghost suggestion with source tracking
-    logCompletionWith(self.edit_buf.slice(), 0, "", self.edit_buf.slice(),
-        .ghost_history);
 
     return true;
 }

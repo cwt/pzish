@@ -1,13 +1,11 @@
 // builtins.zig - all shell builtin commands
 const std = @import("std");
 const Shell = @import("Shell.zig");
-const ast = @import("ast.zig");
 const argv_mod = @import("argv.zig");
 const lexer = @import("lexer.zig");
 const parser = @import("parser.zig");
 const input_mod = @import("input.zig");
 const BindableAction = input_mod.BindableAction;
-const editor = @import("editor.zig");
 const glob = @import("glob.zig");
 const compat = @import("compat.zig");
 const foreground = @import("foreground.zig");
