@@ -1661,6 +1661,11 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+expect 'feat manifest bin override survives stack scope (#145)' 'demo-bin-ok' 0 \
+    "t=\$(mktemp -d); mkdir -p \"\$t/standard/demo/bin\";
+printf 'name = \"demo\"\\ntier = \"standard\"\\nversion = \"1.0.0\"\\nhelp = \"x\"\\nbin = \"demo-bin\"\\n' > \"\$t/standard/demo/feat.toml\";
+printf '#!/bin/sh\\necho demo-bin-ok\\n' > \"\$t/standard/demo/bin/demo-bin\"; chmod +x \"\$t/standard/demo/bin/demo-bin\";
+ZISH_FEAT_PATH=\"\$t\" '$ZISH' -c 'feat run demo'; rc=\$?; rm -rf \"\$t\"; exit \$rc"
 expect 'piped stdin runs non-interactively and exits on EOF (#160)' 'hi' 0 \
     "printf 'echo hi\\n' | timeout 3 '$ZISH' 2>/dev/null"
 expect 'empty piped stdin exits immediately (#160)' 'ok' 0 \
