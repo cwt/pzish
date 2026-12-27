@@ -1028,7 +1028,10 @@ same_as_bash "printf %q newline"           'printf "%q\n" "$(printf "a\nb")"'
 same_as_bash "printf %q metachars"         "printf '%q\n' 'a|b;c'"
 same_as_bash "exec passes exported var"   'export ZQ=hi; exec printenv ZQ'
 same_as_bash "exec fd dup persists to read"  'printf "gate\n" | { exec 9>&0 8>&1 0</dev/null; read -r x <&9; echo got=$x; }'
-same_as_bash "exec redirect persists for session" 'exec >/tmp/zish_exec_out_$$; echo line1; echo line2; cat /tmp/zish_exec_out_$$'
+# Save stdout on fd 3 before redirecting: cat-ing the redirected file while
+# stdout still points at it creates a self-copy feedback loop that fills /tmp
+# (fatal on DragonFly's 487M tmpfs).
+same_as_bash "exec redirect persists for session" 'exec 3>&1 >/tmp/zish_exec_out_$$; echo line1; echo line2; exec 1>&3 3>&-; cat /tmp/zish_exec_out_$$; rm -f /tmp/zish_exec_out_$$'
 
 # Export tracking: a plain assignment is shell-local and must NOT leak into a
 # child's environment (it did — every shell variable, incl. secrets, was
