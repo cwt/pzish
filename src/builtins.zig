@@ -3584,12 +3584,15 @@ fn timeCmd(shell: *Shell, args: []const []const u8) !u8 {
         if (s.exit_code == 148) return 148;
     }
 
-    // collect samples
-    var samples: [10000]BenchSample = undefined;
+    // collect samples on the heap — 10,000 BenchSample structs (~720 KB) on
+    // the stack on every `time` call risked stack overflow (#185).
+    const sample_cap = @min(iterations, 10000);
+    const samples = try shell.allocator.alloc(BenchSample, sample_cap);
+    defer shell.allocator.free(samples);
     var last_exit: u8 = 0;
     var collected: usize = 0;
 
-    for (0..iterations) |iter| {
+    for (0..sample_cap) |iter| {
         samples[iter] = try runTimedCommand(shell, cmd_args);
         last_exit = samples[iter].exit_code;
         collected = iter + 1;
@@ -3597,7 +3600,7 @@ fn timeCmd(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     // compute statistics
-    const stats = computeStats(samples[0..collected]);
+    const stats = try computeStats(shell.allocator, samples[0..collected]);
 
     // output results
     if (is_benchmark) {
@@ -3696,13 +3699,14 @@ const BenchStats = struct {
     max_rss_kb: isize,
 };
 
-fn computeStats(samples: []const BenchSample) BenchStats {
+fn computeStats(alloc: std.mem.Allocator, samples: []const BenchSample) !BenchStats {
     if (samples.len == 0) {
         return std.mem.zeroes(BenchStats);
     }
 
-    // extract wall times and sort
-    var times: [10000]f64 = undefined;
+    // extract wall times and sort (heap-allocated, not 80 KB on the stack)
+    const times = try alloc.alloc(f64, samples.len);
+    defer alloc.free(times);
     var sum: f64 = 0;
     var user_sum: f64 = 0;
     var sys_sum: f64 = 0;

@@ -1114,7 +1114,10 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         // A custom $IFS changes how unquoted $var expansions split into fields;
         // the fast path only handles the default whitespace set, so defer any
         // arg containing an expansion to the full path when IFS is set.
-        const ifs_custom = shell.variables.get("IFS") != null;
+        const ifs_custom = if (shell.variables.get("IFS")) |ifs|
+            !std.mem.eql(u8, ifs, " \t\n")
+        else
+            false;
         for (cmd_children[1..]) |arg_node| {
             const arg = arg_node.value;
             if (ifs_custom and arg_node.node_type != .string and

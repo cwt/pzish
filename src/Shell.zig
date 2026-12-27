@@ -1218,7 +1218,7 @@ fn handleResize(self: *Shell) !void {
 
 fn log(self: *Shell, last_action: Action) !void {
     if (self.log_file) |file| {
-        var buff: [1024 * 256]u8 = undefined;
+        var buff: [4096]u8 = undefined;
         const slice = try std.fmt.bufPrint(
             buff[0..],
             "\x1b[H\x1b[J" ++

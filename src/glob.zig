@@ -763,18 +763,53 @@ pub const IfsSplitter = struct {
 /// Match a shell glob against `text`. Standard globs run in O(|pattern| * |text|)
 /// using iterative star backtracking (no recursion, no exponential blowup on `*a*a*...`);
 /// extglob groups (`?(...)`, `*(...)`, `+(...)`, `@(...)`, `!(...)`) recurse via `matchExtGlob`.
+const MemoEntry = struct { key: u64 = 0, value: bool = false, gen: u32 = 0 };
+var memo_table: [4096]MemoEntry = undefined;
+var memo_gen: u32 = 0;
+
+fn nextMemoGen() void {
+    memo_gen +%= 1;
+    if (memo_gen == 0) {
+        memo_table = std.mem.zeroes([4096]MemoEntry);
+        memo_gen = 1;
+    }
+}
+
+fn memoKey(pattern: []const u8, text: []const u8, nocase: bool) u64 {
+    var h = std.hash.Wyhash.init(0);
+    h.update(std.mem.asBytes(&pattern.ptr));
+    h.update(std.mem.asBytes(&pattern.len));
+    h.update(std.mem.asBytes(&text.ptr));
+    h.update(std.mem.asBytes(&text.len));
+    h.update(&.{@intFromBool(nocase)});
+    return h.final();
+}
+
 pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
+    nextMemoGen();
     return matchGlobDepth(pattern, text, 0, false);
 }
 
 /// Case-insensitive glob match for `nocaseglob` (#181).
 pub fn matchGlobNocase(pattern: []const u8, text: []const u8) bool {
+    nextMemoGen();
     return matchGlobDepth(pattern, text, 0, true);
 }
 
 /// Backtracking glob matcher with bash extglob support (#181).
 fn matchGlobDepth(pattern: []const u8, text: []const u8, depth: usize, nocase: bool) bool {
     if (depth > 64) return false;
+    // Memoize (pattern suffix, text suffix) so nested extglob backtracking
+    // stays polynomial instead of exponential (#185).
+    const key = memoKey(pattern, text, nocase);
+    const slot = &memo_table[@intCast(key % memo_table.len)];
+    if (slot.gen == memo_gen and slot.key == key) return slot.value;
+    const result = matchGlobDepthImpl(pattern, text, depth, nocase);
+    slot.* = .{ .key = key, .value = result, .gen = memo_gen };
+    return result;
+}
+
+fn matchGlobDepthImpl(pattern: []const u8, text: []const u8, depth: usize, nocase: bool) bool {
     var p: usize = 0;
     var t: usize = 0;
     var star_p: ?usize = null;
@@ -1159,4 +1194,52 @@ test "IfsSplitter handles POSIX and multibyte IFS" {
         try std.testing.expectEqualStrings("b", it_ws.next().?);
         try std.testing.expect(it_ws.next() == null);
     }
+}
+
+/// Longest prefix of `text` matched by a simple glob pattern (no extglob).
+/// Single-pass backtracking with greedy `*` in O(pattern * text), used by
+/// `${var/pat/rep}` to avoid O(n^3) rescanning (#185).
+pub fn longestPrefixMatch(pattern: []const u8, text: []const u8) ?usize {
+    if (std.mem.indexOfScalar(u8, pattern, '(') != null) return null;
+    var p: usize = 0;
+    var t: usize = 0;
+    var star_p: ?usize = null;
+    var star_t: usize = 0;
+    var best: ?usize = null;
+
+    while (t <= text.len) {
+        if (p < pattern.len and pattern[p] == '*') {
+            while (p < pattern.len and pattern[p] == '*') p += 1;
+            star_p = p;
+            star_t = t;
+            if (p == pattern.len) return text.len;
+            continue;
+        }
+        if (p < pattern.len and t < text.len) {
+            if (matchOne(pattern, p, text, t, false)) |next_p| {
+                p = next_p;
+                t += decodeUtf8At(text, t).len;
+                if (p == pattern.len) {
+                    best = t;
+                    // Greedy: if no more '*' can extend this match, we're done.
+                    if (star_p == null) return best;
+                    // Keep backtracking the last '*' to find the longest match.
+                    p = star_p.?;
+                    if (star_t >= text.len) break;
+                    star_t += decodeUtf8At(text, star_t).len;
+                    t = star_t;
+                }
+                continue;
+            }
+        }
+        if (star_p) |sp| {
+            p = sp;
+            if (star_t >= text.len) break;
+            star_t += decodeUtf8At(text, star_t).len;
+            t = star_t;
+            continue;
+        }
+        break;
+    }
+    return best;
 }
