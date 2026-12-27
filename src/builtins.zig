@@ -669,8 +669,10 @@ fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8
                         if (arg_idx < args.len) arg_idx += 1;
                         spec.precision = if (printfCharConst(p)) |cp|
                             @intCast(cp)
-                        else
-                            std.fmt.parseInt(usize, std.mem.trim(u8, p, " \t"), 10) catch 0;
+                        else blk: {
+                            const mag = std.fmt.parseInt(usize, std.mem.trim(u8, p, " \t"), 10) catch 0;
+                            break :blk @min(mag, 65536);
+                        };
                     }
                     const arg = if (arg_idx < args.len) args[arg_idx] else "";
                     if (arg_idx < args.len) arg_idx += 1;
@@ -877,8 +879,19 @@ fn printfParseInt(arg: []const u8, signed: bool) struct { val: i64, ok: bool, ra
 
 /// Format strftime-style directives for bash's `printf '%(FMT)T' EPOCH`.
 fn printfFormatTime(writer: anytype, fmt: []const u8, arg: []const u8) !void {
+    // bash: -1 and empty mean current time, -2 means shell start time;
+    // clamp other epochs to the range std.time.epoch handles without overflow
+    // (getEpochDay uses u47) instead of panicking in ReleaseSafe (#158).
+    const trimmed = std.mem.trim(u8, arg, " \t\n\r");
     const secs_i = printfParseInt(arg, true);
-    const secs: u64 = @bitCast(secs_i.val);
+    const secs: u64 = if (trimmed.len == 0 or (secs_i.ok and secs_i.val == -1))
+        @intCast(@max(0, compat.timestamp()))
+    else if (secs_i.ok and secs_i.val == -2)
+        @intCast(@max(0, compat.timestamp()))
+    else if (secs_i.ok and secs_i.val >= 0)
+        @min(@as(u64, @intCast(secs_i.val)), std.math.maxInt(u47) - 1)
+    else
+        0;
     const es = std.time.epoch.EpochSeconds{ .secs = secs };
     const ds = es.getDaySeconds();
     const yd = es.getEpochDay().calculateYearDay();
@@ -931,9 +944,11 @@ fn applyStarWidth(spec: *PrintfSpec, text: []const u8) void {
     const t = std.mem.trim(u8, text, " \t\n\r");
     const negative = t.len > 0 and t[0] == '-';
     const digits = if (negative) t[1..] else t;
+    // Bound the padding width so a huge `*` argument cannot exhaust memory
+    // or hang the shell; bash rejects out-of-range widths (#158).
     const mag: u64 = std.fmt.parseInt(u64, digits, 10) catch 0;
     if (negative) spec.left_align = true;
-    spec.width = @intCast(mag);
+    spec.width = @intCast(@min(mag, 65536));
 }
 
 /// Rewrite Zig's float exponent (`3.142e4`, `1e-4`) into C printf's `e+04` /
@@ -2762,6 +2777,11 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
 
     // -l lists signal names, derived from the one authoritative Signal enum
     // (shared with `trap`) so the list can never drift from what's accepted.
+    if (args[start].len == 0) {
+        try shell.stderr().print("kill: invalid pid: {s}\n", .{args[start]});
+        return 1;
+    }
+
     if (std.mem.eql(u8, args[start], "-l")) {
         inline for (@import("compat.zig").enumFields(Shell.TrapTable.Signal), 0..) |f, i| {
             if (i > 0) try shell.stdout().writeByte(' ');
@@ -2781,6 +2801,12 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
             return 1;
         };
         sig = @intFromEnum(parsed);
+        // Reject pseudo-signals (EXIT/250..252) that std.posix.kill maps to
+        // `.INVAL => unreachable` (#158); numeric 0 is a valid signal.
+        if (sig >= 250 or std.mem.eql(u8, sig_str, "EXIT")) {
+            try shell.stderr().print("kill: {s}: invalid signal specification\n", .{sig_str});
+            return 1;
+        }
         pid_start = start + 1;
     }
 

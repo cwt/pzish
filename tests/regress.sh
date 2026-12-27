@@ -1661,6 +1661,10 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'printf %T -1 and kill invalid signal/pid do not panic (#158)' \
+    'printf "%(%Y)T\n" -1; kill -ERR $$ 2>/dev/null; echo "sig=$?"; kill "" 2>/dev/null; echo "pid=$?"'
+expect 'printf %*s huge width is bounded (#158)' 'ok' 0 \
+    "out=\$('$ZISH' -c 'printf \"%*s\\n\" 999999999999 x' | wc -c); [ \"\$out\" -lt 100000 ] && echo ok"
 expect 'session .meta cannot delete arbitrary files or panic on host pid (#139)' \
 $'swept\nKEEP\nno session 1' 0 \
 "t=\$(mktemp -d); mkdir -p \"\$t/.zish/sessions\"; echo KEEP > \"\$t/victim\";
