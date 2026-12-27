@@ -372,20 +372,25 @@ pub fn buildEnvironmentOwned(shell: *Shell) !Envp {
         try ptrs.append(shell.allocator, entry);
     }
 
-    // Only exported shell variables enter the child environment.
+    // Only exported shell variables enter the child environment. Reserve both
+    // arrays first so appendAssumeCapacity cannot fail and double-free env_str
+    // through both the local and outer errdefers (#150).
+    try ptrs.ensureUnusedCapacity(shell.allocator, 2);
+    try owned.ensureUnusedCapacity(shell.allocator, 1);
     var var_iter = shell.variables.iterator();
     while (var_iter.next()) |kv| {
         const name = kv.key_ptr.*;
         if (!shell.isExported(name)) continue;
         const value = kv.value_ptr.*;
+        try ptrs.ensureUnusedCapacity(shell.allocator, 2);
+        try owned.ensureUnusedCapacity(shell.allocator, 1);
         const env_str = try shell.allocator.alloc(u8, name.len + 1 + value.len + 1);
-        errdefer shell.allocator.free(env_str);
         @memcpy(env_str[0..name.len], name);
         env_str[name.len] = '=';
         @memcpy(env_str[name.len + 1 ..][0..value.len], value);
         env_str[name.len + 1 + value.len] = 0;
-        try owned.append(shell.allocator, env_str);
-        try ptrs.append(shell.allocator, @ptrCast(env_str.ptr));
+        owned.appendAssumeCapacity(env_str);
+        ptrs.appendAssumeCapacity(@ptrCast(env_str.ptr));
     }
 
     try ptrs.append(shell.allocator, null);
@@ -1500,14 +1505,6 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
     }
 
-    // external command
-    // Foreground job-control discipline (terminal handover, pgroups, signal
-    // reset, UNTRACED wait) is owned by foreground.Session — this is the
-    // reference call site the abstraction was extracted from. See
-    // foreground.zig for the full dance and why each step is ordered.
-    var fg_session = foreground.Session.begin(shell);
-    defer fg_session.end();
-
     // use cached path lookup for faster execution
     if (shell.lookupCommand(cmd_name)) |full_path| {
         shell.recordCommandHit(cmd_name);
@@ -1540,6 +1537,15 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         // an ENOEXEC file is a shell script this shell must interpret itself.
         execOrReport(shell, cmd_name, argv, envp);
     }
+
+    // external command
+    // Foreground job-control discipline (terminal handover, pgroups, signal
+    // reset, UNTRACED wait) is owned by foreground.Session — this is the
+    // reference call site the abstraction was extracted from. Begin it only
+    // after the in-place exec check so an ENOEXEC fallback cannot leave a
+    // /dev/tty session unended (#150).
+    var fg_session = foreground.Session.begin(shell);
+    defer fg_session.end();
 
     // Normal context: fork/exec for external command
     // Flush stdout buffer before forking
@@ -2214,6 +2220,16 @@ fn heredocTempMode(path: []const u8) ?bool {
 // expanded now (execution time) and written to a short-lived sibling temp file,
 // which is then dup2'd onto stdin. The original raw file is left in place so a
 // heredoc inside a loop re-expands with each iteration's values.
+/// Feed `content` to stdin via an anonymous unlinked O_RDWR temp file. No path
+/// is ever left on disk, even on write/dup2 failure (#150).
+fn feedCaptureInput(content: []const u8) !void {
+    const fd = try expand_mod.createCaptureFile();
+    defer compat.posix.close(fd);
+    try compat.writeAll(std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } }, content);
+    _ = compat.posix.lseek(fd, 0, 0) catch return error.SeekFailed;
+    try compat.posix.dup2(fd, compat.posix.STDIN_FILENO);
+}
+
 fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
     if (!expand) {
         const file = try std.Io.Dir.cwd().openFile(compat.io(), path, .{ .mode = .read_only });
@@ -2255,31 +2271,9 @@ fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
     const exp = try shell.expandVariables(unesc.items);
     defer shell.allocator.free(exp);
 
-    // Materialise the expanded body into a sibling temp file (avoids pipe-buffer
-    // deadlock for large bodies, since redirects are applied in the parent before
-    // the reader process is forked).
-    // Sibling temp file for the expanded body. `path` already carries the
-    // random suffix from heredoc.preprocess, so appending here keeps it
-    // unguessable; `.exclusive` (O_EXCL) makes the create fail closed rather
-    // than follow a planted symlink or clobber a pre-existing file.
-    var rnd: [8]u8 = undefined;
-    compat.posix.randomBytes(&rnd);
-    var name_buf: [160]u8 = undefined;
-    const exp_path = std.fmt.bufPrint(&name_buf, "{s}_x{s}", .{ path, std.fmt.bytesToHex(rnd, .lower) }) catch return error.OutOfMemory;
-
-    {
-        // 0600: the expanded body holds substituted variable values (possibly
-        // secrets); a co-tenant UID must not read it from /tmp.
-        const wf = try std.Io.Dir.cwd().createFile(compat.io(), exp_path, .{ .truncate = true, .exclusive = true, .permissions = .fromMode(0o600) });
-        defer wf.close(compat.io());
-        compat.writeAll(wf, exp) catch {};
-    }
-    const file = try std.Io.Dir.cwd().openFile(compat.io(), exp_path, .{ .mode = .read_only });
-    // Both cleanups must be defers: a failing dup2 must not skip them, or the
-    // descriptor leaks and the temp file is left behind on every error.
-    defer std.Io.Dir.deleteFileAbsolute(compat.io(), exp_path) catch {};
-    defer file.close(compat.io());
-    try compat.posix.dup2(file.handle, compat.posix.STDIN_FILENO);
+    // Materialise the expanded body into an unlinked capture file (avoids
+    // pipe-buffer deadlock for large bodies and leaves no temp file on error).
+    try feedCaptureInput(exp);
 }
 
 const RedirectOpenMode = enum { trunc, append, read };
@@ -2412,34 +2406,7 @@ fn applyRedirect(shell: *Shell, node: *const ast.AstNode, saver: *FdSaver) !void
         const content_with_newline = try std.fmt.allocPrint(shell.allocator, "{s}\n", .{expanded_target});
         defer shell.allocator.free(content_with_newline);
 
-        // Unguessable name + O_EXCL, for the same reason as the heredoc path:
-        // a predictable /tmp name opened without O_EXCL is an arbitrary-file
-        // overwrite via a pre-planted symlink.
-        var rnd: [8]u8 = undefined;
-        var name_buf: [64]u8 = undefined;
-        var wf: std.Io.File = undefined;
-        var attempt: u8 = 0;
-        const tmp_path = while (true) {
-            compat.posix.randomBytes(&rnd);
-            const p = std.fmt.bufPrint(&name_buf, "/tmp/zish_herestr_{s}", .{std.fmt.bytesToHex(rnd, .lower)}) catch return error.OutOfMemory;
-            if (std.Io.Dir.cwd().createFile(compat.io(), p, .{ .truncate = true, .exclusive = true, .permissions = .fromMode(0o600) })) |f| {
-                wf = f;
-                break p;
-            } else |err| {
-                attempt += 1;
-                if (err == error.PathAlreadyExists and attempt < 8) continue;
-                return err;
-            }
-        };
-        {
-            defer wf.close(compat.io());
-            try compat.writeAll(wf, content_with_newline);
-        }
-
-        const rf = try std.Io.Dir.cwd().openFile(compat.io(), tmp_path, .{ .mode = .read_only });
-        defer rf.close(compat.io());
-        std.Io.Dir.deleteFileAbsolute(compat.io(), tmp_path) catch {};
-        try compat.posix.dup2(rf.handle, compat.posix.STDIN_FILENO);
+        try feedCaptureInput(content_with_newline);
     } else {
         try applyFdRedirect(shell, redirect_type, expanded_target, saver);
     }
@@ -3136,6 +3103,7 @@ pub fn evaluateFor(shell: *Shell, node: *const ast.AstNode) !u8 {
 // Set a shell variable to an owned copy of `value`, freeing any prior value.
 fn setPlainVar(shell: *Shell, name: []const u8, value: []const u8) !void {
     const value_copy = try shell.applyVarAttrs(name, value);
+    errdefer shell.allocator.free(value_copy);
     if (shell.variables.getEntry(name)) |e| {
         shell.allocator.free(e.value_ptr.*);
         e.value_ptr.* = value_copy;
@@ -4623,6 +4591,7 @@ pub fn setShellVar(shell: *Shell, name: []const u8, value: []const u8) !void {
     } else {
         // new key, need to dupe it
         const name_copy = try shell.allocator.dupe(u8, name);
+        errdefer shell.allocator.free(name_copy);
         try shell.variables.put(name_copy, value_copy);
     }
 }
@@ -5079,10 +5048,14 @@ pub fn declareLocal(shell: *Shell, name: []const u8) !bool {
         if (std.mem.eql(u8, sv.name, name)) return true;
     }
     const existed = shell.variables.get(name);
+    const name_copy = try shell.allocator.dupe(u8, name);
+    errdefer shell.allocator.free(name_copy);
+    const value_copy = try shell.allocator.dupe(u8, existed orelse "");
+    errdefer shell.allocator.free(value_copy);
     try frame.append(shell.allocator, .{
-        .name = try shell.allocator.dupe(u8, name),
+        .name = name_copy,
         .existed = existed != null,
-        .value = try shell.allocator.dupe(u8, existed orelse ""),
+        .value = value_copy,
     });
     return true;
 }
@@ -5785,29 +5758,18 @@ fn featStrippedEnv(shell: *Shell, bin_dir: []const u8) !Envp {
 }
 
 fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []const []const u8) !u8 {
-    // null-terminated argv
-    if (1 + sub_args.len >= 250) return 1;
-    var argv: [250]?[*:0]const u8 = undefined;
-    var held: std.ArrayList([]u8) = .empty;
-    defer {
-        for (held.items) |h| shell.allocator.free(h);
-        held.deinit(shell.allocator);
-    }
-
     // spec §5: argv[0] is the feat's bin name, while execve uses the full path.
-    const argv0 = try shell.allocator.dupeSentinel(u8, std.fs.path.basename(bin_path), 0);
-    try held.append(shell.allocator, argv0.ptr[0 .. argv0.len + 1]);
-    argv[0] = argv0.ptr;
+    // One owned Argv removes the fixed 250-arg bound and every partial-append
+    // leak (#150).
+    var arg_slices: std.ArrayList([]const u8) = .empty;
+    defer arg_slices.deinit(shell.allocator);
+    try arg_slices.append(shell.allocator, std.fs.path.basename(bin_path));
+    try arg_slices.appendSlice(shell.allocator, sub_args);
+    var argv_store = try argv_mod.fromSlices(shell.allocator, arg_slices.items);
+    defer argv_store.deinit();
+    const argv_ptr = argv_store.view();
     const exec_path = try shell.allocator.dupeSentinel(u8, bin_path, 0);
-    try held.append(shell.allocator, exec_path.ptr[0 .. exec_path.len + 1]);
-    var n: usize = 1;
-    for (sub_args) |a| {
-        const dz = try shell.allocator.dupeSentinel(u8, a, 0);
-        try held.append(shell.allocator, dz.ptr[0 .. dz.len + 1]);
-        argv[n] = dz.ptr;
-        n += 1;
-    }
-    argv[n] = null;
+    defer shell.allocator.free(exec_path);
 
     var env: ?Envp = null;
     defer if (env) |*e| e.deinit();
@@ -5826,8 +5788,6 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
             break :blk compat.posix.environ();
         }
     };
-
-    const argv_ptr: [*:null]const ?[*:0]const u8 = argv[0..n :null];
 
     // A feat is an external foreground command and gets the same job-control
     // discipline as one: own pgroup + terminal, default signals, UNTRACED wait —

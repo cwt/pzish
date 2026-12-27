@@ -1661,6 +1661,13 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+expect 'expanded heredoc and herestring leave no temp files (#150)' $'hello X\nhere X\nok' 0 \
+    "before=\$(ls /tmp/zish_heredoc_* /tmp/zish_herestr_* 2>/dev/null | wc -l);
+out=\$('$ZISH' -c 'x=X; cat <<EOF
+hello \$x
+EOF
+cat <<< \"here \$x\"'); after=\$(ls /tmp/zish_heredoc_* /tmp/zish_herestr_* 2>/dev/null | wc -l);
+[ \"\$before\" = \"\$after\" ] && printf '%s\\n' \"\$out\" && echo ok"
 same_as_bash 'long pipeline allocates and cleans up heap pipe/pid arrays (#149)' \
     'echo hi | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat'
 same_as_bash 'prefix-assigned variable mutated or unset by callee (#147)' \
