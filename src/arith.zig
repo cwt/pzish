@@ -24,7 +24,7 @@ const Shell = @import("Shell.zig");
 /// Callers that must NOT expand use `evaluateArithmetic` directly: a
 /// variable's own value (bash does not re-expand it) and the fuzzer, which
 /// stays free of process side effects.
-pub const SourceError = error{ ArithSyntax, DivideByZero, ArithRecursion, ExponentLessThanZero, OutOfMemory };
+pub const SourceError = error{ ArithSyntax, DivideByZero, ArithRecursion, ExponentLessThanZero, OutOfMemory, UnboundVariable, ParameterNotSet };
 
 /// Bound recursive variable evaluation. A variable whose value names another
 /// variable is evaluated recursively — `a=b; b=a; $(( a ))` recurses forever —
@@ -51,7 +51,13 @@ fn evalSource(sh: *Shell, expr: []const u8) SourceError!i64 {
     // to each other is a dependency loop.
     const expanded = expand.allocOpt(sh, expr, false) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return 0, // an expansion that failed evaluates to nothing
+        error.UnboundVariable => return error.UnboundVariable,
+        error.ParameterNotSet => return error.ParameterNotSet,
+        error.ArithSyntax => return error.ArithSyntax,
+        error.DivideByZero => return error.DivideByZero,
+        error.ArithRecursion => return error.ArithRecursion,
+        error.ExponentLessThanZero => return error.ExponentLessThanZero,
+        else => return 0,
     };
     defer sh.allocator.free(expanded);
     return evaluateArithmetic(sh, expanded);
@@ -68,7 +74,7 @@ fn report(sh: *Shell, expr: []const u8, e: SourceError) void {
         error.DivideByZero => "division by 0",
         error.ArithRecursion => "expression recursion level exceeded",
         error.ExponentLessThanZero => "exponent less than 0",
-        error.OutOfMemory => return,
+        error.OutOfMemory, error.UnboundVariable, error.ParameterNotSet => return,
     };
     const w = sh.stderr();
     w.print("pzish: {s}: {s}\n", .{ std.mem.trim(u8, expr, " \t\n"), what }) catch return;

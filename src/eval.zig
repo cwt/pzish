@@ -501,7 +501,7 @@ fn evaluateTestBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
         // command substitution `$(...)`, or a single-quoted literal — must fall
         // through to the full path, or the operand keeps stray bytes and the
         // comparison is wrong (`[ "$x" = ok ]` was reporting not-equal).
-        if (arg_node.node_type == .string or
+        if (shell.opt_nounset or arg_node.node_type == .string or
             std.mem.indexOfScalar(u8, arg, QB) != null or // mixed quoting: needs the walker
             std.mem.indexOf(u8, arg, "${") != null or
             std.mem.indexOf(u8, arg, "$(") != null or
@@ -906,6 +906,10 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len == 0) return 1;
     shell.current_cmd_line = node.line;
+    // A simple command resets PIPESTATUS to its own status slot (#171).
+    // Forked children use an empty arena allocator, so they must not mutate
+    // inherited arrays (freeing on an empty arena panics).
+    if (!shell.forked_child) shell.setArray("PIPESTATUS", &.{"0"}) catch {};
 
     // parse prefix assignment count from value field (bounded by node children)
     const PrefixVar = struct {
@@ -934,11 +938,15 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
 
         // expand variables in the value
         prefix[i].tmp_owned = true;
-        const expanded = shell.expandVariables(raw_val) catch
-            shell.allocator.dupe(u8, raw_val) catch blk: {
-            // fall back to AST-owned memory; mark non-owned so cleanup skips freeing
-            prefix[i].tmp_owned = false;
-            break :blk raw_val;
+        const expanded = if (shell.expandVariables(raw_val)) |v|
+            v
+        else |err| switch (err) {
+            error.UnboundVariable, error.ParameterNotSet => return err,
+            else => shell.allocator.dupe(u8, raw_val) catch blk: {
+                // fall back to AST-owned memory; mark non-owned so cleanup skips freeing
+                prefix[i].tmp_owned = false;
+                break :blk raw_val;
+            },
         };
 
         if (shell.isReadonly(name)) {
@@ -1322,7 +1330,8 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // Functions override non-special builtins in bash (#173).
     if (!skip_functions and shell.functions.get(cmd_name) != null) {
         return callFunction(shell, cmd_name, expanded_args.items[1..]) catch |err| switch (err) {
-            error.ShellExit, error.FunctionReturn => err,
+            error.ShellExit, error.FunctionReturn, error.ErrExit,
+            error.UnboundVariable, error.ParameterNotSet => err,
             else => 1,
         };
     }
@@ -2021,8 +2030,8 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
         last_status = status;
         pstat_vals[idx] = std.fmt.bufPrint(&pstat_bufs[idx], "{d}", .{status}) catch "0";
-        // pipefail: remember first non-zero status
-        if (shell.opt_pipefail and status != 0 and pipefail_status == 0) {
+        // pipefail: bash returns the LAST (rightmost) non-zero stage (#171).
+        if (shell.opt_pipefail and status != 0) {
             pipefail_status = status;
         }
     }
@@ -2049,6 +2058,8 @@ pub fn evaluateNegate(shell: *Shell, node: *const ast.AstNode) !u8 {
     const res = evaluateAst(shell, node.children[0]);
     shell.unsuppressErrexit();
     const status = try res;
+    shell.last_exit_code = status; // `! cmd` sets $? to the inverted status (#171)
+    shell.errexit_exempt_last = true; // negated commands are exempt from errexit
     return if (status == 0) 1 else 0;
 }
 
@@ -2060,6 +2071,7 @@ pub fn evaluateLogicalAnd(shell: *Shell, node: *const ast.AstNode) !u8 {
     shell.unsuppressErrexit();
     const left = try left_status;
     if (left == 0) {
+        shell.last_exit_code = left;
         shell.errexit_exempt_last = false;
         return evaluateAst(shell, node.children[1]);
     }
@@ -2076,6 +2088,7 @@ pub fn evaluateLogicalOr(shell: *Shell, node: *const ast.AstNode) !u8 {
     shell.unsuppressErrexit();
     const left = try left_status;
     if (left != 0) {
+        shell.last_exit_code = left;
         shell.errexit_exempt_last = false;
         return evaluateAst(shell, node.children[1]);
     }
@@ -2625,7 +2638,8 @@ pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
         if (shell.opt_errexit and shell.errexit_suppressed == 0 and
             !shell.errexit_exempt_last and last_status != 0)
         {
-            return last_status;
+            shell.exit_code = last_status;
+            return error.ErrExit;
         }
     }
     return last_status;
@@ -3018,6 +3032,7 @@ pub fn evaluateIf(shell: *Shell, node: *const ast.AstNode) !u8 {
     shell.unsuppressErrexit();
     const condition = try cond_res;
 
+    shell.last_exit_code = condition;
     if (condition == 0) {
         return evaluateAst(shell, node.children[1]);
     } else if (node.children.len > 2) {
@@ -3057,6 +3072,13 @@ fn runLoopBody(shell: *Shell, res: anyerror!u8) !struct { status: u8, action: Lo
         const status: u8 = if (err == error.InvalidLoopCount) 1 else 0;
         return .{ .status = status, .action = action };
     };
+    // A failing single-command loop body (no list) is still subject to errexit.
+    if (status != 0 and shell.opt_errexit and shell.errexit_suppressed == 0 and
+        !shell.errexit_exempt_last)
+    {
+        shell.exit_code = status;
+        return error.ErrExit;
+    }
     return .{ .status = status, .action = .normal };
 }
 

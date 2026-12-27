@@ -2121,6 +2121,7 @@ pub fn executeCommandInternal(self: *Shell, command: []const u8) !u8 {
         error.GlobNoMatch => 1,
         error.InvalidLoopCount, error.LoopBreak, error.LoopContinue => 1,
         error.InvalidLoopArg => 2,
+        error.ErrExit => self.exit_code,
         error.ShellExit => self.exit_code,
         else => err,
     };

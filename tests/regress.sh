@@ -1661,6 +1661,12 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'pipefail, PIPESTATUS, $?, set -e/-u, nested arith (#171)' \
+    'set -o pipefail; (exit 2) | (exit 3) | true; echo $?; true | false; true; echo "${PIPESTATUS[@]}"; false || echo $?; if (exit 7); then :; else echo $?; fi; set -e; ! true; echo ok; for i in 1 2; do if [ $i = 1 ]; then false; fi; echo iter=$i; done'
+expect 'set -u aborts on unbound variables in all contexts (#171)' 'ok' 0 \
+    "for c in 'set -u; [ \$UNSET = x ]; echo ok' 'set -u; X=\$UNSET echo hi; echo after' 'set -u; f() { echo \$UNSET; }; f; echo STILL_HERE' 'set -u; echo \$(( \$undef + 1 ))'; do '$ZISH' -c \"\$c\" >/dev/null 2>&1; [ \$? -eq 127 ] || exit 1; done; echo ok"
+same_as_bash 'nested arithmetic division by zero and errexit in while (#171)' \
+    'echo $(( $(( 1 / 0 )) )); set -e; while true; do false; done'
 expect 'sync session writes transcript/meta and session log finds it (#184)' $'sync-ok\nhas_transcript\nlog_ok' 0 \
     "t=\$(mktemp -d); mkdir -p \"\$t/standard/syncfeat/bin\";
 printf 'name = \"syncfeat\"\\ntier = \"standard\"\\nkind = \"session\"\\nversion = \"1.0.0\"\\nbin = \"syncfeat\"\\n' > \"\$t/standard/syncfeat/feat.toml\";
