@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'cd logical symlinks, dirs -c, return, exit/shift, type/command -v, trap/kill/wait (#182)' \
+    'cd /bin; cd ..; pwd; HOME=/tmp; cd; pwd; cd -LP /tmp; pwd; pushd /tmp >/dev/null; dirs -c; dirs; f() { false; return; }; f; echo $?; shift abc; echo $?; type echo true; type -p ls; type -t if; command -v echo cd if; trap "echo hi" INT; trap INT; trap -p INT; trap -l | grep -c SIGEXIT; wait 999999; echo $?; disown %99; echo $?; kill -l 15; kill -9; echo $?'
 same_as_bash 'POSIX test 1/2/3/4-arg rules, -nt/-ot, -o options (#177)' \
     'test -o nonexistent; echo $?; test -a = -a; echo $?; test -z -o; echo $?; test \\( a = a \\); echo $?; test a "<" b; echo $?; test a = a garbage; echo $?; test ! foo -eq 0; echo $?; test " 5 " -eq 5; echo $?; test /dev/null -nt /nonexistent_xyz; echo $?; x=a; A=1 [ "$x" = a; echo $?; set -C; [[ -o noclobber ]]; echo $?'
 same_as_bash 'positional greedy scan, nested paramexp, substring, @Q/@A, arith (#180)' \
