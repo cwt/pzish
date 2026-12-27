@@ -1550,6 +1550,30 @@ def make_session_featroot(name, script, tier="standard"):
     return featroot
 
 
+@test("completion --help probe rejects unvalidated subcommands (#143)")
+def _(sh):
+    d = tempfile.mkdtemp(prefix="zish-probe-")
+    try:
+        log = os.path.join(d, "argv.log")
+        g = os.path.join(d, "git")
+        with open(g, "w") as f:
+            f.write('#!/bin/sh\nprintf "%s\\n" "$@" >> "' + log + '"\nexit 1\n')
+        os.chmod(g, 0o755)
+        small = Shell(env_extra={"PATH": d + ":" + os.environ["PATH"]})
+        try:
+            small.read()
+            small.send("git status; --\t")
+            small.read(quiet_for=0.3, timeout=3.0)
+            logged = open(log).read() if os.path.exists(log) else ""
+            assert "status;" not in logged, f"unsafe subcommand probed: {logged!r}"
+            small.sendline("echo alive_after_tab")
+            expect_soon(small, "alive_after_tab", timeout=4)
+        finally:
+            small.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @test("session guest and tool stderr never paint raw escapes (#138)")
 def _(sh):
     script = """#!/bin/sh

@@ -1826,6 +1826,10 @@ fn isSafeProbeName(name: []const u8) bool {
 /// forever on write while we block in wait().
 fn captureMerged(argv: []const []const u8, buf: []u8) usize {
     const fds = compat.posix.pipe() catch return 0;
+    // Don't leak either end into unrelated children; std.process.spawn dups
+    // write_end into the probe child (dup clears CLOEXEC).
+    compat.posix.setCloexec(@intCast(fds[0])) catch {};
+    compat.posix.setCloexec(@intCast(fds[1])) catch {};
     // compat.posix.pipe() returns blocking fds; say so explicitly.
     const write_end: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
 
@@ -1845,14 +1849,32 @@ fn captureMerged(argv: []const []const u8, buf: []u8) usize {
     compat.posix.close(fds[1]);
 
     var total: usize = 0;
+    var killed = false;
+    // Bound the probe with one wall-clock deadline: a hung `--help` must never
+    // wedge the interactive shell on Tab (#143).
+    const deadline = compat.milliTimestamp() + 500;
     while (total < buf.len) {
+        const remaining = deadline - compat.milliTimestamp();
+        if (remaining <= 0) {
+            child.kill(compat.io()); // kills AND reaps; don't call wait after
+            killed = true;
+            break;
+        }
+        var pfd = [_]compat.posix.pollfd{.{ .fd = fds[0], .events = compat.posix.POLL.IN, .revents = 0 }};
+        const prc = compat.posix.pollRaw(&pfd, @intCast(@min(remaining, std.math.maxInt(i32))));
+        if (prc < 0) continue; // EINTR
+        if (prc == 0) {
+            child.kill(compat.io());
+            killed = true;
+            break;
+        }
         const n = compat.posix.read(fds[0], buf[total..]) catch break;
         if (n == 0) break;
         total += n;
     }
 
     compat.posix.close(fds[0]);
-    _ = child.wait(compat.io()) catch {};
+    if (!killed) _ = child.wait(compat.io()) catch {};
     return total;
 }
 
@@ -2022,6 +2044,7 @@ fn parseFlagsFromHelp(self: *Shell, cache_key: []const u8, base: []const u8, sub
     self.cache.flag_count = 0;
     if (cache_key.len > self.cache.flag_cmd.len) return;
     if (!isSafeProbeName(base)) return;
+    if (sub) |s| if (!isSafeProbeName(s)) return;
     @memcpy(self.cache.flag_cmd[0..cache_key.len], cache_key);
     self.cache.flag_cmd_len = cache_key.len;
 
