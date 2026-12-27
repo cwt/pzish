@@ -200,10 +200,9 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
     const argv_ptr: [*:null]const ?[*:0]const u8 = argv[0..n :null];
     // Untrusted (extra-tier) session feats cross a trust boundary: no shell
     // environment leaks into them, same rule featExec applies to one-shots.
-    const envp: [*:null]const ?[*:0]const u8 = if (untrusted)
-        strippedEnv(alloc) orelse return error.ForkFailed
-    else
-        compat.posix.environ();
+    var stripped: ?eval.Envp = if (untrusted) strippedEnvOwned(alloc) catch return error.ForkFailed else null;
+    defer if (stripped) |*e| e.deinit();
+    const envp: [*:null]const ?[*:0]const u8 = if (stripped) |*e| e.ptr() else compat.posix.environ();
 
     shell.stdout().flush() catch {};
 
@@ -235,18 +234,32 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
 }
 
 /// Minimal envp for untrusted `extra` session feats: HOME + a shrunk PATH,
-/// nothing else crosses the boundary. Allocations are process-lifetime — they
-/// must survive fork and stay valid until exec in the child.
-fn strippedEnv(alloc: std.mem.Allocator) ?[*:null]const ?[*:0]const u8 {
-    const home = compat.getEnvVarOwned(alloc, "HOME") catch return null;
-    const home_s = std.fmt.allocPrint(alloc, "HOME={s}", .{home}) catch return null;
-    const home_env = alloc.dupeSentinel(u8, home_s, 0) catch return null;
-    const path_env = alloc.dupeSentinel(u8, "PATH=/usr/local/bin:/usr/bin:/bin", 0) catch return null;
-    const envp = alloc.alloc(?[*:0]const u8, 3) catch return null;
-    envp[0] = home_env.ptr;
-    envp[1] = path_env.ptr;
-    envp[2] = null;
-    return @ptrCast(envp.ptr);
+/// nothing else crosses the boundary. Owned so the parent reclaims it after
+/// fork; the child only uses the pointers up to exec (#148).
+fn strippedEnvOwned(alloc: std.mem.Allocator) !eval.Envp {
+    var env = eval.Envp{ .ptrs = &.{}, .owned = .empty, .alloc = alloc };
+    errdefer env.deinit();
+    var ptrs: std.ArrayList(?[*:0]const u8) = .empty;
+    errdefer ptrs.deinit(alloc);
+
+    const add = struct {
+        fn f(a: std.mem.Allocator, o: *std.ArrayList([]u8), p: *std.ArrayList(?[*:0]const u8), kv: []const u8) !void {
+            const tmp = try std.fmt.allocPrint(a, "{s}", .{kv});
+            defer a.free(tmp);
+            const dz = try a.dupeSentinel(u8, tmp, 0);
+            errdefer a.free(dz);
+            try o.append(a, dz.ptr[0 .. dz.len + 1]);
+            try p.append(a, dz.ptr);
+        }
+    }.f;
+
+    const home = compat.getEnvVarOwned(alloc, "HOME") catch null;
+    defer if (home) |h| alloc.free(h);
+    if (home) |h| try add(alloc, &env.owned, &ptrs, try std.fmt.allocPrint(alloc, "HOME={s}", .{h}));
+    try add(alloc, &env.owned, &ptrs, "PATH=/usr/local/bin:/usr/bin:/bin");
+    try ptrs.append(alloc, null);
+    env.ptrs = try ptrs.toOwnedSlice(alloc);
+    return env;
 }
 
 /// Frame-protocol revision announced in `hello`. Bumped only when the wire
@@ -397,11 +410,8 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
     setNonblock(sp.r);
     setNonblock(sp.w);
     if (!sendHello(sp.w, caps)) {
-        compat.posix.close(sp.w);
-        compat.posix.close(sp.r);
-        reapSessionChild(sp.pid);
         try shell.stdout().print("pzish: session hello failed\n", .{});
-        return 1;
+        return 1; // defer owns fd close + child reap
     }
 
     const id = shell.next_session_id;
@@ -422,7 +432,14 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
     defer if (!ctl_handed_off) {
         if (ctl.fd >= 0) compat.posix.close(ctl.fd);
         if (ctl.w_fd >= 0) compat.posix.close(ctl.w_fd);
-        if (ctl.path) |p| alloc.free(p);
+        if (ctl.path) |p| {
+            const pz = alloc.dupeSentinel(u8, p, 0) catch null;
+            if (pz) |z| {
+                std.Io.Dir.deleteFileAbsolute(compat.io(), z[0 .. z.len - 1]) catch {};
+                alloc.free(z);
+            }
+            alloc.free(p);
+        }
     };
 
     try shell.sessions.append(alloc, .{
