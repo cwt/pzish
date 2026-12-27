@@ -12,6 +12,7 @@ const glob = @import("glob.zig");
 const compat = @import("compat.zig");
 const foreground = @import("foreground.zig");
 const session_mod = @import("session.zig");
+const libc = @cImport({ @cInclude("stdio.h"); });
 
 /// One builtin: a name and the function that runs it.
 ///
@@ -516,16 +517,18 @@ fn echo(shell: *Shell, args: []const []const u8) !u8 {
     var print_newline = true;
     var start: usize = 1;
 
-    // parse flags
+    // parse flags — only commit a cluster when every character is valid (#176)
     while (start < args.len) {
         const arg = args[start];
         if (arg.len >= 2 and arg[0] == '-') {
             var valid = true;
+            var esc = interpret_escapes;
+            var nl = print_newline;
             for (arg[1..]) |c| {
                 switch (c) {
-                    'e' => interpret_escapes = true,
-                    'n' => print_newline = false,
-                    'E' => interpret_escapes = false,
+                    'e' => esc = true,
+                    'n' => nl = false,
+                    'E' => esc = false,
                     else => {
                         valid = false;
                         break;
@@ -533,6 +536,8 @@ fn echo(shell: *Shell, args: []const []const u8) !u8 {
                 }
             }
             if (valid) {
+                interpret_escapes = esc;
+                print_newline = nl;
                 start += 1;
                 continue;
             }
@@ -589,6 +594,13 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
         var_name = name;
         argv = argv[2..]; // argv[0] stays a name slot
     }
+    // Invalid options fail with status 2 (bash), not printed as format text.
+    if (argv.len >= 2 and argv[1].len > 1 and argv[1][0] == '-' and
+        !std.mem.eql(u8, argv[1], "--"))
+    {
+        try shell.stderr().print("printf: {s}: invalid option\n", .{argv[1]});
+        return 2;
+    }
     // `--` ends options: `printf -- "$fmt" args` must use "$fmt" as the
     // format, not print a literal `--`. Drop it; args[0] stays the name slot.
     const args = if (argv.len >= 2 and std.mem.eql(u8, argv[1], "--")) argv[1..] else argv;
@@ -613,7 +625,13 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
                 try shell.stderr().print("printf: `{s}': bad array subscript\n", .{name});
                 return 1;
             };
-            if (idx >= 0) try shell.setArrayElement(arr_name, @intCast(idx), captured.written());
+            const pos: usize = if (idx < 0) blk: {
+                const len = shell.getArrayLen(arr_name) orelse 0;
+                const back = @as(usize, @intCast(@abs(idx)));
+                if (back > len) break :blk std.math.maxInt(usize);
+                break :blk len - back;
+            } else @intCast(idx);
+            try shell.setArrayElement(arr_name, pos, captured.written());
         } else {
             try setVar(shell, name, captured.written());
         }
@@ -656,18 +674,22 @@ fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8
                     if (spec.precision_star) {
                         const p = if (arg_idx < args.len) args[arg_idx] else "0";
                         if (arg_idx < args.len) arg_idx += 1;
+                        const pv = printfParseInt(p, true);
                         spec.precision = if (printfCharConst(p)) |cp|
                             @intCast(cp)
-                        else blk: {
-                            const mag = std.fmt.parseInt(usize, std.mem.trim(u8, p, " \t"), 10) catch 0;
-                            break :blk @min(mag, 65536);
-                        };
+                        else if (pv.ok and pv.val >= 0)
+                            @min(@as(usize, @intCast(pv.val)), 65536)
+                        else
+                            null; // negative precision means omitted (bash)
                     }
-                    const arg = if (arg_idx < args.len) args[arg_idx] else "";
+                    const arg = if (arg_idx < args.len) args[arg_idx]
+                        else if (std.mem.indexOfScalar(u8, "diuxXofFeEgG", spec.specifier) != null) "0"
+                        else "";
                     if (arg_idx < args.len) arg_idx += 1;
                     // %b's \c aborts the whole printf: rest of the format,
                     // remaining arguments, and any format-reuse passes.
-                    if (try printfFormatArg(shell, writer, spec, arg, &invalid, &out_of_range)) return 0;
+                    if (try printfFormatArg(shell, writer, spec, arg, &invalid, &out_of_range))
+                        return if (invalid) 1 else 0;
                 }
                 i += spec.len;
             } else {
@@ -696,6 +718,9 @@ const PrintfSpec = struct {
     precision_star: bool = false,
     left_align: bool = false,
     zero_pad: bool = false,
+    plus: bool = false,
+    space: bool = false,
+    alt: bool = false,
     len: usize,
 };
 
@@ -705,6 +730,9 @@ fn printfParseSpec(fmt: []const u8) PrintfSpec {
     var pos: usize = 1;
     var left_align = false;
     var zero_pad = false;
+    var plus = false;
+    var space = false;
+    var alt = false;
 
     // flags
     while (pos < fmt.len) {
@@ -713,7 +741,9 @@ fn printfParseSpec(fmt: []const u8) PrintfSpec {
             '0' => if (!left_align) {
                 zero_pad = true;
             },
-            '+', ' ', '#' => {},
+            '+' => plus = true,
+            ' ' => space = true,
+            '#' => alt = true,
             else => break,
         }
         pos += 1;
@@ -772,6 +802,9 @@ fn printfParseSpec(fmt: []const u8) PrintfSpec {
         .precision_star = precision_star,
         .left_align = left_align,
         .zero_pad = zero_pad,
+        .plus = plus,
+        .space = space,
+        .alt = alt,
         .len = pos,
     };
 }
@@ -798,7 +831,7 @@ fn printfCharConst(arg: []const u8) ?u21 {
 /// invalid number, and range=true on overflow (saturating like bash's
 /// strtoimax/strtoumax instead of trapping in ReleaseSafe).
 fn printfParseInt(arg: []const u8, signed: bool) struct { val: i64, ok: bool, range: bool } {
-    if (printfCharConst(arg)) |cp| return .{ .val = @intCast(cp), .ok = true, .range = false };
+    if (printfCharConst(arg)) |cp| return .{ .val = @as(i64, @intCast(cp)), .ok = true, .range = false };
     const trimmed = std.mem.trim(u8, arg, " \t\n\r");
     if (trimmed.len == 0) return .{ .val = 0, .ok = false, .range = false };
     var neg = false;
@@ -964,8 +997,75 @@ fn cStyleExponent(out: []u8, s: []const u8, upper: bool) []const u8 {
 
 /// Format one argument per `spec`. Returns true when a %b argument hit `\c`,
 /// which aborts the entire printf invocation (bash semantics).
+/// Build a C printf conversion string from PrintfSpec and delegate numeric
+/// conversions to libc snprintf so flags, precision and %g match bash (#176).
+fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const u8, invalid: *bool, out_of_range: *bool) !void {
+    var fmt: [64]u8 = undefined;
+    var fpos: usize = 0;
+    fmt[fpos] = '%';
+    fpos += 1;
+    if (spec.left_align) { fmt[fpos] = '-'; fpos += 1; }
+    if (spec.plus) { fmt[fpos] = '+'; fpos += 1; }
+    if (spec.space) { fmt[fpos] = ' '; fpos += 1; }
+    if (spec.alt) { fmt[fpos] = '#'; fpos += 1; }
+    if (spec.zero_pad and !spec.left_align and spec.precision == null) {
+        fmt[fpos] = '0';
+        fpos += 1;
+    }
+    if (spec.width) |w| {
+        fpos += (std.fmt.bufPrint(fmt[fpos..], "{d}", .{@min(w, 65536)}) catch @as([]const u8, "")).len;
+    }
+    if (spec.precision) |pr| {
+        fmt[fpos] = '.';
+        fpos += 1;
+        fpos += (std.fmt.bufPrint(fmt[fpos..], "{d}", .{@min(pr, 65536)}) catch @as([]const u8, "")).len;
+    }
+    const is_float = spec.specifier == 'f' or spec.specifier == 'F' or
+        spec.specifier == 'e' or spec.specifier == 'E' or
+        spec.specifier == 'g' or spec.specifier == 'G';
+    if (!is_float) {
+        fmt[fpos] = 'l';
+        fmt[fpos + 1] = 'l';
+        fpos += 2;
+    }
+    fmt[fpos] = spec.specifier;
+    fpos += 1;
+    fmt[fpos] = 0;
+
+    var out: [512]u8 = undefined;
+    const spec_c: [*:0]const u8 = @ptrCast(&fmt);
+    var n: c_int = 0;
+    if (is_float) {
+        const val: f64 = if (printfCharConst(arg)) |cp|
+            @floatFromInt(cp)
+        else blk: {
+            const trimmed = std.mem.trim(u8, arg, " \t\n\r");
+            break :blk std.fmt.parseFloat(f64, trimmed) catch blk2: {
+                invalid.* = true;
+                break :blk2 @as(f64, 0.0);
+            };
+        };
+        n = libc.snprintf(&out, out.len, spec_c, val);
+    } else if (spec.specifier == 'd' or spec.specifier == 'i') {
+        const parsed = printfParseInt(arg, true);
+        if (!parsed.ok) invalid.* = true;
+        if (parsed.range) {
+            out_of_range.* = true;
+            try shell.stderr().print("printf: {s}: Numerical result out of range\n", .{arg});
+        }
+        n = libc.snprintf(&out, out.len, spec_c, @as(c_longlong, parsed.val));
+    } else {
+        const parsed = printfParseInt(arg, false);
+        if (!parsed.ok) invalid.* = true;
+        if (parsed.range) out_of_range.* = true;
+        n = libc.snprintf(&out, out.len, spec_c, @as(c_ulonglong, @bitCast(parsed.val)));
+    }
+    if (n > 0) try writer.writeAll(out[0 .. @min(@as(usize, @intCast(n)), out.len - 1)]);
+}
+
 fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []const u8, invalid: *bool, out_of_range: *bool) !bool {
-    var buf: [64]u8 = undefined;
+    var owned_output: ?[]u8 = null;
+    defer if (owned_output) |o| shell.allocator.free(o);
     var output: []const u8 = "";
 
     switch (spec.specifier) {
@@ -974,70 +1074,44 @@ fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []cons
         },
         'c' => {
             // bash %c is the FIRST BYTE of the argument, never a numeric code;
-            // an empty argument prints a NUL byte.
-            if (arg.len > 0) output = arg[0..1] else try writer.writeByte(0);
+            // an empty argument prints a NUL byte (padded to width).
+            output = if (arg.len > 0) arg[0..1] else "\x00";
         },
         'T' => {
             try printfFormatTime(writer, spec.time_fmt orelse "", arg);
             return false;
         },
-        'd', 'i' => {
-            const parsed = printfParseInt(arg, true);
-            if (!parsed.ok) invalid.* = true;
-            if (parsed.range) {
-                out_of_range.* = true;
-                try shell.stderr().print("printf: {s}: Numerical result out of range\n", .{arg});
-            }
-            output = std.fmt.bufPrint(&buf, "{d}", .{parsed.val}) catch "";
-        },
-        'u', 'x', 'X', 'o' => {
-            const parsed = printfParseInt(arg, false);
-            if (!parsed.ok) invalid.* = true;
-            if (parsed.range) {
-                out_of_range.* = true;
-                try shell.stderr().print("printf: {s}: Numerical result out of range\n", .{arg});
-            }
-            const val: u64 = @bitCast(parsed.val);
-            output = switch (spec.specifier) {
-                'u' => std.fmt.bufPrint(&buf, "{d}", .{val}) catch "",
-                'x' => std.fmt.bufPrint(&buf, "{x}", .{val}) catch "",
-                'X' => std.fmt.bufPrint(&buf, "{X}", .{val}) catch "",
-                else => std.fmt.bufPrint(&buf, "{o}", .{val}) catch "",
-            };
-        },
-        'f', 'F' => {
-            // Honor the requested precision (was hardcoded to 6): %.2f -> 3.14.
-            const val = printfParseFloat(arg);
-            const prec = spec.precision orelse 6;
-            output = std.fmt.bufPrint(&buf, "{d:.[1]}", .{ val, prec }) catch "";
-        },
-        'e', 'E', 'g', 'G' => {
-            const val = printfParseFloat(arg);
-            const prec = spec.precision orelse 6;
-            var tmp: [64]u8 = undefined;
-            const raw = std.fmt.bufPrint(&tmp, "{e:.[1]}", .{ val, prec }) catch "";
-            // Zig prints the exponent as `e4`/`e-4`; C printf uses `e+04`.
-            output = cStyleExponent(&buf, raw, spec.specifier == 'E' or spec.specifier == 'G');
+        'd', 'i', 'u', 'x', 'X', 'o', 'f', 'F', 'e', 'E', 'g', 'G' => {
+            try printfCFormat(shell, spec, writer, arg, invalid, out_of_range);
+            return false;
         },
         'b' => {
             // string with backslash escapes interpreted (\t, \n, \xNN, \0nnn…)
+            var cap: std.Io.Writer.Allocating = .init(shell.allocator);
+            defer cap.deinit();
             var k: usize = 0;
             while (k < arg.len) {
                 if (arg[k] == '\\') {
                     const esc = parseEscape(arg[k + 1 ..], .printf_b);
-                    if (esc.stop) return true;
+                    if (esc.stop) {
+                        try writer.writeAll(cap.written());
+                        return true;
+                    }
                     if (esc.len > 0) {
-                        try writer.writeAll(esc.slice());
+                        try cap.writer.writeAll(esc.slice());
                         k += 1 + esc.len;
                         continue;
                     }
                 }
-                try writer.writeByte(arg[k]);
+                try cap.writer.writeByte(arg[k]);
                 k += 1;
             }
-            return false;
+            owned_output = try shell.allocator.dupe(u8, cap.written());
+            output = owned_output.?;
         },
         'q' => {
+            var cap: std.Io.Writer.Allocating = .init(shell.allocator);
+            defer cap.deinit();
             // Quote so the result re-reads as this exact word (bash %q):
             //  - empty            -> ''
             //  - any control byte -> wrap the WHOLE word in $'...' (so a newline
@@ -1045,7 +1119,7 @@ fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []cons
             //    reparse as a line continuation and NOT round-trip)
             //  - otherwise        -> backslash-escape shell metacharacters in place
             if (arg.len == 0) {
-                try writer.writeAll("''");
+                try cap.writer.writeAll("''");
                 return false;
             }
             var has_ctrl = false;
@@ -1053,34 +1127,35 @@ fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []cons
                 if (c < 0x20 or c == 0x7f) has_ctrl = true;
             }
             if (has_ctrl) {
-                try writer.writeAll("$'");
+                try cap.writer.writeAll("$'");
                 for (arg) |c| switch (c) {
-                    '\n' => try writer.writeAll("\\n"),
-                    '\t' => try writer.writeAll("\\t"),
-                    '\r' => try writer.writeAll("\\r"),
-                    '\\' => try writer.writeAll("\\\\"),
-                    '\'' => try writer.writeAll("\\'"),
+                    '\n' => try cap.writer.writeAll("\\n"),
+                    '\t' => try cap.writer.writeAll("\\t"),
+                    '\r' => try cap.writer.writeAll("\\r"),
+                    '\\' => try cap.writer.writeAll("\\\\"),
+                    '\'' => try cap.writer.writeAll("\\'"),
                     else => {
                         if (c < 0x20 or c == 0x7f) {
                             var ob: [8]u8 = undefined;
-                            try writer.writeAll(std.fmt.bufPrint(&ob, "\\{o:0>3}", .{c}) catch "");
-                        } else try writer.writeByte(c);
+                            try cap.writer.writeAll(std.fmt.bufPrint(&ob, "\\{o:0>3}", .{c}) catch "");
+                        } else try cap.writer.writeByte(c);
                     },
                 };
-                try writer.writeAll("'");
+                try cap.writer.writeAll("'");
             } else {
                 for (arg) |c| {
                     const needs_escape = switch (c) {
                         ' ', '|', '&', ';', '<', '>', '(', ')', '$', '`', '"', '\'', '\\', '*', '?', '[', ']', '{', '}', '~', '#', '!' => true,
                         else => false,
                     };
-                    if (needs_escape) try writer.writeByte('\\');
-                    try writer.writeByte(c);
+                    if (needs_escape) try cap.writer.writeByte('\\');
+                    try cap.writer.writeByte(c);
                 }
             }
-            return false;
+            owned_output = try shell.allocator.dupe(u8, cap.written());
+            output = owned_output.?;
         },
-        else => return false,
+        else => { invalid.* = true; return true; },
     }
 
     // apply width padding

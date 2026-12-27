@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'echo flag order and printf numeric formatting/errors (#176)' \
+    'echo -e -E "a\nb"; x=foo; echo -nz "${x}"; echo END; x="a\nb"; echo -ez "${x}"; unset IFS; a=(hello world); echo $a; unset IFS; fl=-n; echo $fl hi; printf "%05d\n" -5; printf "%.4d\n" 5; printf "%+d|% d|%#x\n" 5 5 255; printf "%g\n" 3.5; printf "%10b|%10q\n" hi hi; printf "%f\n" abc; echo $?; printf "%d\n"; echo $?; printf "[%.*s]\n" -5 hello; printf -x; echo $?; printf "%z\n" foo; echo $?; printf "%5c" "" | od -tx1 -An; a=(x y); printf -v "a[-1]" z; echo "${a[0]},${a[1]}"'
 same_as_bash 'pipefail, PIPESTATUS, $?, set -e/-u, nested arith (#171)' \
     'set -o pipefail; (exit 2) | (exit 3) | true; echo $?; true | false; true; echo "${PIPESTATUS[@]}"; false || echo $?; if (exit 7); then :; else echo $?; fi; set -e; ! true; echo ok; for i in 1 2; do if [ $i = 1 ]; then false; fi; echo iter=$i; done'
 expect 'set -u aborts on unbound variables in all contexts (#171)' 'ok' 0 \

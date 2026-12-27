@@ -660,6 +660,9 @@ fn expandVariableFast(shell: *Shell, input: []const u8, dest: *[256]u8) !usize {
     {
         return error.BufferTooSmall;
     }
+    // Arrays need the full expander (`$arr` is its first element).
+    if (shell.arrays.count() > 0 and std.mem.indexOfScalar(u8, input, '$') != null)
+        return error.BufferTooSmall;
     // Fast path: no variables
     if (std.mem.indexOfScalar(u8, input, '$') == null) {
         if (input.len > 256) return error.BufferTooSmall;
@@ -801,15 +804,20 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
     // Parse flags first
     while (arg_start < node.children.len and arg_count < 16) {
         const arg = node.children[arg_start].value;
+        // An unquoted `$fl` may expand to `-n`/`-e`; expand in the full path
+        // so flag parsing sees the expanded word (bash: `fl=-n; echo $fl hi`).
+        if (node.children[arg_start].node_type != .string and
+            std.mem.indexOfScalar(u8, arg, '$') != null) return error.BufferTooSmall;
         if (arg.len >= 2 and arg[0] == '-') {
             var valid_flag = true;
             var has_e = false;
             var has_n = false;
+            var has_E = false;
             for (arg[1..]) |c| {
                 switch (c) {
-                    'e' => has_e = true,
+                    'e' => { has_e = true; has_E = false; },
                     'n' => has_n = true,
-                    'E' => {},
+                    'E' => { has_E = true; has_e = false; },
                     else => {
                         valid_flag = false;
                         break;
@@ -817,7 +825,8 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
                 }
             }
             if (valid_flag) {
-                if (has_e) interpret_escapes = true;
+                // Last flag wins: `-e -E` disables escapes (#176).
+                if (has_e or has_E) interpret_escapes = has_e;
                 if (has_n) print_newline = false;
                 arg_start += 1;
                 continue;
