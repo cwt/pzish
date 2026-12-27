@@ -2915,12 +2915,18 @@ fn sessionCmd(shell: *Shell, args: []const []const u8) !u8 {
             // killing another shell's session asks ITS host to tear it down.
             return session_mod.killSessionById(shell, id);
         }
-        const idx = session_mod.findById(shell, id) orelse {
-            try shell.stderr().print("session: no session {d}\n", .{id});
-            return 1;
-        };
-        try out.print("{s}\n", .{shell.sessions.items[idx].transcript_path});
-        return 0;
+        if (session_mod.findById(shell, id)) |idx| {
+            try out.print("{s}\n", .{shell.sessions.items[idx].transcript_path});
+            return 0;
+        }
+        // Registry fallback covers ended and remotely hosted sessions (#184).
+        if (session_mod.transcriptFromRegistry(shell.allocator, id)) |path| {
+            defer shell.allocator.free(path);
+            try out.print("{s}\n", .{path});
+            return 0;
+        }
+        try shell.stderr().print("session: no session {d}\n", .{id});
+        return 1;
     }
 
     try shell.stderr().writeAll("session: usage: session [list [--json] | answer <id> <text> | kill <id> | log <id>]\n");

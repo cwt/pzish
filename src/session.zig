@@ -90,6 +90,7 @@ const Shell = @import("Shell.zig");
 const compat = @import("compat.zig");
 const expand = @import("expand.zig");
 const eval = @import("eval.zig");
+const argv_mod = @import("argv.zig");
 const jobs = @import("jobs.zig");
 const sanitize = @import("sanitize.zig");
 
@@ -178,31 +179,25 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
     var have_from_feat = true;
     errdefer if (have_from_feat) closePair(from_feat);
 
-    // null-terminated argv (argv0 = bin_path), like featExec.
-    if (1 + args.len >= 250) return error.TooManyArgs;
-    var argv: [250]?[*:0]const u8 = undefined;
-    var held: std.ArrayList([:0]u8) = .empty;
-    defer {
-        for (held.items) |h| alloc.free(h);
-        held.deinit(alloc);
-    }
-    const argv0 = try alloc.dupeSentinel(u8, bin_path, 0);
-    try held.append(alloc, argv0);
-    argv[0] = argv0.ptr;
-    var n: usize = 1;
-    for (args) |a| {
-        const dz = try alloc.dupeSentinel(u8, a, 0);
-        try held.append(alloc, dz);
-        argv[n] = dz.ptr;
-        n += 1;
-    }
-    argv[n] = null;
-    const argv_ptr: [*:null]const ?[*:0]const u8 = argv[0..n :null];
+    // Unbounded argv via argv_mod, matching featExec (#184).
+    var arg_slices: std.ArrayList([]const u8) = .empty;
+    defer arg_slices.deinit(alloc);
+    try arg_slices.append(alloc, bin_path);
+    try arg_slices.appendSlice(alloc, args);
+    var argv_store = try argv_mod.fromSlices(alloc, arg_slices.items);
+    defer argv_store.deinit();
+    const argv_ptr = argv_store.view();
+    const argv0 = argv_store.ptrs[0].?;
     // Untrusted (extra-tier) session feats cross a trust boundary: no shell
-    // environment leaks into them, same rule featExec applies to one-shots.
+    // environment leaks into them. Standard-tier feats get the full built
+    // environment (including exported shell variables), like featExec (#184).
     var stripped: ?eval.Envp = if (untrusted) strippedEnvOwned(alloc) catch return error.ForkFailed else null;
     defer if (stripped) |*e| e.deinit();
-    const envp: [*:null]const ?[*:0]const u8 = if (stripped) |*e| e.ptr() else compat.posix.environ();
+    var built: ?eval.Envp = if (!untrusted) eval.buildEnvironmentOwned(shell) catch null else null;
+    defer if (built) |*e| e.deinit();
+    const envp: [*:null]const ?[*:0]const u8 = if (stripped) |*e| e.ptr()
+        else if (built) |*e| e.ptr()
+        else compat.posix.environ();
 
     shell.stdout().flush() catch {};
 
@@ -217,7 +212,7 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
         compat.posix.close(devnull);
         closePair(to_feat);
         closePair(from_feat);
-        compat.posix.execveZ(argv0.ptr, argv_ptr, envp) catch {};
+        compat.posix.execveZ(argv0, argv_ptr, envp) catch {};
         compat.posix.exit(127);
     }
 
@@ -308,9 +303,27 @@ fn setNonblock(fd: compat.posix.fd_t) void {
 
 /// Fork+exec `bin_path` and service its frames until {"t":"done"} or EOF.
 /// Blocks; used when there is no interactive input loop to poll from.
+const SyncCtx = struct {
+    transcript_fd: compat.posix.fd_t,
+    transcript_path: []u8,
+    in_tok: u64 = 0,
+    out_tok: u64 = 0,
+};
+
 pub fn hostSessionFeat(shell: *Shell, bin_path: []const u8, args: []const []const u8, untrusted: bool) !u8 {
     const alloc = shell.allocator;
     const caps = Caps.forTier(untrusted);
+    const id = shell.next_session_id;
+    shell.next_session_id += 1;
+    const name = std.fs.path.basename(bin_path);
+    const tr: Transcript = openTranscript(shell, id, name) catch .{ .fd = -1, .path = try alloc.dupe(u8, "(none)") };
+    defer {
+        if (tr.fd >= 0) compat.posix.close(tr.fd);
+        alloc.free(tr.path);
+    }
+    var ctx = SyncCtx{ .transcript_fd = tr.fd, .transcript_path = tr.path };
+    defer writeSyncMeta(shell, id, name, &ctx);
+
     const sp = spawn(shell, bin_path, args, untrusted) catch {
         try shell.stdout().print("pzish: session spawn failed\n", .{});
         return 1;
@@ -335,7 +348,7 @@ pub fn hostSessionFeat(shell: *Shell, bin_path: []const u8, args: []const []cons
         }
         while (std.mem.indexOfScalar(u8, buf.items, '\n')) |nl| {
             const line = buf.items[0..nl];
-            const stop = handleSyncFrame(shell, line, sp.w, caps) catch false;
+            const stop = handleSyncFrame(shell, line, sp.w, caps, &ctx) catch false;
             const rest = buf.items[nl + 1 ..];
             std.mem.copyForwards(u8, buf.items, rest);
             buf.items.len = rest.len;
@@ -347,8 +360,37 @@ pub fn hostSessionFeat(shell: *Shell, bin_path: []const u8, args: []const []cons
     return 0;
 }
 
+/// Record a sync (blocking host) session in the shared registry so `session
+/// log`/`list` can see its transcript and cost (#184).
+fn writeSyncMeta(shell: *Shell, id: u32, name: []const u8, ctx: *const SyncCtx) void {
+    const alloc = shell.allocator;
+    const path = metaPath(alloc, id) orelse return;
+    defer alloc.free(path);
+    var b: std.ArrayListUnmanaged(u8) = .empty;
+    defer b.deinit(alloc);
+    var num: [32]u8 = undefined;
+    b.appendSlice(alloc, "{\"id\":") catch return;
+    b.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{id}) catch return) catch return;
+    b.appendSlice(alloc, ",\"host\":") catch return;
+    b.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{compat.posix.getpid()}) catch return) catch return;
+    b.appendSlice(alloc, ",\"name\":\"") catch return;
+    appendJsonEscaped(&b, alloc, name) catch return;
+    b.appendSlice(alloc, "\",\"state\":\"ended\",\"transcript\":\"") catch return;
+    appendJsonEscaped(&b, alloc, ctx.transcript_path) catch return;
+    b.appendSlice(alloc, "\",\"ctl\":\"\",\"q\":\"\",\"ts\":") catch return;
+    b.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{compat.timestamp()}) catch "0") catch return;
+    b.appendSlice(alloc, ",\"in\":") catch return;
+    b.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{ctx.in_tok}) catch "0") catch return;
+    b.appendSlice(alloc, ",\"out\":") catch return;
+    b.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{ctx.out_tok}) catch "0") catch return;
+    b.appendSlice(alloc, "}\n") catch return;
+    const fd = compat.posix.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600) catch return;
+    defer compat.posix.close(fd);
+    _ = compat.posix.write(fd, b.items) catch {};
+}
+
 /// Dispatch one frame in sync mode. Returns true when the session should end.
-fn handleSyncFrame(shell: *Shell, line: []const u8, w: compat.posix.fd_t, caps: Caps) !bool {
+fn handleSyncFrame(shell: *Shell, line: []const u8, w: compat.posix.fd_t, caps: Caps, ctx: *SyncCtx) !bool {
     const alloc = shell.allocator;
     const parsed = std.json.parseFromSlice(std.json.Value, alloc, line, .{}) catch return false;
     defer parsed.deinit();
@@ -356,8 +398,18 @@ fn handleSyncFrame(shell: *Shell, line: []const u8, w: compat.posix.fd_t, caps: 
 
     if (std.mem.eql(u8, t, "done")) return true;
 
+    if (std.mem.eql(u8, t, "usage")) {
+        const in_delta: u64 = @intCast(@max(0, objInt(parsed.value, "in") orelse 0));
+        const out_delta: u64 = @intCast(@max(0, objInt(parsed.value, "out") orelse 0));
+        ctx.in_tok += in_delta;
+        ctx.out_tok += out_delta;
+        logUsage(shell, ctx.transcript_fd, "usage", in_delta, out_delta);
+        return false;
+    }
+
     if (std.mem.eql(u8, t, "say") or std.mem.eql(u8, t, "stream")) {
         const text = frameStr(parsed.value, "text");
+        logKV(shell, ctx.transcript_fd, t, "text", text);
         try sanitize.writeSanitized(shell.stdout(), text);
         if (std.mem.eql(u8, t, "say")) try shell.stdout().writeAll("\n"); // say implies newline
         shell.stdout().flush() catch {};
@@ -372,12 +424,15 @@ fn handleSyncFrame(shell: *Shell, line: []const u8, w: compat.posix.fd_t, caps: 
 
     if (std.mem.eql(u8, t, "run")) {
         if (!caps.run) return !writeFrame(w, ERR_RUN_DENIED);
+        const cmd = frameStr(parsed.value, "cmd");
+        logKV(shell, ctx.transcript_fd, "run", "cmd", cmd);
         // Same fork-isolated execution as the async host, waited for in place
         // (blocking is the sync host's whole nature).
-        const tool = spawnToolChild(shell, frameStr(parsed.value, "cmd")) catch
+        const tool = spawnToolChild(shell, cmd) catch
             return !writeFrame(w, ERR_RUN_FAILED);
         const r = completeTool(shell, tool);
         defer alloc.free(r.out);
+        logResult(shell, ctx.transcript_fd, r.code, r.out);
         return !replyResult(shell, w, r.code, r.out);
     }
 
@@ -1190,7 +1245,9 @@ pub fn listRegistry(shell: *Shell, json: bool) !void {
             try line.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{tok_in}) catch "0");
             try line.appendSlice(alloc, ",\"out\":");
             try line.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{tok_out}) catch "0");
-            try line.appendSlice(alloc, "}\n");
+            try line.appendSlice(alloc, ",\"transcript\":\"");
+            try appendJsonEscaped(&line, alloc, transcript);
+            try line.appendSlice(alloc, "\"}\n");
             try out.writeAll(line.items);
         } else if (!alive and !ended) {
             try out.print("[{d}] {s}  [stale host {d}, swept]\n", .{ id, name, host_pid orelse 0 });
@@ -1201,6 +1258,30 @@ pub fn listRegistry(shell: *Shell, json: bool) !void {
         found = true;
     }
     if (!found and !json) try out.writeAll("session: none active\n");
+}
+
+/// Look up a session's transcript path in the file-based registry, including
+/// records from ended sessions and other host shells (#184).
+pub fn transcriptFromRegistry(alloc: std.mem.Allocator, id: i64) ?[]u8 {
+    var dbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_path = sessionsDir(alloc, &dbuf) catch return null;
+    var dir = std.Io.Dir.cwd().openDir(compat.io(), dir_path, .{ .iterate = true }) catch return null;
+    defer dir.close(compat.io());
+    var iter = dir.iterate();
+    while (iter.next(compat.io()) catch null) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".meta")) continue;
+        var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const full = std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ dir_path, entry.name }) catch continue;
+        const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), full, alloc, .limited(64 * 1024)) catch continue;
+        defer alloc.free(content);
+        const parsed = std.json.parseFromSlice(std.json.Value, alloc, content, .{}) catch continue;
+        defer parsed.deinit();
+        if (objInt(parsed.value, "id") != id) continue;
+        if (objStr(parsed.value, "transcript")) |t| {
+            if (t.len > 0) return alloc.dupe(u8, t) catch null;
+        }
+    }
+    return null;
 }
 
 fn objInt(v: std.json.Value, key: []const u8) ?i64 {

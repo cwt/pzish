@@ -1661,6 +1661,13 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+expect 'sync session writes transcript/meta and session log finds it (#184)' $'sync-ok\nhas_transcript\nlog_ok' 0 \
+    "t=\$(mktemp -d); mkdir -p \"\$t/standard/syncfeat/bin\";
+printf 'name = \"syncfeat\"\\ntier = \"standard\"\\nkind = \"session\"\\nversion = \"1.0.0\"\\nbin = \"syncfeat\"\\n' > \"\$t/standard/syncfeat/feat.toml\";
+printf '#!/bin/sh\\nprintf \"%%s\\\\n\" '\''{\"t\":\"usage\",\"in\":3,\"out\":4}'\'' '\''{\"t\":\"say\",\"text\":\"sync-ok\"}'\'' '\''{\"t\":\"done\"}'\''\\n' > \"\$t/standard/syncfeat/bin/syncfeat\"; chmod +x \"\$t/standard/syncfeat/bin/syncfeat\";
+HOME=\"\$t\" ZISH_FEAT_PATH=\"\$t\" '$ZISH' -c 'syncfeat';
+HOME=\"\$t\" ZISH_FEAT_PATH=\"\$t\" '$ZISH' -c 'session list --json' | grep -q '\"transcript\":\"/' && echo has_transcript;
+p=\$(HOME=\"\$t\" ZISH_FEAT_PATH=\"\$t\" '$ZISH' -c 'session log 1'); [ -f \"\$p\" ] && echo log_ok; rm -rf \"\$t\""
 same_as_bash 'function overrides builtins, pipeline fast path, prefix scope, unset env (#173)' \
     'echo() { printf "WRAP:%s\n" "$*"; }; echo hi; cat() { printf "CUSTOM\n"; }; printf "raw\n" | cat; env echo {a,b} | cat; cat <(echo hi) | cat; x=old; x=new echo "$x"; alias a=b; alias b=a; a 2>/dev/null; echo alias_done=$?'
 expect 'unset inherited env does not leak to children (#173)' 'ok' 0 \
