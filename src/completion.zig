@@ -12,6 +12,38 @@ const input_mod = @import("input.zig");
 const keywords = @import("keywords.zig");
 const hist = @import("history.zig");
 
+/// Append a duped match; return false (freeing on error) on OOM.
+fn appendMatchOwned(alloc: std.mem.Allocator, matches: *std.ArrayList([]const u8), s: []const u8) bool {
+    const owned = alloc.dupe(u8, s) catch return false;
+    matches.append(alloc, owned) catch {
+        alloc.free(owned);
+        return false;
+    };
+    return true;
+}
+
+/// Take ownership of `owned` and register it in both `seen` and `matches`.
+/// Removing from `seen` before freeing on append failure prevents the map from
+/// holding a dangling key (#151).
+fn adoptUniqueMatch(alloc: std.mem.Allocator, seen: *std.StringHashMap(void), matches: *std.ArrayList([]const u8), owned: []const u8) bool {
+    seen.put(owned, {}) catch {
+        alloc.free(owned);
+        return false;
+    };
+    matches.append(alloc, owned) catch {
+        _ = seen.remove(owned);
+        alloc.free(owned);
+        return false;
+    };
+    return true;
+}
+
+fn appendUniqueMatch(alloc: std.mem.Allocator, seen: *std.StringHashMap(void), matches: *std.ArrayList([]const u8), s: []const u8) bool {
+    if (seen.contains(s)) return false;
+    const owned = alloc.dupe(u8, s) catch return false;
+    return adoptUniqueMatch(alloc, seen, matches, owned);
+}
+
 // ============================================================
 // CompletionState: all completion-related fields, grouped.
 // Lives in Shell as `completion: CompletionState`.
@@ -471,6 +503,7 @@ pub fn handleTabCompletion(self: *Shell) !void {
                     try std.fmt.allocPrint(self.allocator, "{s}/", .{entry.name})
                 else
                     try self.allocator.dupe(u8, entry.name);
+                errdefer self.allocator.free(full_name);
                 try matches.append(self.allocator, full_name);
             }
         }
@@ -523,6 +556,7 @@ pub fn handleTabCompletion(self: *Shell) !void {
 
         for (matches.items) |match| {
             const owned = try self.allocator.dupe(u8, match);
+            errdefer self.allocator.free(owned);
             try self.completion.matches.append(self.allocator, owned);
         }
 
@@ -559,9 +593,10 @@ fn tryVariableCompletion(self: *Shell, word_result: WordResult) !bool {
         const name = entry.key_ptr.*;
         if (std.mem.startsWith(u8, name, pattern)) {
             const full = std.fmt.allocPrint(self.allocator, "${s}", .{name}) catch continue;
-            seen.put(name, {}) catch {};
+            seen.put(name, {}) catch continue;
             matches.append(self.allocator, full) catch {
                 self.allocator.free(full);
+                _ = seen.remove(name);
                 continue;
             };
         }
@@ -580,9 +615,10 @@ fn tryVariableCompletion(self: *Shell, word_result: WordResult) !bool {
         if (seen.contains(name)) continue;
         if (std.mem.startsWith(u8, name, pattern)) {
             const full = std.fmt.allocPrint(self.allocator, "${s}", .{name}) catch continue;
-            seen.put(name, {}) catch {};
+            seen.put(name, {}) catch continue;
             matches.append(self.allocator, full) catch {
                 self.allocator.free(full);
+                _ = seen.remove(name);
                 continue;
             };
         }
@@ -658,12 +694,7 @@ fn tryHostCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
                             if (std.mem.indexOf(u8, host, "?") != null) continue;
                             if (host.len == 0) continue;
                             if (std.mem.startsWith(u8, host, pattern) and !seen.contains(host)) {
-                                const owned = self.allocator.dupe(u8, host) catch continue;
-                                seen.put(owned, {}) catch {};
-                                matches.append(self.allocator, owned) catch {
-                                    self.allocator.free(owned);
-                                    continue;
-                                };
+                                if (!appendUniqueMatch(self.allocator, &seen, &matches, host)) continue;
                             }
                         }
                     }
@@ -701,12 +732,7 @@ fn tryHostCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
                         }
                         if (host.len == 0) continue;
                         if (std.mem.startsWith(u8, host, pattern) and !seen.contains(host)) {
-                            const owned = self.allocator.dupe(u8, host) catch continue;
-                            seen.put(owned, {}) catch {};
-                            matches.append(self.allocator, owned) catch {
-                                self.allocator.free(owned);
-                                continue;
-                            };
+                            if (!appendUniqueMatch(self.allocator, &seen, &matches, host)) continue;
                         }
                     }
                 }
@@ -891,12 +917,7 @@ fn tryMakeCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
             if (tend > tstart) {
                 const target = target_part[tstart..tend];
                 if (std.mem.startsWith(u8, target, pattern) and !seen.contains(target)) {
-                    const owned = self.allocator.dupe(u8, target) catch continue;
-                    seen.put(owned, {}) catch {};
-                    matches.append(self.allocator, owned) catch {
-                        self.allocator.free(owned);
-                        continue;
-                    };
+                    if (!appendUniqueMatch(self.allocator, &seen, &matches, target)) continue;
                 }
             }
             tstart = tend;
@@ -963,6 +984,7 @@ fn tryJustCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
             }
             if (!dup) {
                 const owned = try self.allocator.dupe(u8, name);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         }
@@ -1035,12 +1057,7 @@ fn trySystemctlCompletion(self: *Shell, cmd: []const u8, word_result: WordResult
             if (!is_unit) continue;
             if (!std.mem.startsWith(u8, name, pattern)) continue;
             if (seen.contains(name)) continue;
-            const owned = self.allocator.dupe(u8, name) catch continue;
-            seen.put(owned, {}) catch {};
-            matches.append(self.allocator, owned) catch {
-                self.allocator.free(owned);
-                continue;
-            };
+            if (!appendUniqueMatch(self.allocator, &seen, &matches, name)) continue;
         }
     }
 
@@ -1120,12 +1137,7 @@ fn tryDockerCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !
         line_start = line_end + 1;
         if (name.len == 0) continue;
         if (std.mem.startsWith(u8, name, pattern) and !seen.contains(name)) {
-            const owned = self.allocator.dupe(u8, name) catch continue;
-            seen.put(owned, {}) catch {};
-            matches.append(self.allocator, owned) catch {
-                self.allocator.free(owned);
-                continue;
-            };
+            if (!appendUniqueMatch(self.allocator, &seen, &matches, name)) continue;
         }
     }
 
@@ -1154,15 +1166,8 @@ fn tryCommandCompletion(self: *Shell, word_result: WordResult) !bool {
     // add matching builtins first
     for (builtins) |builtin| {
         if (std.mem.startsWith(u8, builtin, pattern)) {
-            const name = self.allocator.dupe(u8, builtin) catch continue;
-            seen.put(name, {}) catch {
-                self.allocator.free(name);
-                continue;
-            };
-            matches.append(self.allocator, name) catch {
-                self.allocator.free(name);
-                continue;
-            };
+            const owned = self.allocator.dupe(u8, builtin) catch continue;
+            if (!adoptUniqueMatch(self.allocator, &seen, &matches, owned)) continue;
         }
     }
 
@@ -1170,15 +1175,8 @@ fn tryCommandCompletion(self: *Shell, word_result: WordResult) !bool {
     var alias_iter = self.aliases.iterator();
     while (alias_iter.next()) |entry| {
         if (std.mem.startsWith(u8, entry.key_ptr.*, pattern) and !seen.contains(entry.key_ptr.*)) {
-            const name = self.allocator.dupe(u8, entry.key_ptr.*) catch continue;
-            seen.put(name, {}) catch {
-                self.allocator.free(name);
-                continue;
-            };
-            matches.append(self.allocator, name) catch {
-                self.allocator.free(name);
-                continue;
-            };
+            const owned = self.allocator.dupe(u8, entry.key_ptr.*) catch continue;
+            if (!adoptUniqueMatch(self.allocator, &seen, &matches, owned)) continue;
         }
     }
 
@@ -1213,15 +1211,8 @@ fn tryCommandCompletion(self: *Shell, word_result: WordResult) !bool {
             const stat = std.Io.Dir.cwd().statFile(compat.io(), full_path, .{}) catch continue;
             if (stat.permissions.toMode() & 0o111 == 0) continue;
 
-            const name = self.allocator.dupe(u8, entry.name) catch continue;
-            seen.put(name, {}) catch {
-                self.allocator.free(name);
-                continue;
-            };
-            matches.append(self.allocator, name) catch {
-                self.allocator.free(name);
-                continue;
-            };
+            const owned = self.allocator.dupe(u8, entry.name) catch continue;
+            if (!adoptUniqueMatch(self.allocator, &seen, &matches, owned)) continue;
         }
     }
 
@@ -1305,6 +1296,7 @@ fn tryZigBuildTargetCompletion(self: *Shell, pattern: []const u8, word_result: W
             }
             if (!dup) {
                 const owned = try self.allocator.dupe(u8, name);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         }
@@ -1333,6 +1325,7 @@ fn tryZigBuildTargetCompletion(self: *Shell, pattern: []const u8, word_result: W
             }
             if (!dup) {
                 const owned = try self.allocator.dupe(u8, name);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         }
@@ -1366,6 +1359,7 @@ fn tryCargoBinCompletion(self: *Shell, cmd: []const u8, pattern: []const u8, wor
                 entry.name;
             if (name.len > 0 and std.mem.startsWith(u8, name, pattern)) {
                 const owned = try self.allocator.dupe(u8, name);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         }
@@ -1384,6 +1378,7 @@ fn tryCargoBinCompletion(self: *Shell, cmd: []const u8, pattern: []const u8, wor
                 entry.name;
             if (name.len > 0 and std.mem.startsWith(u8, name, pattern)) {
                 const owned = try self.allocator.dupe(u8, name);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         }
@@ -1410,6 +1405,7 @@ fn tryCargoBinCompletion(self: *Shell, cmd: []const u8, pattern: []const u8, wor
                 }
                 if (!dup) {
                     const owned = try self.allocator.dupe(u8, name);
+                    errdefer self.allocator.free(owned);
                     try matches.append(self.allocator, owned);
                 }
             }
@@ -1463,6 +1459,7 @@ fn tryNpmScriptCompletion(self: *Shell, pattern: []const u8, word_result: WordRe
 
             if (key.len > 0 and std.mem.startsWith(u8, key, pattern)) {
                 const owned = try self.allocator.dupe(u8, key);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         } else {
@@ -1506,6 +1503,7 @@ fn tryGitCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !boo
         for (&git_subcommands) |sc| {
             if (std.mem.startsWith(u8, sc, pattern)) {
                 const owned = try self.allocator.dupe(u8, sc);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         }
@@ -1527,17 +1525,17 @@ fn tryGitCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !boo
 
             for (status.modified.items) |file| {
                 if (std.mem.startsWith(u8, file, pattern)) {
-                    matches.append(self.allocator, self.allocator.dupe(u8, file) catch continue) catch {};
+                    _ = appendMatchOwned(self.allocator, &matches, file);
                 }
             }
             for (status.deleted.items) |file| {
                 if (std.mem.startsWith(u8, file, pattern)) {
-                    matches.append(self.allocator, self.allocator.dupe(u8, file) catch continue) catch {};
+                    _ = appendMatchOwned(self.allocator, &matches, file);
                 }
             }
             for (status.untracked.items) |file| {
                 if (std.mem.startsWith(u8, file, pattern)) {
-                    matches.append(self.allocator, self.allocator.dupe(u8, file) catch continue) catch {};
+                    _ = appendMatchOwned(self.allocator, &matches, file);
                 }
             }
         }
@@ -1571,6 +1569,7 @@ fn tryGitCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !boo
         for (stash_cmds) |sc| {
             if (std.mem.startsWith(u8, sc, pattern)) {
                 const owned = try self.allocator.dupe(u8, sc);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         }
@@ -1580,6 +1579,7 @@ fn tryGitCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !boo
         for (remote_cmds) |rc| {
             if (std.mem.startsWith(u8, rc, pattern)) {
                 const owned = try self.allocator.dupe(u8, rc);
+                errdefer self.allocator.free(owned);
                 try matches.append(self.allocator, owned);
             }
         }
@@ -1683,6 +1683,7 @@ fn tryHistoryCompletion(self: *Shell, current_input: []const u8) !bool {
         }
 
         const owned = try self.allocator.dupe(u8, cmd_text);
+        errdefer self.allocator.free(owned);
         try matches.append(self.allocator, owned);
 
         if (matches.items.len >= 20) break; // cap at 20 suggestions
@@ -1782,6 +1783,7 @@ fn trySubcommandCompletion(self: *Shell, cmd: []const u8, word_result: WordResul
         const subcmd = self.cache.subcmd_buf[off .. off + len];
         if (std.mem.startsWith(u8, subcmd, pattern)) {
             const owned = try self.allocator.dupe(u8, subcmd);
+            errdefer self.allocator.free(owned);
             try matches.append(self.allocator, owned);
         }
     }
@@ -2010,6 +2012,7 @@ fn tryFlagCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
         const flag = self.cache.flag_buf[off .. off + len];
         if (std.mem.startsWith(u8, flag, pattern)) {
             const owned = try self.allocator.dupe(u8, flag);
+            errdefer self.allocator.free(owned);
             try matches.append(self.allocator, owned);
             if (match_count < 256) {
                 match_indices[match_count] = i;
@@ -2435,6 +2438,7 @@ fn getGitBranches(self: *Shell, matches: *std.ArrayList([]const u8), pattern: []
     while (try iter.next(compat.io())) |entry| {
         if (entry.kind == .file and std.mem.startsWith(u8, entry.name, pattern)) {
             const branch = try self.allocator.dupe(u8, entry.name);
+            errdefer self.allocator.free(branch);
             try matches.append(self.allocator, branch);
             // track local branch names to avoid duplicating as remote
             if (local_count < 64 and entry.name.len < 64) {
@@ -2477,6 +2481,7 @@ fn getGitBranches(self: *Shell, matches: *std.ArrayList([]const u8), pattern: []
             if (is_local) continue;
 
             const branch = try self.allocator.dupe(u8, branch_entry.name);
+            errdefer self.allocator.free(branch);
             try matches.append(self.allocator, branch);
         }
     }
@@ -2533,6 +2538,7 @@ fn readPackedRefs(self: *Shell, matches: *std.ArrayList([]const u8), ref_prefix:
         if (is_dup) continue;
 
         const owned = try self.allocator.dupe(u8, branch_name);
+        errdefer self.allocator.free(owned);
         try matches.append(self.allocator, owned);
     }
 }
@@ -2554,6 +2560,7 @@ fn getGitTags(self: *Shell, matches: *std.ArrayList([]const u8), pattern: []cons
     while (try iter.next(compat.io())) |entry| {
         if (entry.kind == .file and std.mem.startsWith(u8, entry.name, pattern)) {
             const tag = try self.allocator.dupe(u8, entry.name);
+            errdefer self.allocator.free(tag);
             try matches.append(self.allocator, tag);
             if (existing_count < 64 and entry.name.len < 64) {
                 @memcpy(existing_set[existing_count][0..entry.name.len], entry.name);
@@ -2613,9 +2620,17 @@ fn showCompletionMatches(self: *Shell, matches: *std.ArrayList([]const u8), word
     // enter completion mode
     exitCompletionMode(self);
 
+    var appended: usize = 0;
+    errdefer {
+        for (self.completion.matches.items[0..appended]) |m| self.allocator.free(m);
+        self.completion.matches.clearRetainingCapacity();
+        self.completion.mode = false;
+    }
     for (matches.items) |match| {
         const owned = try self.allocator.dupe(u8, match);
+        errdefer self.allocator.free(owned);
         try self.completion.matches.append(self.allocator, owned);
+        appended += 1;
     }
 
     self.completion.mode = true;
@@ -3313,15 +3328,8 @@ fn featCollectNames(self: *Shell, matches: *std.ArrayList([]const u8), pattern: 
                 if (name.len == 0 or name[0] == '.') continue;
                 if (!std.mem.startsWith(u8, name, pattern)) continue;
                 if (seen.contains(name)) continue;
-                const dup = self.allocator.dupe(u8, name) catch continue;
-                seen.put(dup, {}) catch {
-                    self.allocator.free(dup);
-                    continue;
-                };
-                matches.append(self.allocator, dup) catch {
-                    self.allocator.free(dup);
-                    continue;
-                };
+                const owned = self.allocator.dupe(u8, name) catch continue;
+                if (!adoptUniqueMatch(self.allocator, &seen, matches, owned)) continue;
             }
         }
     }
@@ -3352,7 +3360,7 @@ fn tryFeatCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !bo
         }
         for (subcmds) |s| {
             if (std.mem.startsWith(u8, s, pattern))
-                matches.append(self.allocator, self.allocator.dupe(u8, s) catch continue) catch continue;
+                _ = appendMatchOwned(self.allocator, &matches, s);
         }
         if (matches.items.len == 0) return false;
         if (matches.items.len == 1) return try applySingleCompletion(self, matches.items[0], word_result);
