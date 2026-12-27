@@ -519,8 +519,10 @@ fn evaluateTestBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
     }
 
     // Evaluate test expression with stack-allocated args
-    const result = evaluateTestExprFlat(shell, arg_slices[0..arg_count]);
-    return if (result) 0 else 1;
+    const res = evaluateTestExpr(shell, arg_slices[0..arg_count]) catch |err| switch (err) {
+        error.TestSyntax => return 2,
+    };
+    return if (res) 0 else 1;
 }
 
 // Flat positional evaluator for the `test` / `[` builtin (POSIX test).
@@ -530,87 +532,129 @@ fn evaluateTestBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 /// negation, and `-a`/`-o` grouping.
 ///
 /// Public because builtins.testCmd delegates here.
+pub const TestSyntax = error{ TestSyntax };
+
+/// POSIX 1/2/3/4/5+ argument `test` / `[` rules (#177). Returns
+/// error.TestSyntax for malformed expressions (bash exits with status 2).
+pub fn evaluateTestExpr(shell: *Shell, args_in: []const []const u8) TestSyntax!bool {
+    var args = args_in;
+    // Strip a trailing `]` for the `[` form.
+    if (args.len > 0 and args[args.len - 1].len == 1 and args[args.len - 1][0] == ']')
+        args = args[0 .. args.len - 1];
+
+    return parseTestOr(shell, args);
+}
+
 pub fn evaluateTestExprFlat(shell: *Shell, args: []const []const u8) bool {
-    if (args.len == 0) return false;
+    return evaluateTestExpr(shell, args) catch false;
+}
 
-    // Split on -o first (lowest precedence); the whole expression is true if any
-    // -o-separated AND-group is true.
+fn parseTestOr(shell: *Shell, args: []const []const u8) TestSyntax!bool {
+    if (args.len < 4) return parseTestAnd(shell, args); // POSIX: 1..3 args have no connectives
+    var result: ?bool = null;
     var start: usize = 0;
     var idx: usize = 0;
-    var any = false;
-    while (idx <= args.len) : (idx += 1) {
-        if (idx == args.len or std.mem.eql(u8, args[idx], "-o")) {
-            if (evaluateTestAndGroup(shell, args[start..idx])) any = true;
+    while (idx < args.len) : (idx += 1) {
+        if (std.mem.eql(u8, args[idx], "-o")) {
+            const left = try parseTestAnd(shell, args[start..idx]);
+            result = if (result) |r| r or left else left;
             start = idx + 1;
         }
     }
-    return any;
+    const last = try parseTestAnd(shell, args[start..]);
+    return if (result) |r| r or last else last;
 }
 
-// One -o group: split on -a; every -a-separated primary must be true.
-fn evaluateTestAndGroup(shell: *Shell, args: []const []const u8) bool {
+fn parseTestAnd(shell: *Shell, args: []const []const u8) TestSyntax!bool {
     if (args.len == 0) return false;
+    if (args.len < 4) return parseTestPrimary(shell, args);
+    // Find top-level `-a` connectives.
+    var result: ?bool = null;
     var start: usize = 0;
     var idx: usize = 0;
-    var all = true;
-    while (idx <= args.len) : (idx += 1) {
-        if (idx == args.len or std.mem.eql(u8, args[idx], "-a")) {
-            if (!evaluateTestPrimaryFlat(shell, args[start..idx])) all = false;
+    while (idx < args.len) : (idx += 1) {
+        if (std.mem.eql(u8, args[idx], "-a")) {
+            const left = try parseTestPrimary(shell, args[start..idx]);
+            result = if (result) |r| r and left else left;
             start = idx + 1;
         }
     }
-    return all;
+    const last = try parseTestPrimary(shell, args[start..]);
+    return if (result) |r| r and last else last;
 }
 
-// A single test primary (no -a/-o): `!`-negation, a 3-arg binary comparison, a
-// 2-arg unary operator, or a bare string. `=` is a literal string compare here
-// (unlike [[ ]], which globs).
-fn evaluateTestPrimaryFlat(shell: *Shell, args: []const []const u8) bool {
-    if (args.len == 0) return false;
+fn isUnaryTestOp(s: []const u8) bool {
+    if (s.len != 2 or s[0] != '-') return false;
+    return std.mem.indexOfScalar(u8, "bcdefghGLnopprRstuwxozOv", s[1]) != null;
+}
 
-    var i: usize = 0;
+fn isBinaryTestOp(s: []const u8) bool {
+    return std.mem.eql(u8, s, "=") or std.mem.eql(u8, s, "==") or
+        std.mem.eql(u8, s, "!=") or std.mem.eql(u8, s, "<") or std.mem.eql(u8, s, ">") or
+        std.mem.eql(u8, s, "-eq") or std.mem.eql(u8, s, "-ne") or
+        std.mem.eql(u8, s, "-lt") or std.mem.eql(u8, s, "-le") or
+        std.mem.eql(u8, s, "-gt") or std.mem.eql(u8, s, "-ge") or
+        std.mem.eql(u8, s, "-nt") or std.mem.eql(u8, s, "-ot") or std.mem.eql(u8, s, "-ef");
+}
+
+fn parseTestPrimary(shell: *Shell, args: []const []const u8) TestSyntax!bool {
+    if (args.len == 0) return false;
     var negate = false;
-    while (i < args.len and std.mem.eql(u8, args[i], "!")) {
+    var rest = args;
+    while (rest.len > 0 and std.mem.eql(u8, rest[0], "!")) {
         negate = !negate;
-        i += 1;
-    }
-    if (i >= args.len) return negate;
-
-    const rest = args[i..];
-    var result = false;
-
-    if (rest.len >= 3) {
-        const left = rest[0];
-        const op = rest[1];
-        const right = rest[2];
-        if (std.mem.eql(u8, op, "=") or std.mem.eql(u8, op, "==")) {
-            result = std.mem.eql(u8, left, right);
-        } else if (std.mem.eql(u8, op, "!=")) {
-            result = !std.mem.eql(u8, left, right);
-        } else if (std.mem.eql(u8, op, "-eq") or std.mem.eql(u8, op, "-ne") or
-            std.mem.eql(u8, op, "-lt") or std.mem.eql(u8, op, "-gt") or
-            std.mem.eql(u8, op, "-le") or std.mem.eql(u8, op, "-ge"))
-        {
-            const l = fastParseI64(left);
-            const r = fastParseI64(right);
-            if (l != null and r != null) {
-                const lv = l.?;
-                const rv = r.?;
-                result = if (std.mem.eql(u8, op, "-eq")) lv == rv else if (std.mem.eql(u8, op, "-ne")) lv != rv else if (std.mem.eql(u8, op, "-lt")) lv < rv else if (std.mem.eql(u8, op, "-gt")) lv > rv else if (std.mem.eql(u8, op, "-le")) lv <= rv else lv >= rv;
-            }
-        } else if (std.mem.eql(u8, op, "-nt") or std.mem.eql(u8, op, "-ot") or std.mem.eql(u8, op, "-ef")) {
-            result = fileCompare(op, left, right);
+        rest = rest[1..];
+        if (rest.len == 3) {
+            if (!(std.mem.eql(u8, rest[0], "(") and std.mem.eql(u8, rest[2], ")")))
+                return error.TestSyntax;
         }
-        return if (negate) !result else result;
+    }
+    if (rest.len == 0) return error.TestSyntax;
+
+    // Parenthesized grouping `( expr )`.
+    if (rest.len >= 3 and std.mem.eql(u8, rest[0], "(") and std.mem.eql(u8, rest[rest.len - 1], ")")) {
+        const inner = try parseTestOr(shell, rest[1 .. rest.len - 1]);
+        return if (negate) !inner else inner;
     }
 
-    if (rest[0].len == 2 and rest[0][0] == '-' and rest.len >= 2) {
-        result = evaluateUnaryTest(shell, rest[0][1], rest[1]);
-        return if (negate) !result else result;
+    var result: bool = undefined;
+    switch (rest.len) {
+        1 => result = rest[0].len > 0,
+        2 => {
+            if (isUnaryTestOp(rest[0])) {
+                result = evaluateUnaryTest(shell, rest[0][1], rest[1]);
+            } else {
+                return error.TestSyntax;
+            }
+        },
+        3 => {
+            if (isBinaryTestOp(rest[1])) {
+                result = evaluateBinaryTest(shell, rest[0], rest[1], rest[2]);
+            } else if (std.mem.eql(u8, rest[0], "(") and std.mem.eql(u8, rest[2], ")")) {
+                result = try parseTestOr(shell, rest[1..2]);
+            } else {
+                return error.TestSyntax;
+            }
+        },
+        else => return error.TestSyntax,
     }
-
-    result = rest[0].len > 0;
     return if (negate) !result else result;
+}
+
+fn evaluateBinaryTest(shell: *Shell, left: []const u8, op: []const u8, right: []const u8) bool {
+    _ = shell;
+    if (std.mem.eql(u8, op, "=") or std.mem.eql(u8, op, "==")) return std.mem.eql(u8, left, right);
+    if (std.mem.eql(u8, op, "!=")) return !std.mem.eql(u8, left, right);
+    if (std.mem.eql(u8, op, "<")) return std.mem.lessThan(u8, left, right);
+    if (std.mem.eql(u8, op, ">")) return std.mem.lessThan(u8, right, left);
+    if (std.mem.eql(u8, op, "-nt") or std.mem.eql(u8, op, "-ot") or std.mem.eql(u8, op, "-ef"))
+        return fileCompare(op, left, right);
+    const l = fastParseI64(std.mem.trim(u8, left, " \t\n\r"));
+    const r = fastParseI64(std.mem.trim(u8, right, " \t\n\r"));
+    if (l == null or r == null) return false;
+    const lv = l.?;
+    const rv = r.?;
+    return if (std.mem.eql(u8, op, "-eq")) lv == rv else if (std.mem.eql(u8, op, "-ne")) lv != rv else if (std.mem.eql(u8, op, "-lt")) lv < rv else if (std.mem.eql(u8, op, "-gt")) lv > rv else if (std.mem.eql(u8, op, "-le")) lv <= rv else lv >= rv;
 }
 
 // Field-splitting delimiters ($IFS). An unset $IFS means the default
@@ -4548,6 +4592,7 @@ pub fn isShellOption(shell: *Shell, name: []const u8) bool {
     if (std.mem.eql(u8, name, "xtrace")) return shell.opt_xtrace;
     if (std.mem.eql(u8, name, "noglob")) return shell.opt_noglob;
     if (std.mem.eql(u8, name, "pipefail")) return shell.opt_pipefail;
+    if (std.mem.eql(u8, name, "noclobber")) return shell.opt_noclobber;
     return false;
 }
 
@@ -4559,8 +4604,11 @@ fn fileCompare(op: []const u8, a: []const u8, b: []const u8) bool {
         if (sa == null or sb == null) return false;
         return sa.?.dev == sb.?.dev and sa.?.ino == sb.?.ino;
     }
-    const ta: i128 = if (sa) |s| mtimeNs(s) else if (std.mem.eql(u8, op, "-ot")) std.math.maxInt(i128) else std.math.minInt(i128);
-    const tb: i128 = if (sb) |s| mtimeNs(s) else if (std.mem.eql(u8, op, "-nt")) std.math.maxInt(i128) else std.math.minInt(i128);
+    // A nonexistent file is older than any existing one (#177): -nt uses
+    // minInt, -ot uses maxInt for either side.
+    const missing: i128 = if (std.mem.eql(u8, op, "-nt")) std.math.minInt(i128) else std.math.maxInt(i128);
+    const ta: i128 = if (sa) |s| mtimeNs(s) else missing;
+    const tb: i128 = if (sb) |s| mtimeNs(s) else missing;
     if (std.mem.eql(u8, op, "-nt")) return ta > tb;
     return ta < tb; // -ot
 }

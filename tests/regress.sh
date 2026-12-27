@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'POSIX test 1/2/3/4-arg rules, -nt/-ot, -o options (#177)' \
+    'test -o nonexistent; echo $?; test -a = -a; echo $?; test -z -o; echo $?; test \\( a = a \\); echo $?; test a "<" b; echo $?; test a = a garbage; echo $?; test ! foo -eq 0; echo $?; test " 5 " -eq 5; echo $?; test /dev/null -nt /nonexistent_xyz; echo $?; x=a; A=1 [ "$x" = a; echo $?; set -C; [[ -o noclobber ]]; echo $?'
 same_as_bash 'positional greedy scan, nested paramexp, substring, @Q/@A, arith (#180)' \
     'set -- a b c d e f g h i j; echo "$10" "${10}"; set -- hello; echo $1foo "$1foo"; echo "${UNSET:-~}"; echo "${UNSET:-"hello"}"; HOME=/custom/dir; echo ~; set -- a b c; echo "${#@}" "${#*}"; a=hello; echo "${#a[0]}"; echo "${#!}"; x=abcdef; echo "${x:00000000000000000001:2}"; echo "${x:~0}"; x=hello; echo "${x@Q}"; declare -i x=5; echo "${x@A}"; i=0; a=(10 20 30); echo $(( a[i++] )) $i; a=1; echo $(( 0 && (a /= 0) )); a=(42 99); echo $(( a )); echo $(( 1 ? 1, 2 : 3 )); echo $(( +-5 )) $(( --5 ))'
 same_as_bash 'extglob backtracking, globstar, brace validation, nocaseglob (#181)' \

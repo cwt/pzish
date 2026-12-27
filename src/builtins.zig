@@ -1750,11 +1750,10 @@ fn testCmd(shell: *Shell, args: []const []const u8) !u8 {
 
     var test_args = args[1..];
 
-    // handle [ ... ] syntax - remove trailing ]
+    // handle [ ... ] syntax - require and remove trailing ] (#177)
     if (args[0].len == 1 and args[0][0] == '[') {
-        if (test_args.len > 0 and std.mem.eql(u8, test_args[test_args.len - 1], "]")) {
-            test_args = test_args[0 .. test_args.len - 1];
-        }
+        if (test_args.len == 0 or !std.mem.eql(u8, test_args[test_args.len - 1], "]")) return 2;
+        test_args = test_args[0 .. test_args.len - 1];
     }
 
     if (test_args.len == 0) return 1;
@@ -1763,7 +1762,10 @@ fn testCmd(shell: *Shell, args: []const []const u8) !u8 {
     // Imported here rather than at module scope: eval imports builtins, so the
     // cycle is broken at the call site.
     const eval_mod = @import("eval.zig");
-    return if (eval_mod.evaluateTestExprFlat(shell, test_args)) 0 else 1;
+    const res = eval_mod.evaluateTestExpr(shell, test_args) catch |err| switch (err) {
+        error.TestSyntax => return 2,
+    };
+    return if (res) 0 else 1;
 }
 
 // ============ variable builtins ============
