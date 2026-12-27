@@ -97,6 +97,7 @@ jobs:
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
+          cache-key: ${{ matrix.arch }}
 
       - name: build .deb
         run: packaging/deb/build.sh ${{ matrix.arch }} "" dist
@@ -134,6 +135,10 @@ jobs:
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
+          # Separate cache per target: a shared key let the six matrix jobs
+          # race on one cache archive and corrupt aarch64-openbsd's cached
+          # binary, causing `install pzish` to fail with FileNotFound.
+          cache-key: ${{ matrix.target }}
 
       - name: Linux API source gate (core + feats)
         run: ./scripts/check-linux-apis.sh --fail
