@@ -3451,7 +3451,7 @@ fn runTimedCommand(shell: *Shell, cmd_args: []const []const u8) !BenchSample {
         .wall_ns = wall_ns,
         .user_ns = user_ns,
         .sys_ns = sys_ns,
-        .maxrss_kb = @intCast(rusage.maxrss),
+        .maxrss_kb = @intCast(compat.maxRssKb(rusage)),
         .exit_code = out.code,
     };
 }

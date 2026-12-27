@@ -67,6 +67,12 @@ pub fn timestamp() i64 {
     return @intCast(@divFloor(nowNs(.real), std.time.ns_per_s));
 }
 
+/// `ru_maxrss` is bytes on Darwin and KiB on Linux/BSD; always return KiB (#162).
+pub fn maxRssKb(ru: posix.rusage) i64 {
+    if (builtin.os.tag.isDarwin()) return @divTrunc(ru.maxrss, 1024);
+    return ru.maxrss;
+}
+
 /// std.time.milliTimestamp().
 pub fn milliTimestamp() i64 {
     return @intCast(@divFloor(nowNs(.real), std.time.ns_per_ms));
@@ -256,6 +262,11 @@ pub const posix = struct {
             }
         }
     }
+    /// libc `ioctl(int, unsigned long, ...)` with the true unsigned request
+    /// type. Zig's std.c declares `c_int` on macOS/BSD, which would sign-extend
+    /// 0x80047476 on 64-bit ABIs (#162).
+    pub const libcIoctl = @extern(*const fn (c_int, c_ulong, ?*anyopaque) callconv(.c) c_int, .{ .name = "ioctl" });
+
     pub const tcgetpgrp = std.posix.tcgetpgrp;
     pub const tcsetpgrp = std.posix.tcsetpgrp;
     pub const TermioSetPgrpError = std.posix.TermioSetPgrpError;
@@ -265,7 +276,7 @@ pub const posix = struct {
     /// Query terminal dimensions through the target's TIOCGWINSZ ioctl table.
     pub fn ioctlWinsize(fd: fd_t) ?winsize {
         var ws: winsize = undefined;
-        if (std.posix.system.ioctl(fd, T.IOCGWINSZ, @intFromPtr(&ws)) != 0) return null;
+        if (libcIoctl(fd, @intCast(T.IOCGWINSZ), @ptrCast(&ws)) != 0) return null;
         return ws;
     }
     pub const timeval = std.posix.timeval;
@@ -735,6 +746,7 @@ pub const posix = struct {
             while (off < buf.len) {
                 const rc = std.os.linux.getrandom(buf[off..].ptr, buf.len - off, 0);
                 const n: isize = @bitCast(rc);
+                if (n == -@as(isize, @intFromEnum(std.os.linux.E.INTR))) continue; // retry EINTR
                 if (n <= 0) return;
                 off += @intCast(n);
             }
@@ -811,7 +823,9 @@ pub const posix = struct {
     };
 
     pub fn waitpid(pid: pid_t, flags: u32) WaitPidResult {
-        var status: c_int = undefined;
+        // POSIX does not write `status` when WNOHANG finds a running child;
+        // initialize it so callers never read uninitialized stack memory (#162).
+        var status: c_int = 0;
         while (true) {
             const rc = system.waitpid(pid, &status, @intCast(flags));
             switch (errno(rc)) {

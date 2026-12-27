@@ -29,9 +29,11 @@ const tiocspgrp: u32 = blk: {
 /// something unrelated at runtime — the worst kind of portability bug, because
 /// the build stays green. Same pattern as TIOCGWINSZ in compat.zig.
 pub fn tcsetpgrp(fd: posix.fd_t, pgrp: posix.pid_t) posix.TermioSetPgrpError!void {
-    // The request is bit-cast because macOS types the ioctl request as a
-    // signed c_int, and 0x80047476 does not fit in one as a positive value.
-    const rc = std.posix.system.ioctl(fd, @bitCast(tiocspgrp), @intFromPtr(&pgrp));
+    // Pass the request as an unsigned long: libc ioctl takes `unsigned long`
+    // on macOS/BSD/Linux, so bit-casting to a signed c_int can sign-extend
+    // 0x80047476 to 0xffffffff80047476 on 64-bit ABIs (#162).
+    var pg = pgrp;
+    const rc = posix.libcIoctl(fd, @intCast(tiocspgrp), @ptrCast(&pg));
     switch (std.posix.errno(rc)) {
         .SUCCESS => return,
         // Not unreachable: `fd` is whatever the shell recorded as its terminal
