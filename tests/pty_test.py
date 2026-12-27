@@ -489,6 +489,17 @@ def _(sh):
     assert fg == pgid, f"terminal foreground pgrp {fg} != child pgid {pgid}"
 
 
+@test("command substitution does not leak stopped-job notices (#191)")
+def _(sh):
+    # `eval $(starship init bash)` broke with `pzish: [1]+: command not found`
+    # because a $(...) subshell in an interactive shell ran executeCommand
+    # with forked_child=false, so its child called setpgid/tcsetpgrp with
+    # SIGTTOU at SIG_DFL, got born stopped, and "[1]+ Stopped ..." landed in
+    # the captured output.
+    sh.sendline('x=$(/bin/echo cap-ok); echo "CAP=[$x]"')
+    expect_soon(sh, "CAP=[cap-ok]")
+
+
 @test("interactive read builtin accepts a typed line")
 def _(sh):
     # The reported "overwrite? [y/N] — stuck" bug: a shell function's

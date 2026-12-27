@@ -1292,6 +1292,13 @@ fn captureForked(sh: *Shell, command: []const u8) !struct { output: []const u8, 
         var child_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         sh.allocator = child_arena.allocator();
         sh.clearTraps();
+        // A command-substitution subshell is never the foreground job: keep it
+        // in the parent's pgroup and let nested commands stay there too. Without
+        // this flag, executeCommand's Session.begin treats the forked evaluator
+        // as top-level foreground, calls setpgid/tcsetpgrp for its child from a
+        // pgroup with SIGTTOU at SIG_DFL, and the child is born stopped
+        // (SIGTTOU), leaking "[1]+ Stopped ..." into the captured output.
+        sh.forked_child = true;
         @import("jobs.zig").resetChildSignals();
         compat.posix.dup2(capfd, compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
         if (capfd != compat.posix.STDOUT_FILENO) compat.posix.close(capfd);
