@@ -32,6 +32,7 @@ pub const TokenType = enum {
 
     // operators
     Pipe,           // |
+    PipeAll,        // |& (stderr merged into the pipe)
     And,            // &&
     Or,             // ||
     Background,     // &
@@ -329,31 +330,6 @@ pub const Lexer = struct {
         return self.makeToken(ty);
     }
 
-    // Build a static-lifetime "n<op>" string (e.g. "3>>", "1>&") for fd redirects.
-    fn fdOpStr(fd: u8, op: []const u8) []const u8 {
-        return switch (fd) {
-            '0' => opFor("0", op),
-            '1' => opFor("1", op),
-            '2' => opFor("2", op),
-            '3' => opFor("3", op),
-            '4' => opFor("4", op),
-            '5' => opFor("5", op),
-            '6' => opFor("6", op),
-            '7' => opFor("7", op),
-            '8' => opFor("8", op),
-            '9' => opFor("9", op),
-            else => op,
-        };
-    }
-    fn opFor(comptime d: []const u8, op: []const u8) []const u8 {
-        if (std.mem.eql(u8, op, ">")) return d ++ ">";
-        if (std.mem.eql(u8, op, ">>")) return d ++ ">>";
-        if (std.mem.eql(u8, op, ">&")) return d ++ ">&";
-        if (std.mem.eql(u8, op, "<")) return d ++ "<";
-        if (std.mem.eql(u8, op, "<&")) return d ++ "<&";
-        return op;
-    }
-
     fn makeTokenValue(self: *Self, ty: TokenType, value: []const u8) Token {
         self.rotateBuf();
         return Token{
@@ -608,6 +584,10 @@ pub const Lexer = struct {
                                 _ = self.advance();
                                 return self.makeTokenValue(.Or, "||");
                             }
+                            if (self.peek() == @as(u8, '&')) {
+                                _ = self.advance();
+                                return self.makeTokenValue(.PipeAll, "|&");
+                            }
                             return self.makeTokenValue(.Pipe, "|");
                         },
                         '&' => {
@@ -793,6 +773,11 @@ pub const Lexer = struct {
                                 }
                                 return self.makeTokenValue(.RedirectHereDocLiteral, "<<");
                             }
+                            if (self.peek() == @as(u8, '>')) {
+                                // <> opens read/write on stdin (#166)
+                                _ = self.advance();
+                                return self.makeTokenValue(.RedirectFd, "<>");
+                            }
                             if (self.peek() == @as(u8, '&')) {
                                 // <&fd / <&word — dup a fd into stdin; <&- closes it
                                 _ = self.advance();
@@ -801,37 +786,70 @@ pub const Lexer = struct {
                             return self.makeTokenValue(.RedirectInput, "<");
                         },
                         '0'...'9' => {
-                            // fd redirect: n> n>> n>&m n>&- n< n<&m n<&-
-                            if (self.peekN(1) == @as(u8, '>') or self.peekN(1) == @as(u8, '<')) {
+                            // fd redirect: n> n>> n>| n>&m n>&- n< n<> n<<< n<&m n<&-
+                            var digits_end = self.pos;
+                            while (digits_end < self.input.len and
+                                self.input[digits_end] >= '0' and self.input[digits_end] <= '9') : (digits_end += 1)
+                            {}
+                            const next_ch: u8 = if (digits_end < self.input.len) self.input[digits_end] else 0;
+                            if (next_ch == '>' or next_ch == '<') {
                                 const fd = ch;
-                                const is_out = self.peekN(1) == @as(u8, '>');
-                                _ = self.advance(); // digit
+                                const single_digit = digits_end == self.pos + 1;
+                                const is_out = next_ch == '>';
+                                if (!self.use_buf) self.switchToBuf();
+                                while (self.pos < digits_end) {
+                                    self.bufAppend(self.input[self.pos]);
+                                    _ = self.advance();
+                                }
+                                self.bufAppend(next_ch);
                                 _ = self.advance(); // > or <
 
                                 // keep existing token identities for the common stderr cases
                                 if (is_out) {
-                                    if (self.peek() == @as(u8, '&') and self.peekN(1) == @as(u8, '1') and fd == '2') {
+                                    if (single_digit and fd == '2' and self.peek() == @as(u8, '&') and
+                                        self.peekN(1) == @as(u8, '1'))
+                                    {
                                         _ = self.advance();
                                         _ = self.advance();
                                         return self.makeTokenValue(.RedirectBoth, "2>&1");
                                     }
                                     if (self.peek() == @as(u8, '>')) {
+                                        self.bufAppend('>');
                                         _ = self.advance();
-                                        if (fd == '2') return self.makeTokenValue(.RedirectStderrAppend, "2>>");
-                                        return self.makeTokenValue(.RedirectFd, fdOpStr(fd, ">>"));
+                                        if (single_digit and fd == '2') return self.makeTokenValue(.RedirectStderrAppend, "2>>");
+                                        return self.makeToken(.RedirectFd);
+                                    }
+                                    if (self.peek() == @as(u8, '|')) {
+                                        self.bufAppend('|');
+                                        _ = self.advance();
+                                        return self.makeToken(.RedirectFd);
                                     }
                                     if (self.peek() == @as(u8, '&')) {
-                                        _ = self.advance(); // &
-                                        return self.makeTokenValue(.RedirectFd, fdOpStr(fd, ">&"));
+                                        self.bufAppend('&');
+                                        _ = self.advance();
+                                        return self.makeToken(.RedirectFd);
                                     }
-                                    if (fd == '2') return self.makeTokenValue(.RedirectStderr, "2>");
-                                    return self.makeTokenValue(.RedirectFd, fdOpStr(fd, ">"));
+                                    if (single_digit and fd == '2') return self.makeTokenValue(.RedirectStderr, "2>");
+                                    return self.makeToken(.RedirectFd);
                                 } else {
-                                    if (self.peek() == @as(u8, '&')) {
-                                        _ = self.advance(); // &
-                                        return self.makeTokenValue(.RedirectFd, fdOpStr(fd, "<&"));
+                                    if (self.peek() == @as(u8, '<') and self.peekN(1) == @as(u8, '<')) {
+                                        self.bufAppend('<');
+                                        self.bufAppend('<');
+                                        _ = self.advance();
+                                        _ = self.advance();
+                                        return self.makeToken(.RedirectFd);
                                     }
-                                    return self.makeTokenValue(.RedirectFd, fdOpStr(fd, "<"));
+                                    if (self.peek() == @as(u8, '>')) {
+                                        self.bufAppend('>');
+                                        _ = self.advance();
+                                        return self.makeToken(.RedirectFd);
+                                    }
+                                    if (self.peek() == @as(u8, '&')) {
+                                        self.bufAppend('&');
+                                        _ = self.advance();
+                                        return self.makeToken(.RedirectFd);
+                                    }
+                                    return self.makeToken(.RedirectFd);
                                 }
                             }
                             self.state = .word;

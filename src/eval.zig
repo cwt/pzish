@@ -2307,7 +2307,7 @@ fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
     try feedCaptureInput(exp);
 }
 
-const RedirectOpenMode = enum { trunc, append, read };
+const RedirectOpenMode = enum { trunc, trunc_force, append, read, read_write };
 
 var noclobber_enabled: bool = false;
 
@@ -2324,11 +2324,27 @@ pub fn setNoclobber(enabled: bool) void {
 fn openRedirectTarget(target: []const u8, mode: RedirectOpenMode) !std.Io.File {
     switch (mode) {
         .read => return std.Io.Dir.cwd().openFile(compat.io(), target, .{ .mode = .read_only }),
-        .trunc, .append => {
+        .read_write => {
+            const pathz = compat.posix.toPosixPath(target) catch return error.NameTooLong;
+            const fd = try compat.posix.openZ(&pathz, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o666);
+            return .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        },
+        .trunc, .trunc_force, .append => {
             const pathz = compat.posix.toPosixPath(target) catch return error.NameTooLong;
             var flags: compat.posix.O = .{ .ACCMODE = .WRONLY, .CLOEXEC = true };
+            if (mode == .append) {
+                flags.CREAT = true;
+                flags.APPEND = true;
+            }
             if (mode == .trunc) {
-                if (noclobber_enabled) {
+                // noclobber applies to regular files only, and `>|` forces
+                // truncation regardless (#166).
+                const noblock = noclobber_enabled and mode != .trunc_force and
+                    (if (compat.posix.statPath(&pathz, true)) |st|
+                        (st.mode & 0o170000) == 0o100000 // S_IFREG
+                    else
+                        false);
+                if (noblock) {
                     flags.CREAT = true;
                     flags.EXCL = true;
                 } else {
@@ -2338,7 +2354,9 @@ fn openRedirectTarget(target: []const u8, mode: RedirectOpenMode) !std.Io.File {
             if (compat.posix.openZ(&pathz, flags, if (flags.CREAT) 0o666 else 0)) |fd| {
                 return .{ .handle = fd, .flags = .{ .nonblocking = false } };
             } else |err| switch (err) {
-                error.FileNotFound => return std.Io.Dir.cwd().createFile(compat.io(), target, .{ .truncate = mode == .trunc }),
+                error.FileNotFound => return std.Io.Dir.cwd().createFile(compat.io(), target, .{
+                    .truncate = mode == .trunc or mode == .trunc_force,
+                }),
                 else => return err,
             }
         },
@@ -2356,12 +2374,16 @@ fn openRedirectTarget(target: []const u8, mode: RedirectOpenMode) !std.Io.File {
 fn redirectFdTo(shell: *Shell, fd: i32, target: []const u8, mode: RedirectOpenMode, saver: *FdSaver) !void {
     _ = shell;
     const file = try openRedirectTarget(target, mode);
-    defer file.close(compat.io());
-    if (mode == .append) {
-        _ = compat.posix.lseek(file.handle, 0, 2) catch return error.Unseekable; // SEEK_END
-    }
+    var close_file = true;
+    defer if (close_file) file.close(compat.io());
     saver.save(fd);
-    try compat.posix.dup2(file.handle, fd);
+    if (file.handle == fd) {
+        // The open() landed on the target fd itself; keep it open so a later
+        // redirect in the same chain (`3>/dev/null >&3`) can see it (#166).
+        close_file = false;
+    } else {
+        try compat.posix.dup2(file.handle, fd);
+    }
 }
 
 fn applyRedirect(shell: *Shell, node: *const ast.AstNode, saver: *FdSaver) !void {
@@ -2380,8 +2402,10 @@ fn applyRedirect(shell: *Shell, node: *const ast.AstNode, saver: *FdSaver) !void
         try shell.expandVariables(target.value);
     defer shell.allocator.free(expanded_target);
 
-    if (std.mem.eql(u8, redirect_type, ">") or std.mem.eql(u8, redirect_type, ">|")) {
+    if (std.mem.eql(u8, redirect_type, ">")) {
         try redirectFdTo(shell, compat.posix.STDOUT_FILENO, expanded_target, .trunc, saver);
+    } else if (std.mem.eql(u8, redirect_type, ">|")) {
+        try redirectFdTo(shell, compat.posix.STDOUT_FILENO, expanded_target, .trunc_force, saver);
     } else if (std.mem.eql(u8, redirect_type, ">>")) {
         // create file if doesn't exist, don't truncate if exists
         try redirectFdTo(shell, compat.posix.STDOUT_FILENO, expanded_target, .append, saver);
@@ -2416,11 +2440,16 @@ fn applyRedirect(shell: *Shell, node: *const ast.AstNode, saver: *FdSaver) !void
     } else if (std.mem.eql(u8, redirect_type, "&>>")) {
         const file = try openRedirectTarget(expanded_target, .append);
         defer file.close(compat.io());
-        _ = compat.posix.lseek(file.handle, 0, 2) catch return error.Unseekable; // SEEK_END
+        _ = compat.posix.lseek(file.handle, 0, 2) catch {}; // pipes are not seekable
         saver.save(compat.posix.STDOUT_FILENO);
         saver.save(compat.posix.STDERR_FILENO);
         try compat.posix.dup2(file.handle, compat.posix.STDOUT_FILENO);
         try compat.posix.dup2(file.handle, compat.posix.STDERR_FILENO);
+    } else if (std.mem.eql(u8, redirect_type, "<>")) {
+        saver.save(compat.posix.STDIN_FILENO);
+        const file = try openRedirectTarget(expanded_target, .read_write);
+        defer file.close(compat.io());
+        try compat.posix.dup2(file.handle, compat.posix.STDIN_FILENO);
     } else if (std.mem.eql(u8, redirect_type, "<<<")) {
         saver.save(compat.posix.STDIN_FILENO);
         // Here string, materialised into a temp file rather than a pipe.
@@ -2457,8 +2486,12 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
     // never reached with op == ">|".
 
     if (std.mem.eql(u8, op, ">&")) {
-        // >&digit -> dup that fd into stdout; >&file -> both stdout+stderr to file
-        if (target.len > 0 and allDigits(target)) {
+        // >&- closes stdout (#166); >&digit dups that fd into stdout;
+        // >&file sends both stdout+stderr to file.
+        if (target.len == 1 and target[0] == '-') {
+            saver.save(STDOUT);
+            if (compat.posix.fstat(STDOUT)) |_| compat.posix.close(STDOUT) else |_| {}
+        } else if (target.len > 0 and allDigits(target)) {
             const src = try checkedRedirectSourceFd(target);
             saver.save(STDOUT);
             try compat.posix.dup2(src, STDOUT);
@@ -2490,17 +2523,35 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
         return;
     }
 
-    // op begins with a single fd digit
-    if (op.len < 2) return;
-    const fd: i32 = @as(i32, op[0] - '0');
-    const rest = op[1..];
+    // op begins with one or more fd digits
+    if (op.len < 2 or !allDigits(op[0..1])) return;
+    var n: usize = 0;
+    while (n < op.len and op[n] >= '0' and op[n] <= '9') : (n += 1) {}
+    const fd: i32 = std.fmt.parseInt(i32, op[0..n], 10) catch return error.BadFileDescriptor;
+    if (fd < 0 or fd >= 10 or fd == trace.protectedFd()) return error.BadFileDescriptor;
+    const rest = op[n..];
 
     if (std.mem.eql(u8, rest, ">")) {
         try redirectFdTo(shell, fd, target, .trunc, saver);
+    } else if (std.mem.eql(u8, rest, ">|")) {
+        try redirectFdTo(shell, fd, target, .trunc_force, saver);
     } else if (std.mem.eql(u8, rest, ">>")) {
         try redirectFdTo(shell, fd, target, .append, saver);
     } else if (std.mem.eql(u8, rest, "<")) {
         try redirectFdTo(shell, fd, target, .read, saver);
+    } else if (std.mem.eql(u8, rest, "<>")) {
+        const file = try openRedirectTarget(target, .read_write);
+        defer file.close(compat.io());
+        saver.save(fd);
+        try compat.posix.dup2(file.handle, fd);
+    } else if (std.mem.eql(u8, rest, "<<<")) {
+        const content_with_newline = try std.fmt.allocPrint(shell.allocator, "{s}\n", .{target});
+        defer shell.allocator.free(content_with_newline);
+        saver.save(fd);
+        try feedCaptureInput(content_with_newline);
+        if (fd != compat.posix.STDIN_FILENO) {
+            try compat.posix.dup2(compat.posix.STDIN_FILENO, fd);
+        }
     } else if (std.mem.eql(u8, rest, ">&") or std.mem.eql(u8, rest, "<&")) {
         if (target.len == 1 and target[0] == '-') {
             // n>&- / n<&- : close fd n for the command's duration. save()

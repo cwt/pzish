@@ -249,14 +249,24 @@ pub const Parser = struct {
         try pipeline_commands.append(self.builder.arena.allocator(), first_cmd);
 
         // Parse additional commands connected by pipes
-        while (self.current_token.ty == .Pipe) {
+        while (self.current_token.ty == .Pipe or self.current_token.ty == .PipeAll) {
+            const is_pipe_all = self.current_token.ty == .PipeAll;
+            const tok = self.current_token;
             try self.nextToken(); // consume pipe token
 
-            // newlines after '|' are line continuation in bash
+            // newlines after '|'/'|&' are line continuation in bash
             while (self.current_token.ty == .NewLine) try self.nextToken();
 
             if (pipeline_commands.items.len >= self.source_len) {
                 return error.TooManyPipelineCommands;
+            }
+
+            if (is_pipe_all) {
+                // `cmd |& next` is `cmd 2>&1 | next`: merge stderr into the
+                // pipe's stdout before the next stage (#166).
+                const dummy = try self.builder.createword("", tok.line, tok.column);
+                pipeline_commands.items[pipeline_commands.items.len - 1] =
+                    try self.builder.createredirect(pipeline_commands.items[pipeline_commands.items.len - 1], "2>&1", dummy, tok.line, tok.column);
             }
 
             const next_cmd = try self.parsecommand();
