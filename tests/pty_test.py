@@ -390,7 +390,9 @@ def _(sh):
     sh.sendline("bg")
     sh.read(timeout=8)
     sh.sendline("jobs")
-    out = sh.read(timeout=8)
+    # Quiet-based read returns on the echoed `jobs` line before the result on
+    # a slow runner; wait for actual job output (#161).
+    out = expect_soon(sh, "sleep", timeout=8)
     assert "Running" in out or "sleep" in out, f"job not running after bg: {out[-300:]!r}"
 
 
