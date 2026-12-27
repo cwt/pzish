@@ -131,7 +131,7 @@ no_exec() {
     local marker="$WORK/pwned.$$"
     rm -f "$marker"
     # shellcheck disable=SC2059
-    printf "$keys" "$marker" | (cd "$WORK" && timeout 10 "$ZISH" >/dev/null 2>&1)
+    printf "$keys" "$marker" | (cd "$WORK" && timeout 10 "$ZISH" -i >/dev/null 2>&1)
 
     if [ -e "$marker" ]; then
         rm -f "$marker"
@@ -1661,6 +1661,10 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+expect 'piped stdin runs non-interactively and exits on EOF (#160)' 'hi' 0 \
+    "printf 'echo hi\\n' | timeout 3 '$ZISH' 2>/dev/null"
+expect 'empty piped stdin exits immediately (#160)' 'ok' 0 \
+    "timeout 3 '$ZISH' </dev/null >/dev/null 2>&1 && echo ok"
 expect 'many ! in [[ ]] do not overflow parser stack (#157)' 'ok' 0 \
     "b=\$(printf '! %.0s' \$(seq 1 20000)); (ulimit -s 512; '$ZISH' -c \"[[ \$b a ]]\" 2>/dev/null) && echo ok"
 expect 'long elif chain fails cleanly without stack overflow (#157)' 'no_crash' 0 \

@@ -977,6 +977,36 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
     std.process.exit(exit_code);
 }
 
+/// Non-interactive execution of commands from stdin until EOF (#160).
+pub fn runStdinScript(self: *Shell) noreturn {
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(self.allocator);
+    var chunk: [8192]u8 = undefined;
+    while (true) {
+        const n = compat.readAll(std.Io.File.stdin(), &chunk) catch |err| {
+            std.debug.print("pzish: error reading stdin: {}\n", .{err});
+            std.process.exit(1);
+        };
+        if (n == 0) break;
+        buf.appendSlice(self.allocator, chunk[0..n]) catch {
+            std.debug.print("pzish: stdin script too large\n", .{});
+            std.process.exit(1);
+        };
+        if (buf.items.len > 16 * 1024 * 1024) {
+            std.debug.print("pzish: stdin script too large\n", .{});
+            std.process.exit(1);
+        }
+    }
+    const exit_code = self.executeCommand(buf.items) catch |err| {
+        if (!arith.reported(err)) std.debug.print("pzish: error executing stdin: {}\n", .{err});
+        self.stdout().flush() catch {};
+        std.process.exit(1);
+    };
+    self.runExitTrap();
+    self.stdout().flush() catch {};
+    std.process.exit(exit_code);
+}
+
 // cursor styles for vim modes
 pub const CursorStyle = enum {
     block, // normal mode
@@ -1257,7 +1287,16 @@ fn readNextAction(self: *Shell) !Action {
         }
     }
     const prc = posix.pollRaw(pfds[0..nfds], -1);
-    if (prc <= 0) return .none; // EINTR (SIGWINCH) or spurious wake — loop again
+    if (prc < 0) return .none; // EINTR (SIGWINCH) — loop again
+    if (prc == 0) return .none;
+    if ((pfds[0].revents & (posix.POLL.HUP | posix.POLL.ERR | posix.POLL.NVAL)) != 0 and
+        (pfds[0].revents & posix.POLL.IN) == 0)
+    {
+        // PTY hangup: no more input will ever arrive; exit the event loop
+        // instead of spinning forever (#160).
+        self.running = false;
+        return .none;
+    }
 
     if (nfds > 1) {
         // Collect ready fds first: servicing can remove sessions (done/EOF),
@@ -1278,7 +1317,10 @@ fn readNextAction(self: *Shell) !Action {
     const count = try compat.readAll(std.Io.File.stdin(), temp_buf[0..]);
     const char = temp_buf[0];
 
-    if (count == 0) return .none;
+    if (count == 0) {
+        self.running = false; // stdin EOF: exit cleanly (#160)
+        return .none;
+    }
 
     // Always check for escape sequences (arrow keys, Ctrl+arrows, paste end, etc.)
     if (char == '\x1b') {

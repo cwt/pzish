@@ -211,7 +211,14 @@ pub fn main(init: std.process.Init) void {
             std.process.exit(2);
         }
     }
-    const is_interactive = !command_mode and res.positionals.len == 0;
+    // Bash only enters interactive mode when stdin (and stderr) are terminals,
+    // unless `-i` forces it. Piped stdin must run as a non-interactive script
+    // instead of feeding raw keystrokes into the line editor and spinning on
+    // EOF (#160).
+    const stdin_is_tty = compat.posix.isatty(compat.posix.STDIN_FILENO);
+    const stderr_is_tty = compat.posix.isatty(compat.posix.STDERR_FILENO);
+    const is_interactive = res.isSet("i") or
+        (!command_mode and res.positionals.len == 0 and stdin_is_tty and stderr_is_tty);
     const load_config = is_interactive or res.isSet("login");
 
     // initialize shell (load config for interactive or login mode)
@@ -261,13 +268,15 @@ pub fn main(init: std.process.Init) void {
     } else if (res.positionals.len > 0) {
         // script file mode
         shell_instance.runScriptFile(res.positionals[0], res.positionals[1..]);
-    } else {
+    } else if (is_interactive) {
         // interactive mode
         shell_instance.expand_aliases = true;
         shell_instance.run() catch |err| {
             std.debug.print("pzish: error in interactive mode: {}\n", .{err});
             std.process.exit(1);
         };
+    } else {
+        shell_instance.runStdinScript();
     }
 }
 
@@ -276,6 +285,7 @@ const params = [_]cli.Flag{
     .{ .short = 'v', .long = "version", .help = "Print version and exit." },
     .{ .long = "json", .help = "Machine-readable output (with --version)." },
     .{ .short = 'l', .long = "login", .help = "Start as a login shell." },
+    .{ .short = 'i', .long = "interactive", .help = "Force interactive mode even without a terminal." },
     .{ .short = 'd', .long = "debug-log-file", .help = "File to write debug info to.", .takes_value = true, .value_name = "FILE" },
     // Boolean, as POSIX and bash define it: `-c` switches on command mode and
     // the command string is the first *operand*, so options may follow it.
