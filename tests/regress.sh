@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'command external exec, set clusters, and shopt -o (#174)' \
+    'command uname; command /bin/echo hi; PATH=/nonexistent command -p uname; set -o pipefail; set +euo pipefail; set -o | grep -c "pipefail.*off"; set -euo pipefail; set -o | grep -c "pipefail.*on"; set -eo noclobber; set -e -- a b; echo "$#:$1:$2"; shopt -s -o errexit; set -o | grep -c "errexit.*on"; shopt -q -o errexit; echo q=$?; shopt -p -o errexit; echo p=$?; shopt -s extglob; shopt -s | grep -c extglob'
 same_as_bash 'break/continue counts and exit codes 253/254 do not collide (#170)' \
     'for i in 1 2 3; do (exit 254); echo $i; done; n=2; for i in 1 2; do for j in a b; do echo $i$j; break $n; done; done; for i in 1 2; do break 0; echo $i; done; echo rc=$?; for i in 1 2; do break abc; done; echo rc2=$?; for o in 1 2; do echo "outer=$o"; select x in a b; do if [ "$x" = a ]; then continue; fi; break; done <<< $'\''1\n2'\''; done'
 same_as_bash '[[ ]] RHS quoting, expansion, and grouping (#167)' \

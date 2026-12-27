@@ -1887,6 +1887,58 @@ fn readonly(shell: *Shell, args: []const []const u8) !u8 {
     return 0;
 }
 
+/// Single owner of `-o NAME` / `+o NAME` option state, shared by set and
+/// `shopt -o` (#174).
+fn setShellOption(shell: *Shell, name: []const u8, enable: bool) bool {
+    if (std.mem.eql(u8, name, "errexit")) {
+        shell.opt_errexit = enable;
+    } else if (std.mem.eql(u8, name, "nounset")) {
+        shell.opt_nounset = enable;
+    } else if (std.mem.eql(u8, name, "xtrace")) {
+        shell.opt_xtrace = enable;
+    } else if (std.mem.eql(u8, name, "noglob")) {
+        shell.opt_noglob = enable;
+    } else if (std.mem.eql(u8, name, "pipefail")) {
+        shell.opt_pipefail = enable;
+    } else if (std.mem.eql(u8, name, "noclobber")) {
+        shell.opt_noclobber = enable;
+        @import("eval.zig").setNoclobber(enable);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+fn shellOptionOn(shell: *Shell, name: []const u8) ?bool {
+    if (std.mem.eql(u8, name, "errexit")) return shell.opt_errexit;
+    if (std.mem.eql(u8, name, "nounset")) return shell.opt_nounset;
+    if (std.mem.eql(u8, name, "xtrace")) return shell.opt_xtrace;
+    if (std.mem.eql(u8, name, "noglob")) return shell.opt_noglob;
+    if (std.mem.eql(u8, name, "pipefail")) return shell.opt_pipefail;
+    if (std.mem.eql(u8, name, "noclobber")) return shell.opt_noclobber;
+    return null;
+}
+
+fn setPositionalsFrom(shell: *Shell, args: []const []const u8) !void {
+    var i: usize = 1;
+    while (i <= 99) : (i += 1) {
+        var num_buf: [16]u8 = undefined;
+        const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{i}) catch break;
+        if (shell.variables.fetchRemove(num_str)) |kv| {
+            shell.allocator.free(kv.key);
+            shell.allocator.free(kv.value);
+        } else break;
+    }
+    for (args, 1..) |arg, idx| {
+        var num_buf: [16]u8 = undefined;
+        const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{idx}) catch continue;
+        try setVar(shell, num_str, arg);
+    }
+    var count_buf: [16]u8 = undefined;
+    const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{args.len}) catch "0";
+    try setVar(shell, "#", count_str);
+}
+
 fn set(shell: *Shell, args: []const []const u8) !u8 {
     // no args: show current options
     if (args.len < 2) {
@@ -1898,70 +1950,42 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
         return 0;
     }
 
-    // set -- arg1 arg2 ... sets positional parameters
-    if (std.mem.eql(u8, args[1], "--")) {
-        // clear existing positional parameters
-        var i: usize = 1;
-        while (i <= 99) : (i += 1) {
-            var num_buf: [16]u8 = undefined;
-            const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{i}) catch break;
-            if (shell.variables.fetchRemove(num_str)) |kv| {
-                shell.allocator.free(kv.key);
-                shell.allocator.free(kv.value);
-            } else break;
-        }
-        // set new positional parameters
-        for (args[2..], 1..) |arg, idx| {
-            var num_buf: [16]u8 = undefined;
-            const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{idx}) catch continue;
-            try setVar(shell, num_str, arg);
-        }
-        // set $#
-        var count_buf: [16]u8 = undefined;
-        const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{args.len - 2}) catch "0";
-        try setVar(shell, "#", count_str);
-        return 0;
-    }
-
     // process each argument
     var i: usize = 1;
-    while (i < args.len) : (i += 1) {
+    while (i < args.len) {
         const arg = args[i];
+        i += 1;
+
+        // `--` ends option processing; the rest are positional parameters (#174).
+        if (std.mem.eql(u8, arg, "--")) {
+            try setPositionalsFrom(shell, args[i..]);
+            return 0;
+        }
 
         // handle -o option_name / +o option_name
         if ((arg.len == 2 and arg[0] == '-' and arg[1] == 'o') or
             (arg.len == 2 and arg[0] == '+' and arg[1] == 'o'))
         {
             const enable = arg[0] == '-';
-            i += 1;
             if (i >= args.len) {
                 return set(shell, &.{ "set" }); // print the option table
             }
             const opt_name = args[i];
-            if (std.mem.eql(u8, opt_name, "errexit")) {
-                shell.opt_errexit = enable;
-            } else if (std.mem.eql(u8, opt_name, "nounset")) {
-                shell.opt_nounset = enable;
-            } else if (std.mem.eql(u8, opt_name, "xtrace")) {
-                shell.opt_xtrace = enable;
-            } else if (std.mem.eql(u8, opt_name, "noglob")) {
-                shell.opt_noglob = enable;
-            } else if (std.mem.eql(u8, opt_name, "pipefail")) {
-                shell.opt_pipefail = enable;
-            } else if (std.mem.eql(u8, opt_name, "noclobber")) {
-                shell.opt_noclobber = enable;
-                @import("eval.zig").setNoclobber(enable);
-            } else {
+            i += 1;
+            if (!setShellOption(shell, opt_name, enable)) {
                 try shell.stderr().print("set: unknown option: {s}\n", .{opt_name});
                 return 1;
             }
             continue;
         }
 
-        // handle -euxo / +eux style options
+        // handle -euxo / +eux style options; `o` inside a cluster consumes
+        // the following option name with the same enable/disable sign.
         if (arg.len >= 2 and (arg[0] == '-' or arg[0] == '+')) {
             const enable = arg[0] == '-';
-            for (arg[1..]) |c| {
+            var ci: usize = 1;
+            while (ci < arg.len) : (ci += 1) {
+                const c = arg[ci];
                 switch (c) {
                     'e' => shell.opt_errexit = enable,
                     'u' => shell.opt_nounset = enable,
@@ -1971,7 +1995,19 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
                         shell.opt_noclobber = enable;
                         @import("eval.zig").setNoclobber(enable);
                     },
-                    'o' => {}, // handled above as -o name
+                    'o' => {
+                        if (i >= args.len) {
+                            try shell.stderr().print("set: option requires an argument -- 'o'\n", .{});
+                            return 1;
+                        }
+                        const opt_name = args[i];
+                        i += 1;
+                        if (!setShellOption(shell, opt_name, enable)) {
+                            try shell.stderr().print("set: unknown option: {s}\n", .{opt_name});
+                            return 1;
+                        }
+                        break;
+                    },
                     else => {
                         try shell.stderr().print("set: invalid option: -{c}\n", .{c});
                         return 1;
@@ -2462,29 +2498,28 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
 
     if (o_mode) {
         if (set_mode == null and names.len == 0) return set(shell, &.{ "set" });
+        var status: u8 = 0;
         for (names) |n| {
-            const canonical: ?[]const u8 = if (std.mem.eql(u8, n, "noglob")) "noglob"
-                else if (std.mem.eql(u8, n, "errexit")) "errexit"
-                else if (std.mem.eql(u8, n, "nounset")) "nounset"
-                else if (std.mem.eql(u8, n, "xtrace")) "xtrace"
-                else if (std.mem.eql(u8, n, "pipefail")) "pipefail"
-                else null;
-            if (canonical) |flag| {
+            if (shellOptionOn(shell, n)) |on| {
                 if (set_mode) |want| {
-                    const arg = if (want) try std.fmt.allocPrint(shell.allocator, "-{s}", .{flag}) else try std.fmt.allocPrint(shell.allocator, "+{s}", .{flag});
-                    defer shell.allocator.free(arg);
-                    const rc = try set(shell, &.{ "set", arg });
-                    if (rc != 0) return rc;
-                } else if (!quiet) {
-                    const on = @import("eval.zig").isShellOption(shell, flag);
-                    try shell.stdout().print("{s:<20}\t{s}\n", .{ flag, if (on) "on" else "off" });
+                    if (!setShellOption(shell, n, want)) {
+                        try shell.stderr().print("shopt: {s}: invalid shell option name\n", .{n});
+                        return 1;
+                    }
+                } else if (print_cmd) {
+                    try shell.stdout().print("set {s}o {s}\n", .{ if (on) "-" else "+", n });
+                    if (!on) status = 1;
+                } else if (quiet) {
+                    if (!on) status = 1;
+                } else {
+                    try shell.stdout().print("{s:<20}\t{s}\n", .{ n, if (on) "on" else "off" });
                 }
             } else {
                 try shell.stderr().print("shopt: {s}: invalid shell option name\n", .{n});
                 return 1;
             }
         }
-        return 0;
+        return status;
     }
 
     var status: u8 = 0;
@@ -2497,7 +2532,12 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
         if (!wanted) continue;
         const on = if (o.ptr) |p| p.* else false;
         if (set_mode) |want| {
-            if (names.len == 0) continue;
+            if (names.len == 0) {
+                // `shopt -s` / `shopt -u` lists options in that state (#174).
+                if (!quiet and on == want)
+                    try shell.stdout().print("shopt {s} {s}\n", .{ if (want) "-s" else "-u", o.name });
+                continue;
+            }
             if (o.ptr) |p| {
                 p.* = want;
             } else if (want) {
@@ -3152,8 +3192,9 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
         if (isBuiltin(target)) {
             return (try dispatch(shell, target, args[start..])) orelse 0;
         }
-        // External command: eval should strip "command", any option, and "--".
-        shell.command_skip = start + 1;
+        // External command: eval should strip "command", any option, and "--",
+        // leaving the target command at expanded_args[0] (#174).
+        shell.command_skip = start;
         return error.RunAsCommand;
     }
 
@@ -3199,7 +3240,7 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
     // External NAME: eval owns the fork/exec + foreground discipline, and the
     // function/alias-bypass belongs in its resolution order. Signal that eval
     // should run args[start..] as an external command, not treat "command" as one.
-    shell.command_skip = start + 1;
+    shell.command_skip = start;
     return error.RunAsCommand;
 }
 
