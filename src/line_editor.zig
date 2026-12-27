@@ -454,7 +454,6 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                     if (self.history) |h| {
                         h.addCommand(command, self.last_exit_code) catch {};
                     }
-
                 }
 
                 // flush any command output before rendering new prompt
@@ -565,7 +564,7 @@ pub fn handleAction(self: *Shell, action: Action) !void {
 
         .cycle_complete => |direction| {
             if (self.completion.mode) {
-                try completion_mod.handleCompletionCycle(self,direction);
+                try completion_mod.handleCompletionCycle(self, direction);
             } else {
                 try completion_mod.handleTabCompletion(self);
             }
@@ -636,7 +635,7 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                     const entry = self.history.?.entries.items[entry_idx];
                     const cmd = self.history.?.getCommand(entry);
                     self.edit_buf.set(cmd);
-                                    }
+                }
             }
 
             self.search_len = 0;
@@ -935,4 +934,3 @@ fn isWordChar(c: u8) bool {
 fn isWhitespace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n';
 }
-

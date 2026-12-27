@@ -46,7 +46,7 @@ pub fn io() std.Io {
     // processExecutablePath needs; the lazy fallback below has neither.
     if (builtin.is_test) return std.testing.io;
     if (!io_initialized) {
-        threaded_fallback = std.Io.Threaded.init(std.heap.page_allocator, .{});
+        threaded_fallback = std.Io.Threaded.init_single_threaded;
         io_instance = threaded_fallback.io();
         io_initialized = true;
     }
@@ -76,6 +76,11 @@ pub fn maxRssKb(ru: posix.rusage) i64 {
 /// std.time.milliTimestamp().
 pub fn milliTimestamp() i64 {
     return @intCast(@divFloor(nowNs(.real), std.time.ns_per_ms));
+}
+
+/// Monotonic milliseconds for elapsed durations (unaffected by clock steps).
+pub fn monotonicMs() i64 {
+    return @intCast(@divFloor(nowNs(.awake), std.time.ns_per_ms));
 }
 
 /// std.time.nanoTimestamp().
@@ -160,10 +165,10 @@ pub const posix = struct {
             return @as(u8, @intCast((s >> 8) & 0xff));
         }
         pub fn TERMSIG(s: u32) SIG {
-            return @enumFromInt(s & 0x7f);
+            return std.enums.fromInt(SIG, s & 0x7f) orelse .HUP;
         }
         pub fn STOPSIG(s: u32) SIG {
-            return @enumFromInt(EXITSTATUS(s));
+            return std.enums.fromInt(SIG, EXITSTATUS(s)) orelse .HUP;
         }
         pub fn IFEXITED(s: u32) bool {
             return (s & 0x7f) == 0;
@@ -251,7 +256,7 @@ pub const posix = struct {
             }
         }
         const linux = std.os.linux;
-        const action: linux.TCSA = @enumFromInt(@intFromEnum(optional_action));
+        const action: linux.TCSA = optional_action;
         while (true) {
             switch (linux.errno(linux.tcsetattr(handle, action, &termios_p))) {
                 .SUCCESS => return,
@@ -317,9 +322,10 @@ pub const posix = struct {
     /// True if `pid` currently exists. signal 0 performs existence/permission
     /// checking without delivering a signal: success or EPERM (exists, not
     /// ours) means alive; ESRCH (or any other error) means gone.
+    const libc_kill = @extern(*const fn (c_int, c_int) callconv(.c) c_int, .{ .name = "kill" });
     pub fn pidAlive(pid: pid_t) bool {
-        kill(pid, @enumFromInt(0)) catch |err| return err == error.PermissionDenied;
-        return true;
+        // Signal 0 is a liveness probe, not a valid SIG enum value in Zig 0.17.
+        return libc_kill(pid, 0) == 0 or errno(std.c._errno().*) == .PERM;
     }
 
     /// Flush `fd` to storage. std.posix has no fsync binding in 0.16/0.17;
@@ -847,7 +853,7 @@ pub const posix = struct {
         // libc getcwd returns a pointer (NULL on failure), not the -1 sentinel
         // std.posix.errno expects, so read errno via the libc accessor here.
         const c_err = if (std.c.getcwd(out_buffer.ptr, out_buffer.len)) |_| 0 else std.c._errno().*;
-        const err: E = @enumFromInt(c_err);
+        const err: E = std.enums.fromInt(E, c_err) orelse .SUCCESS;
         switch (err) {
             .SUCCESS => return mem.sliceTo(out_buffer, 0),
             .FAULT => unreachable,

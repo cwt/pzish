@@ -20,10 +20,10 @@ pub const VimMode = enum {
 
 // Movement types
 pub const WordBoundary = enum {
-    word,      // lowercase w/b - stop at punctuation
-    WORD,      // uppercase W/B - only whitespace
-    word_end,  // e - to end of word
-    WORD_end,  // E - to end of WORD
+    word, // lowercase w/b - stop at punctuation
+    WORD, // uppercase W/B - only whitespace
+    word_end, // e - to end of word
+    WORD_end, // E - to end of WORD
 };
 
 pub const MoveCursorAction = union(enum) {
@@ -78,8 +78,8 @@ pub const Action = union(enum) {
     tap_complete,
     cycle_complete: CycleDirection,
     cycle_ghost: CycleDirection,
-    accept_ghost,           // accept one character of ghost text
-    toggle_ghost,           // enable/disable ghost autosuggestion
+    accept_ghost, // accept one character of ghost text
+    toggle_ghost, // enable/disable ghost autosuggestion
     move_cursor: MoveCursorAction,
     history_nav: HistoryDirection,
     enter_search_mode: SearchDirection,
@@ -180,7 +180,7 @@ pub const BindableAction = enum(u8) {
     pub fn fromName(name: []const u8) ?BindableAction {
         inline for (@import("compat.zig").enumFields(BindableAction)) |field| {
             if (std.mem.eql(u8, name, field.name)) {
-                return @enumFromInt(field.value);
+                return std.enums.fromInt(BindableAction, field.value) orelse unreachable;
             }
         }
         return null;
@@ -199,29 +199,29 @@ pub const KeyBindings = struct {
     /// Index = byte_value - 1, so ctrl+a (0x01) = index 0, ctrl+z (0x1A) = index 25
     const default_ctrl: [26]BindableAction = blk: {
         var t: [26]BindableAction = @splat(.none);
-        t[0] = .move_line_start;       // ctrl+a (0x01)
-        t[1] = .move_left;             // ctrl+b (0x02)
-        t[2] = .cancel;                // ctrl+c (0x03)
-        t[3] = .exit_shell;            // ctrl+d (0x04)
-        t[4] = .move_line_end;         // ctrl+e (0x05)
-        t[5] = .move_right;            // ctrl+f (0x06)
+        t[0] = .move_line_start; // ctrl+a (0x01)
+        t[1] = .move_left; // ctrl+b (0x02)
+        t[2] = .cancel; // ctrl+c (0x03)
+        t[3] = .exit_shell; // ctrl+d (0x04)
+        t[4] = .move_line_end; // ctrl+e (0x05)
+        t[5] = .move_right; // ctrl+f (0x06)
         // t[6] = ctrl+g (0x07) — unbound
         // t[7] = backspace (ctrl+h=0x08) — handled structurally, not here
         // t[8] = tab (ctrl+i=0x09) — handled structurally, not here
         // t[9] = enter (ctrl+j=0x0A) — handled structurally, not here
-        t[10] = .kill_to_end;          // ctrl+k (0x0B)
-        t[11] = .clear_screen;         // ctrl+l (0x0C)
+        t[10] = .kill_to_end; // ctrl+k (0x0B)
+        t[11] = .clear_screen; // ctrl+l (0x0C)
         // t[12] = enter (ctrl+m=0x0D) — handled structurally
-        t[13] = .history_down;          // ctrl+n (0x0E)
-        t[14] = .toggle_ghost;          // ctrl+o: toggle ghost autosuggest
-        t[15] = .history_up;            // ctrl+p (0x10)
-        t[17] = .search_backward;       // ctrl+r (0x12)
-        t[18] = .search_forward;        // ctrl+s (0x13)
-        t[19] = .transpose_chars;       // ctrl+t (0x14)
-        t[20] = .kill_to_beginning;     // ctrl+u (0x15)
-        t[22] = .delete_word_backward;  // ctrl+w (0x17)
-        t[24] = .yank_killed;           // ctrl+y (0x19)
-        t[25] = .suspend_shell;         // ctrl+z (0x1A)
+        t[13] = .history_down; // ctrl+n (0x0E)
+        t[14] = .toggle_ghost; // ctrl+o: toggle ghost autosuggest
+        t[15] = .history_up; // ctrl+p (0x10)
+        t[17] = .search_backward; // ctrl+r (0x12)
+        t[18] = .search_forward; // ctrl+s (0x13)
+        t[19] = .transpose_chars; // ctrl+t (0x14)
+        t[20] = .kill_to_beginning; // ctrl+u (0x15)
+        t[22] = .delete_word_backward; // ctrl+w (0x17)
+        t[24] = .yank_killed; // ctrl+y (0x19)
+        t[25] = .suspend_shell; // ctrl+z (0x1A)
         break :blk t;
     };
 
@@ -230,7 +230,7 @@ pub const KeyBindings = struct {
         var t: [128]BindableAction = @splat(.none);
         t['b'] = .move_word_backward;
         t['f'] = .move_word_forward;
-        t['e'] = .accept_ghost_char;   // Alt+E: accept one char of ghost text
+        t['e'] = .accept_ghost_char; // Alt+E: accept one char of ghost text
         t['.'] = .insert_last_arg;
         break :blk t;
     };
@@ -283,7 +283,10 @@ pub const KeyBindings = struct {
             }
 
             // parse key string
-            if (json[i] != '"') { i += 1; continue; }
+            if (json[i] != '"') {
+                i += 1;
+                continue;
+            }
             i += 1;
             const key_start = i;
             while (i < json.len and json[i] != '"') i += 1;
@@ -295,7 +298,10 @@ pub const KeyBindings = struct {
             while (i < json.len and (json[i] == ' ' or json[i] == '\t' or json[i] == ':')) i += 1;
 
             // parse value string
-            if (i >= json.len or json[i] != '"') { i += 1; continue; }
+            if (i >= json.len or json[i] != '"') {
+                i += 1;
+                continue;
+            }
             i += 1;
             const val_start = i;
             while (i < json.len and json[i] != '"') i += 1;
@@ -310,7 +316,9 @@ pub const KeyBindings = struct {
             if (parseKeyName(key_name)) |key| {
                 switch (key.kind) {
                     .ctrl => self.ctrl[key.index] = action,
-                    .alt => if (key.index < 128) { self.alt[key.index] = action; },
+                    .alt => if (key.index < 128) {
+                        self.alt[key.index] = action;
+                    },
                 }
             }
         }

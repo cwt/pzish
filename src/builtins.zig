@@ -431,7 +431,6 @@ fn dash(shell: *Shell) !u8 {
 }
 
 pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
-
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd = logicalCwd(shell, &cwd_buf);
     if (cwd.len == 0) {
@@ -713,9 +712,7 @@ fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8
                         else
                             null; // negative precision means omitted (bash)
                     }
-                    const arg = if (arg_idx < args.len) args[arg_idx]
-                        else if (std.mem.indexOfScalar(u8, "diuxXofFeEgG", spec.specifier) != null) "0"
-                        else "";
+                    const arg = if (arg_idx < args.len) args[arg_idx] else if (std.mem.indexOfScalar(u8, "diuxXofFeEgG", spec.specifier) != null) "0" else "";
                     if (arg_idx < args.len) arg_idx += 1;
                     // %b's \c aborts the whole printf: rest of the format,
                     // remaining arguments, and any format-reuse passes.
@@ -894,9 +891,7 @@ fn printfParseInt(arg: []const u8, signed: bool) struct { val: i64, ok: bool, ra
             c - 'a' + 10
         else if (c >= 'A' and c <= 'Z')
             c - 'A' + 10
-        else if (c == '@') 62
-        else if (c == '_') 63
-        else return .{ .val = 0, .ok = false, .range = false };
+        else if (c == '@') 62 else if (c == '_') 63 else return .{ .val = 0, .ok = false, .range = false };
         if (d >= base) return .{ .val = 0, .ok = false, .range = false };
         if (range) continue; // keep validating digits after saturation
         const mul = @mulWithOverflow(v, base);
@@ -922,7 +917,7 @@ fn printfParseInt(arg: []const u8, signed: bool) struct { val: i64, ok: bool, ra
             const val = if (v == (@as(u64, 1) << 63))
                 std.math.minInt(i64)
             else
-                -% @as(i64, @intCast(v));
+                -%@as(i64, @intCast(v));
             return .{ .val = val, .ok = true, .range = range };
         }
         return .{ .val = @intCast(v), .ok = true, .range = range };
@@ -1035,10 +1030,22 @@ fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const 
     var fpos: usize = 0;
     fmt[fpos] = '%';
     fpos += 1;
-    if (spec.left_align) { fmt[fpos] = '-'; fpos += 1; }
-    if (spec.plus) { fmt[fpos] = '+'; fpos += 1; }
-    if (spec.space) { fmt[fpos] = ' '; fpos += 1; }
-    if (spec.alt) { fmt[fpos] = '#'; fpos += 1; }
+    if (spec.left_align) {
+        fmt[fpos] = '-';
+        fpos += 1;
+    }
+    if (spec.plus) {
+        fmt[fpos] = '+';
+        fpos += 1;
+    }
+    if (spec.space) {
+        fmt[fpos] = ' ';
+        fpos += 1;
+    }
+    if (spec.alt) {
+        fmt[fpos] = '#';
+        fpos += 1;
+    }
     if (spec.zero_pad and !spec.left_align and spec.precision == null) {
         fmt[fpos] = '0';
         fpos += 1;
@@ -1091,7 +1098,7 @@ fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const 
         if (parsed.range) out_of_range.* = true;
         n = c_snprintf(&out, out.len, spec_c, @as(c_ulonglong, @bitCast(parsed.val)));
     }
-    if (n > 0) try writer.writeAll(out[0 .. @min(@as(usize, @intCast(n)), out.len - 1)]);
+    if (n > 0) try writer.writeAll(out[0..@min(@as(usize, @intCast(n)), out.len - 1)]);
 }
 
 fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []const u8, invalid: *bool, out_of_range: *bool) !bool {
@@ -1186,7 +1193,10 @@ fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []cons
             owned_output = try shell.allocator.dupe(u8, cap.written());
             output = owned_output.?;
         },
-        else => { invalid.* = true; return true; },
+        else => {
+            invalid.* = true;
+            return true;
+        },
     }
 
     // apply width padding
@@ -1388,8 +1398,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                         try shell.stderr().writeAll("read: invalid timeout\n");
                         return 1;
                     };
-                    if (secs <= 0) timeout_ms = 0
-                    else timeout_ms = @intCast(@min(@as(i64, @intFromFloat(secs * 1000)), std.math.maxInt(i32)));
+                    if (secs <= 0) timeout_ms = 0 else timeout_ms = @intCast(@min(@as(i64, @intFromFloat(secs * 1000)), std.math.maxInt(i32)));
                 },
                 'n' => nchars = std.fmt.parseInt(usize, val.?, 10) catch {
                     try shell.stderr().writeAll("read: invalid count\n");
@@ -1843,8 +1852,15 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
     var start: usize = 1;
     var functions_only = false;
     while (start < args.len) {
-        if (std.mem.eql(u8, args[start], "--")) { start += 1; break; }
-        if (std.mem.eql(u8, args[start], "-f")) { functions_only = true; start += 1; continue; }
+        if (std.mem.eql(u8, args[start], "--")) {
+            start += 1;
+            break;
+        }
+        if (std.mem.eql(u8, args[start], "-f")) {
+            functions_only = true;
+            start += 1;
+            continue;
+        }
         break;
     }
     for (args[start..]) |arg| {
@@ -2102,7 +2118,7 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
         {
             const enable = arg[0] == '-';
             if (i >= args.len) {
-                return set(shell, &.{ "set" }); // print the option table
+                return set(shell, &.{"set"}); // print the option table
             }
             const opt_name = args[i];
             i += 1;
@@ -2574,14 +2590,12 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
         var found = false;
         if (shell.aliases.get(name)) |value| {
             found = true;
-            if (type_only) try shell.stdout().writeAll("alias\n")
-            else try shell.stdout().print("{s} is aliased to '{s}'\n", .{ name, value });
+            if (type_only) try shell.stdout().writeAll("alias\n") else try shell.stdout().print("{s} is aliased to '{s}'\n", .{ name, value });
         }
         if (shell.functions.get(name)) |body| {
             found = true;
             if (!type_only or !show_all) {
-                if (type_only) try shell.stdout().writeAll("function\n")
-                else {
+                if (type_only) try shell.stdout().writeAll("function\n") else {
                     const eval_mod = @import("eval.zig");
                     try shell.stdout().print("{s} is a function\n", .{name});
                     var buf: std.ArrayListUnmanaged(u8) = .empty;
@@ -2593,14 +2607,12 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
         }
         if (isBuiltin(name)) {
             found = true;
-            if (type_only) try shell.stdout().writeAll("builtin\n")
-            else try shell.stdout().print("{s} is a shell builtin\n", .{name});
+            if (type_only) try shell.stdout().writeAll("builtin\n") else try shell.stdout().print("{s} is a shell builtin\n", .{name});
         }
         if (!found or show_all) {
             if (shell.lookupCommand(name)) |path| {
                 found = true;
-                if (type_only) try shell.stdout().writeAll("file\n")
-                else try shell.stdout().print("{s} is {s}\n", .{ name, path });
+                if (type_only) try shell.stdout().writeAll("file\n") else try shell.stdout().print("{s} is {s}\n", .{ name, path });
             }
         }
         if (!found) {
@@ -2651,7 +2663,7 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
     const names = args[i..];
 
     if (o_mode) {
-        if (set_mode == null and names.len == 0) return set(shell, &.{ "set" });
+        if (set_mode == null and names.len == 0) return set(shell, &.{"set"});
         var status: u8 = 0;
         for (names) |n| {
             if (shellOptionOn(shell, n)) |on| {
@@ -3032,10 +3044,12 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
             try shell.stderr().print("kill: invalid pid: {s}\n", .{pid_str});
             return 1;
         };
-        compat.posix.kill(pid, @enumFromInt(sig)) catch {
-            try shell.stderr().print("kill: {d}: operation not permitted\n", .{pid});
-            return 1;
-        };
+        if (std.enums.fromInt(compat.posix.SIG, sig)) |s| {
+            compat.posix.kill(pid, s) catch {
+                try shell.stderr().print("kill: {d}: operation not permitted\n", .{pid});
+                return 1;
+            };
+        }
     }
     return 0;
 }
@@ -3203,7 +3217,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
     // trap (no args) - list all traps
     if (args.len == 1) {
         inline for (@import("compat.zig").enumFields(TrapTable.Signal)) |field| {
-            const sig: TrapTable.Signal = @enumFromInt(field.value);
+            const sig: TrapTable.Signal = std.enums.fromInt(TrapTable.Signal, field.value) orelse unreachable;
             if (shell.traps.get(sig)) |cmd| {
                 try shell.stdout().print("trap -- '{s}' {s}\n", .{ cmd, field.name });
             }
@@ -3242,7 +3256,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
         if (sig_start >= args.len) {
             // print all traps (same as no args)
             inline for (@import("compat.zig").enumFields(TrapTable.Signal)) |field| {
-                const sig: TrapTable.Signal = @enumFromInt(field.value);
+                const sig: TrapTable.Signal = std.enums.fromInt(TrapTable.Signal, field.value) orelse unreachable;
                 if (shell.traps.get(sig)) |cmd| {
                     try shell.stdout().print("trap -- '{s}' {s}\n", .{ cmd, field.name });
                 }
@@ -3371,7 +3385,7 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
     var opt: []const u8 = "";
     if (start < args.len and
         (std.mem.eql(u8, args[start], "-p") or std.mem.eql(u8, args[start], "-v") or
-        std.mem.eql(u8, args[start], "-V")))
+            std.mem.eql(u8, args[start], "-V")))
     {
         opt = args[start];
         start += 1;

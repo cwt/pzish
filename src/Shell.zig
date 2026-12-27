@@ -84,8 +84,8 @@ pub fn installSignalDisposition(sig: TrapTable.Signal, cmd: ?[]const u8) void {
         false;
     const keep_ignored = interactive_jc and
         (num == @intFromEnum(posix.SIG.INT) or num == @intFromEnum(posix.SIG.QUIT) or
-        num == @intFromEnum(posix.SIG.TSTP) or num == @intFromEnum(posix.SIG.TTIN) or
-        num == @intFromEnum(posix.SIG.TTOU));
+            num == @intFromEnum(posix.SIG.TSTP) or num == @intFromEnum(posix.SIG.TTIN) or
+            num == @intFromEnum(posix.SIG.TTOU));
     const handler_kind: @TypeOf(posix.SIG.IGN) = if (cmd) |c|
         (if (c.len == 0) posix.SIG.IGN else trapSignalHandler)
     else if (keep_ignored)
@@ -97,7 +97,7 @@ pub fn installSignalDisposition(sig: TrapTable.Signal, cmd: ?[]const u8) void {
         .mask = std.mem.zeroes(posix.sigset_t),
         .flags = 0,
     };
-    posix.sigaction(@enumFromInt(num), &act, null);
+    if (std.enums.fromInt(posix.SIG, num)) |s| posix.sigaction(s, &act, null);
 }
 
 // Trap table for signal handlers
@@ -161,14 +161,14 @@ pub const TrapTable = struct {
 
             inline for (@import("compat.zig").enumFields(Signal)) |field| {
                 if (std.mem.eql(u8, sig_name, field.name)) {
-                    return @enumFromInt(field.value);
+                    return std.enums.fromInt(Signal, field.value) orelse unreachable;
                 }
             }
             // try parsing as number; map to a named signal when the target
             // has one so we never fabricate an out-of-range enum value
             const num = std.fmt.parseInt(u8, sig_str, 10) catch return null;
             inline for (@import("compat.zig").enumFields(Signal)) |field| {
-                if (field.value == num) return @enumFromInt(field.value);
+                if (field.value == num) return std.enums.fromInt(Signal, field.value) orelse unreachable;
             }
             return null;
         }
@@ -1113,7 +1113,7 @@ fn setupResizeHandler(self: *Shell) void {
     // atomic store to safely publish to signal handler
     @atomicStore(?*Shell, &global_shell, self, .release);
 
-    const SIGWINCH: posix.SIG = if (@hasField(posix.SIG, "WINCH")) .WINCH else @enumFromInt(28);
+    const SIGWINCH: posix.SIG = if (@hasField(posix.SIG, "WINCH")) .WINCH else (std.enums.fromInt(posix.SIG, 28) orelse .INT);
 
     const empty_mask: posix.sigset_t = std.mem.zeroes(posix.sigset_t);
 
@@ -1175,7 +1175,7 @@ fn handleResize(self: *Shell) !void {
     // (the resize-related blank). So a width change always runs the
     // geometry-coherent redraw below (cheap, a single render); the debounce only
     // throttles height-only changes, where no reflow happens.
-    const now = compat.milliTimestamp();
+    const now = compat.monotonicMs();
     const debounce_ms = 50; // wait 50ms between redraws
     const width_changed = new_size.width != self.terminal_width;
     if (!width_changed and now - self.last_resize_time < debounce_ms) {
@@ -1614,7 +1614,7 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     // recurses for command substitution and PROMPT_COMMAND, and a harness
     // wants the command that was run, not its internals.
     const tracing = trace.enabled() and self.exec_depth == 0;
-    const trace_start: i64 = if (tracing) compat.milliTimestamp() else 0;
+    const trace_start: i64 = if (tracing) compat.monotonicMs() else 0;
     self.exec_depth += 1;
     defer self.exec_depth -= 1;
 
@@ -1646,7 +1646,7 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     if (tracing) {
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
         const cwd = compat.posix.getcwd(&cwd_buf) catch "";
-        trace.record(self.allocator, trimmed, cwd, exit_code, trace_start, compat.milliTimestamp());
+        trace.record(self.allocator, trimmed, cwd, exit_code, trace_start, compat.monotonicMs());
     }
 
     return exit_code;
@@ -1749,7 +1749,7 @@ pub fn consumePendingTrap(self: *Shell) void {
         for (0..32) |bit| {
             if ((bits & (@as(u32, 1) << @intCast(bit))) != 0) {
                 const num = wi * 32 + bit;
-                if (num > 0 and num < 128) self.executeTrap(@enumFromInt(num));
+                if (std.enums.fromInt(TrapTable.Signal, num)) |sig| self.executeTrap(sig);
             }
         }
     }
