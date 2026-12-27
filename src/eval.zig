@@ -2080,17 +2080,6 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
     // CLOEXEC) and restore them all afterwards. See FdSaver for why the
     // backups must live outside the user-addressable fd range.
     var saver: FdSaver = .{};
-    // `exec` redirections are permanent: they change the shell's own execution
-    // environment (bash) — `exec 9>&0` must survive past this command. Only
-    // the no-command form gets committed; with a command, execve replaces
-    // the process so restore never runs anyway。
-    var exec_persist = false;
-    defer {
-        // Builtins write through a buffered writer on fd 1; flush it into the
-        // redirect target before restoring the original fds。
-        shell.stdout().flush() catch {};
-        if (!exec_persist) saver.restoreAll();
-    }
 
     // apply in source order (innermost redirect node = leftmost in source)
     var idx = chain.items.len;
@@ -2098,9 +2087,10 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
         idx -= 1;
         // A failed redirect (bad fd like `>&9`, unwritable target, …) fails the
         // COMMAND with exit 1 and a diagnostic — it must not abort the whole
-        // shell/script. The defer above restores any fds already swapped.
+        // shell/script.
         applyRedirect(shell, chain.items[idx], &saver) catch |err| {
             shell.stderr().print("pzish: {s}\n", .{redirectErrorText(err)}) catch {};
+            saver.restoreAll();
             return 1;
         };
     }
@@ -2114,13 +2104,45 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (command.node_type == .command and command.children.len == 1) {
         const w = command.children[0];
         if (w.node_type == .word and std.mem.eql(u8, w.value, "exec")) {
-            exec_persist = true;
             saver.commit();
             return 0;
         }
     }
 
-    return evaluateAst(shell, command);
+    const status = evaluateAst(shell, command);
+    // Flush into the redirect target BEFORE restoring fd 1: on ENOSPC/EBADF
+    // discard the buffered bytes and fail the command instead of leaking them
+    // to the original stdout after teardown (#165).
+    var out_status = status;
+    if (shell.stdout().flush()) |_| {} else |err| {
+        shell.stdout().end = 0;
+        shell.stdout_writer.err = null;
+        shell.stderr().print("pzish: write error: {s}\n", .{
+            writeErrorText(shell.stdout_writer.write_file_err orelse err),
+        }) catch {};
+        out_status = 1;
+    }
+    saver.restoreAll();
+    return out_status;
+}
+
+fn writeErrorText(err: anyerror) []const u8 {
+    if (err == error.WriteFailed) {
+        // std.Io.File.Writer only exposes `WriteFailed`; inspect fd 1 to
+        // distinguish a read-only/bad descriptor from a full device (#165).
+        const flags = compat.posix.fcntl(compat.posix.STDOUT_FILENO, @intCast(compat.posix.F.GETFL), 0) catch |ferr| {
+            return if (ferr == error.BadFileDescriptor) "Bad file descriptor" else @errorName(ferr);
+        };
+        const accmode: usize = 0o3; // O_ACCMODE
+        if ((flags & accmode) == 0) return "Bad file descriptor"; // O_RDONLY
+        return "No space left on device";
+    }
+    return switch (err) {
+        error.NoSpaceLeft, error.DiskQuota, error.FileTooBig => "No space left on device",
+        error.NotOpenForWriting, error.InvalidArgument, error.AccessDenied, error.PermissionDenied => "Bad file descriptor",
+        error.BrokenPipe => "Broken pipe",
+        else => @errorName(err),
+    };
 }
 
 fn redirectErrorText(err: anyerror) []const u8 {
