@@ -63,6 +63,11 @@ green() { printf '\033[32m%s\033[0m' "$1"; }
 dim()   { printf '\033[2m%s\033[0m' "$1"; }
 
 selected() {
+    # ZISH_SKIP='case1|case2' lets platform CI skip reference-bash/coreutils
+    # differences that cannot be pinned portably (e.g. DragonFly's login motd).
+    if [ -n "${ZISH_SKIP:-}" ] && printf '%s\n' "$ZISH_SKIP" | tr '|' '\n' | grep -Fqx -- "$1"; then
+        return 1
+    fi
     [ -z "$FILTER" ] && return 0
     case "$1" in *"$FILTER"*) return 0 ;; *) return 1 ;; esac
 }

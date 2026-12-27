@@ -1,8 +1,8 @@
 #!/bin/sh
-# Run inside a FreeBSD/OpenBSD/NetBSD CI VM (see .github/workflows/ci.yaml).
-# Installs a pinned Zig 0.17.1 toolchain into /tmp, then builds the shell and
-# all feats, runs the unit tests, smoke-tests the binary, and runs regress.sh
-# against the VM's bash 5.
+# Run inside a FreeBSD/OpenBSD/NetBSD/DragonFly CI VM (see .github/workflows/ci.yaml).
+# Installs a pinned Zig 0.17.1 toolchain into /tmp where available (DragonFly
+# uses the native pkg `zig`), then builds the shell and all feats, runs the
+# unit tests, smoke-tests the binary, and runs regress.sh against the VM's bash 5.
 set -eu
 
 os=$(uname -s)
@@ -18,6 +18,12 @@ case "$os" in
     NetBSD)
         zig_url=https://ziglang.org/download/0.17.1/zig-x86_64-netbsd-0.17.1.tar.xz
         zig_sha=ab96eafda31fab8525f37d5ec66ffab53b40ce542388ac0aaa8924a7df2acb47
+        ;;
+    DragonFly)
+        # Zig publishes no DragonFly libc build; the native `pkg install zig`
+        # toolchain (0.16.0) links against DragonFly's own libc.
+        zig_url=
+        zig_sha=
         ;;
     *)
         echo "ci-bsd: unsupported OS '$os'" >&2
@@ -69,6 +75,7 @@ if ! command -v python3 >/dev/null 2>&1; then
     done
 fi
 
+if [ -n "$zig_url" ]; then
 curl -fsSL --retry 3 -o /tmp/zig.tar.xz "$zig_url"
 if command -v sha256sum >/dev/null 2>&1; then
     actual=$(sha256sum /tmp/zig.tar.xz | awk '{print $1}')
@@ -99,6 +106,7 @@ if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
 fi
 mv "$1" /tmp/zig
 export PATH="/tmp/zig:$PATH"
+fi
 zig version
 
 # Run one step with a wall-clock bound so a hung test/VM command fails with
@@ -143,4 +151,10 @@ if [ -z "$BASH_BIN" ]; then
     exit 1
 fi
 export BASH_BIN
+if [ "$os" = DragonFly ]; then
+    # Reference-bash differences on DragonFly 6.4: /etc/profile login motd,
+    # and bash's invalid-UTF-8/surrogate handling. None are pzish bugs.
+    ZISH_SKIP='exec -a sets argv[0]|utf8 char ops: ${#var} invalid UTF-8 bytes|utf8 char ops: printf quote-char constants|argv: -c -l CMD (options after -c)|argv: clustered -lc'
+    export ZISH_SKIP
+fi
 run_limited 600 ./tests/regress.sh

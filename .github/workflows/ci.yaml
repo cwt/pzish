@@ -259,6 +259,8 @@ jobs:
             release: "7.8"
           - os: netbsd
             release: "10.0"
+          - os: dragonfly
+            release: "6.4.2"
     steps:
       - name: checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -294,6 +296,17 @@ jobs:
           mem: 4096
           cpu: 2
           prepare: /usr/sbin/pkg_add -u bash coreutils curl git-base python312 xz ca-certificates
+          run: sh scripts/ci-bsd.sh
+
+      - name: build + test in DragonFly VM
+        if: matrix.os == 'dragonfly'
+        uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2 # v1.3.5
+        with:
+          release: ${{ matrix.release }}
+          arch: x86_64
+          mem: 4096
+          cpu: 2
+          prepare: pkg install -y bash coreutils curl python312 ca_root_nss zig
           run: sh scripts/ci-bsd.sh
 
   # ── Zig 0.16 compatibility ──────────────────────────────────────────────────

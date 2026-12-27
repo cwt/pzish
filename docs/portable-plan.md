@@ -1,6 +1,6 @@
 # pzish POSIX portability plan
 
-Status: implemented (core portability + native macOS/BSD CI green, with an optional self-hosted Apple Silicon job and native DragonFly 6.4 verification with Zig 0.16.0; PTY suite in CI and prebuilt non-Linux release assets remain Linux-only)
+Status: implemented (core portability + native macOS/BSD/DragonFly CI green, with an optional self-hosted Apple Silicon job; DragonFly uses Zig 0.16.0 via `pkg`; PTY suite in CI and prebuilt non-Linux release assets remain Linux-only)
 Scope: make the pzish shell core and its feat ecosystem run natively on Linux,
 macOS, FreeBSD, OpenBSD, and NetBSD without Linux-specific runtime assumptions.
 Baseline inspected: pzish 0.26.4 (rev 684).
@@ -470,17 +470,17 @@ to `usize` before calling `std.os.linux.errno`.
       Native VMs run on GitHub-hosted QEMU; FreeBSD, OpenBSD, and NetBSD VM
       CI jobs are now green (`zig build test -Dfeats=all` + smoke +
       `regress.sh`; PTY suite not yet in VM CI).
-  - [x] DragonFly BSD 6.4 native verification (Zig 0.16.0 via `pkg`).
+  - [x] DragonFly BSD 6.4 native verification and VM CI (Zig 0.16.0 via `pkg`).
     - Needed two compat shims: `VMIN`/`VTIME` from DragonFly's
       `<sys/_termios.h>` (Zig 0.16/0.17 `std.c.V` has no DragonFly arm) and
       skipping the `ru_maxrss > 0` assertion where the kernel reports 0 for
       trivial children. `zig build --release=safe -Dlto=false -Dfeats=all`
-      and `zig build test -Dfeats=all` pass; 19 feats build. `regress.sh`
-      differences are environment/reference differences only: GNU-coreutils
-      formatting in hardcoded `expect` cases (`wc -c` padding, `od` spacing),
-      DragonFly's login `/etc/profile` fortune (bash prints it, pzish does not),
-      strict RFC 3629 rejection of UTF-8 surrogates that bash's libc accepts,
-      and a `cat`-to-own-stdout loop that affects bash too. `pty_test.py` passes
+      and `zig build test -Dfeats=all` pass; 19 feats build. CI adds a
+      `DragonFly 6.4` VM job via `vmactions/dragonflybsd-vm` running
+      `scripts/ci-bsd.sh`, with GNU coreutils exposed unprefixed and `ZISH_SKIP`
+      for 5 reference-bash differences (DragonFly's login `/etc/profile` fortune
+      that bash prints and pzish does not, plus strict RFC 3629 rejection of
+      UTF-8 surrogates that bash's libc accepts). `pty_test.py` passes
       except the pidfd-dependent async session test (the async host still runs on
       BSD; individual `run` tool children wait inline without pidfd). Burst raw-mode input required coalescing line-editor
       redraws while stdin has queued bytes.
