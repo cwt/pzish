@@ -1834,7 +1834,20 @@ fn isValidName(name: []const u8) bool {
 
 fn unset(shell: *Shell, args: []const []const u8) !u8 {
     const arith = @import("arith.zig");
-    for (args[1..]) |arg| {
+    var start: usize = 1;
+    var functions_only = false;
+    while (start < args.len) {
+        if (std.mem.eql(u8, args[start], "--")) { start += 1; break; }
+        if (std.mem.eql(u8, args[start], "-f")) { functions_only = true; start += 1; continue; }
+        break;
+    }
+    for (args[start..]) |arg| {
+        if (functions_only) {
+            if (shell.functions.fetchRemove(arg)) |kv| {
+                kv.value.destroy(shell.allocator);
+            }
+            continue;
+        }
         const base_name = if (std.mem.indexOfScalar(u8, arg, '[')) |lb| arg[0..lb] else arg;
         if (shell.isReadonly(base_name)) {
             try shell.stderr().print("pzish: {s}: readonly variable\n", .{base_name});
@@ -1961,19 +1974,22 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
             if (readonly_attr) _ = try shell.markReadonly(name);
             continue;
         }
+        if (shell.isReadonly(name)) {
+            try shell.stderr().print("pzish: {s}: readonly variable\n", .{name});
+            return 1;
+        }
         try shell.setVarAttrs(name, attrs);
         if (eq_pos) |pos| {
             try setVar(shell, name, arg[pos + 1 ..]);
         } else {
-            // Re-apply attributes to an existing value when declared without '='.
+            // `local x` without '=' leaves an unset variable unset (bash),
+            // while `local -i x` initializes it to 0.
             if (shell.variables.getPtr(name)) |ptr| {
                 const transformed = try shell.applyVarAttrs(name, ptr.*);
                 shell.allocator.free(ptr.*);
                 ptr.* = transformed;
             } else if (attrs.integer) {
                 try setVar(shell, name, "0");
-            } else {
-                try setVar(shell, name, "");
             }
         }
         if (export_attr) try shell.markExported(name);

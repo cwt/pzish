@@ -646,6 +646,12 @@ const ArithParser = struct {
 
     fn storeVar(self: *ArithParser, lv: LValue, value: i64) Error!void {
         if (!self.active) return;
+        if (self.shell.isReadonly(lv.name)) {
+            const w = self.shell.stderr();
+            w.print("pzish: {s}: readonly variable\n", .{lv.name}) catch {};
+            w.flush() catch {};
+            return;
+        }
         var buf: [24]u8 = undefined;
         const str = std.fmt.bufPrint(&buf, "{d}", .{value}) catch return;
         if (lv.index) |idx| {

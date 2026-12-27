@@ -3059,6 +3059,18 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
 
     const new_value: []u8 = if (is_append) blk: {
         const old = shell.variables.get(name) orelse "";
+        if (shell.var_attrs.get(name)) |attrs| {
+            if (attrs.integer) {
+                // `declare -i n=2+3; n+=4*2` evaluates arithmetic, not
+                // concatenation (#178).
+                const rhs = try arith.evaluateArithSource(shell, expanded_value);
+                const lhs = try arith.evaluateArithSource(shell, old);
+                const res = lhs +% rhs;
+                var nb: [32]u8 = undefined;
+                const num = std.fmt.bufPrint(&nb, "{d}", .{res}) catch "0";
+                break :blk try shell.allocator.dupe(u8, num);
+            }
+        }
         break :blk try std.mem.concat(shell.allocator, u8, &.{ old, expanded_value });
     } else try shell.allocator.dupe(u8, expanded_value);
     const final_value = try shell.applyVarAttrs(name, new_value);
