@@ -474,6 +474,21 @@ def _(sh):
     expect_soon(sh, "123")
 
 
+@test("foreground child owns the controlling terminal")
+def _(sh):
+    # Full-screen tools (vim, top, htop) read/write the tty as soon as they
+    # start. If the shell fails to hand over the foreground process group,
+    # the child is stopped by SIGTTOU before it can draw (status 150 on
+    # macOS/BSD). Verify tcgetpgrp on the master while the child is alive.
+    sh.sendline("/bin/sh -c 'echo PGID=$$; exec /bin/sleep 1'")
+    out = expect_soon(sh, "PGID=")
+    m = re.search(r"PGID=(\d+)", clean(out))
+    assert m, f"no child pgid in output: {clean(out)[-400:]!r}"
+    pgid = int(m.group(1))
+    fg = os.tcgetpgrp(sh.fd)
+    assert fg == pgid, f"terminal foreground pgrp {fg} != child pgid {pgid}"
+
+
 @test("interactive read builtin accepts a typed line")
 def _(sh):
     # The reported "overwrite? [y/N] — stuck" bug: a shell function's

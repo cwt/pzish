@@ -1,39 +1,20 @@
 // jobs.zig - Job control for pzish
 const std = @import("std");
-const builtin = @import("builtin");
 const compat = @import("compat.zig");
 const posix = compat.posix;
 
-/// The TIOCSPGRP ioctl request number for this target.
-///
-/// Taken from the platform's own table when it has one. macOS exposes a `T`
-/// struct but omits IOCSPGRP, so the BSD encoding is computed instead:
-/// _IOW(g, n, t) = IOC_IN | (sizeof(t) << 16) | (g << 8) | n, which for
-/// ('t', 118, c_int) is 0x80047476.
-const tiocspgrp: u32 = blk: {
-    const T = std.posix.system.T;
-    if (@hasDecl(T, "IOCSPGRP")) break :blk @intCast(T.IOCSPGRP);
-    break :blk switch (builtin.os.tag) {
-        .macos, .ios, .tvos, .watchos, .visionos, .freebsd, .netbsd, .openbsd, .dragonfly => 0x80000000 |
-            (@as(u32, @sizeOf(c_int)) << 16) | (@as(u32, 't') << 8) | 118,
-        else => @compileError("TIOCSPGRP is unknown for this target; add it here"),
-    };
-};
+/// Bind POSIX tcsetpgrp from libc directly: std.posix.tcsetpgrp does not
+/// compile on Zig 0.16 (std.c lacks the declaration). Calling libc also avoids
+/// hand-rolling the TIOCSPGRP ioctl, whose request number differs across
+/// platforms (0x5410 on Linux, 0x80047476 on BSD/macOS) and whose argument ABI
+/// broke on macOS arm64/Darwin 27: the non-variadic `ioctl(fd, req,
+/// ?*anyopaque)` extern in compat.zig returned EFAULT for TIOCSPGRP, leaving
+/// every foreground child in a background pgroup where its first terminal
+/// access drew SIGTTOU and stopped it (status 150).
+const libc_tcsetpgrp = @extern(*const fn (c_int, c_int) callconv(.c) c_int, .{ .name = "tcsetpgrp" });
 
-/// tcsetpgrp via ioctl — std.posix.tcsetpgrp does not compile on 0.16 (it
-/// calls a std.c.tcsetpgrp that does not exist), so the ioctl stays.
-///
-/// The request number is taken from the target's own T table rather than
-/// hardcoded. It was `0x5410`, the Linux value: on any other platform that
-/// number names a *different* ioctl, so the call would compile and then do
-/// something unrelated at runtime — the worst kind of portability bug, because
-/// the build stays green. Same pattern as TIOCGWINSZ in compat.zig.
 pub fn tcsetpgrp(fd: posix.fd_t, pgrp: posix.pid_t) posix.TermioSetPgrpError!void {
-    // Pass the request as an unsigned long: libc ioctl takes `unsigned long`
-    // on macOS/BSD/Linux, so bit-casting to a signed c_int can sign-extend
-    // 0x80047476 to 0xffffffff80047476 on 64-bit ABIs (#162).
-    var pg = pgrp;
-    const rc = posix.libcIoctl(fd, @intCast(tiocspgrp), @ptrCast(&pg));
+    const rc = libc_tcsetpgrp(fd, pgrp);
     switch (std.posix.errno(rc)) {
         .SUCCESS => return,
         // Not unreachable: `fd` is whatever the shell recorded as its terminal
