@@ -339,7 +339,8 @@ bin = "idxdemo"
 EOF
 printf '#!/bin/sh\necho idxdemo-ran\n' > "$IS/bin/idxdemo"
 pack "$IS" "$T/idxdemo.tar.gz"
-IDX_SHA=$(sha256sum "$T/idxdemo.tar.gz" | cut -d' ' -f1)
+IDX_SHA=$(sha256sum "$T/idxdemo.tar.gz" 2>/dev/null | cut -d' ' -f1)
+if [ -z "$IDX_SHA" ]; then IDX_SHA=$(sha256 -q "$T/idxdemo.tar.gz"); fi # DragonFly/BSD
 
 # a good index (correct sha) and a tampered one (wrong sha)
 printf '{"name":"idxdemo","url":"file://%s/idxdemo.tar.gz","sha256":"%s","version":"0.1.0"}\n' "$T" "$IDX_SHA" > "$T/index.jsonl"

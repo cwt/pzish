@@ -334,13 +334,29 @@ fn execCapture(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) ?[]u8
 fn sha256File(init: std.process.Init, path: []const u8) ?[]const u8 {
     var z: [4096]u8 = undefined;
     const p = toZ(&z, path) orelse return null;
-    const argv = [_:null]?[*:0]const u8{ "env", "sha256sum", "--", p, null };
-    const out = execCapture(init, &argv) orelse return null;
-    if (out.len < 64) return null;
-    for (out[0..64]) |c| {
+    // GNU coreutils uses sha256sum; DragonFly/BSD use sha256 -q, macOS shasum.
+    const cmds = [_][]const [*:0]const u8{
+        &.{ "env", "sha256sum", "--" },
+        &.{ "env", "sha256", "-q" },
+        &.{ "env", "shasum", "-a", "256" },
+    };
+    var out: ?[]const u8 = null;
+    for (cmds) |cmd| {
+        var argv: [6]?[*:0]const u8 = undefined;
+        for (cmd, 0..) |c, i| argv[i] = c;
+        argv[cmd.len] = p;
+        argv[cmd.len + 1] = null;
+        if (execCapture(init, argv[0 .. cmd.len + 1 :null])) |o| {
+            out = o;
+            break;
+        }
+    }
+    const hex = out orelse return null;
+    if (hex.len < 64) return null;
+    for (hex[0..64]) |c| {
         if (!std.ascii.isHex(c)) return null;
     }
-    return out[0..64];
+    return hex[0..64];
 }
 
 fn rmRf(init: std.process.Init, path: []const u8) void {
