@@ -1285,10 +1285,10 @@ const LineReader = struct {
 
 const ReadByteError = error{ Timeout, ReadFailed };
 
-fn readOneByte(fd: compat.posix.fd_t, timeout_secs: ?u32, timeout_ms: i32, out: *[1]u8) ReadByteError!usize {
+fn readOneByte(fd: compat.posix.fd_t, timeout_ms: i32, _: u8, out: *[1]u8) ReadByteError!usize {
     // poll() is only needed to honour -t; without a timeout it is pure syscall
     // overhead, so gate it.
-    if (timeout_secs != null) {
+    if (timeout_ms != -1) {
         var fds = [_]compat.posix.pollfd{.{
             .fd = fd,
             .events = compat.posix.POLL.IN,
@@ -1308,11 +1308,11 @@ const Utf8CharRead = struct {
 /// Read one UTF-8 character (or invalid byte sequence) for `read -n`/`-N`.
 /// When `keep_delim` is true (`-N`), '\n' is a character like any other;
 /// otherwise (`-n`) it ends the read without being consumed.
-fn readUtf8Char(fd: compat.posix.fd_t, timeout_secs: ?u32, timeout_ms: i32, keep_delim: bool, out: *[4]u8) ReadByteError!?Utf8CharRead {
+fn readUtf8Char(fd: compat.posix.fd_t, timeout_ms: i32, delim: u8, keep_delim: bool, out: *[4]u8) ReadByteError!?Utf8CharRead {
     var b: [1]u8 = undefined;
-    const n = try readOneByte(fd, timeout_secs, timeout_ms, &b);
+    const n = try readOneByte(fd, timeout_ms, delim, &b);
     if (n == 0) return null;
-    if (b[0] == '\n') {
+    if (b[0] == delim) {
         if (keep_delim) {
             out[0] = '\n';
             return .{ .len = 1, .hit_delim = false };
@@ -1328,9 +1328,9 @@ fn readUtf8Char(fd: compat.posix.fd_t, timeout_secs: ?u32, timeout_ms: i32, keep
     const expected = std.unicode.utf8ByteSequenceLength(b[0]) catch return .{ .len = 1, .hit_delim = false };
     var len: usize = 1;
     while (len < expected) {
-        const n2 = try readOneByte(fd, timeout_secs, timeout_ms, &b);
+        const n2 = try readOneByte(fd, timeout_ms, delim, &b);
         if (n2 == 0) return .{ .len = len, .hit_delim = false };
-        if (b[0] == '\n') {
+        if (b[0] == delim) {
             if (keep_delim) return .{ .len = len, .hit_delim = false };
             return .{ .len = len, .hit_delim = true };
         }
@@ -1342,9 +1342,9 @@ fn readUtf8Char(fd: compat.posix.fd_t, timeout_secs: ?u32, timeout_ms: i32, keep
 }
 
 fn read(shell: *Shell, args: []const []const u8) !u8 {
-    // parse options
+    // parse options (clustered short flags supported, bash-style; #175)
     var prompt: ?[]const u8 = null;
-    var timeout_secs: ?u32 = null;
+    var timeout_ms: i32 = -1;
     var nchars: ?usize = null;
     var exact_chars: ?usize = null; // -N: read exactly N UTF-8 chars, keeping delimiters
     var delim: u8 = '\n';
@@ -1352,89 +1352,97 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     var silent = false;
     var raw = false;
     var varnames_start: usize = 1;
+    var stdin_fd: compat.posix.fd_t = compat.posix.STDIN_FILENO;
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-        if (arg.len == 0 or arg[0] != '-') break;
-
-        if (std.mem.eql(u8, arg, "-p")) {
-            i += 1;
-            if (i >= args.len) {
-                try shell.stderr().writeAll("read: -p requires prompt string\n");
-                return 1;
-            }
-            prompt = args[i];
-        } else if (std.mem.eql(u8, arg, "-t")) {
-            i += 1;
-            if (i >= args.len) {
-                try shell.stderr().writeAll("read: -t requires timeout\n");
-                return 1;
-            }
-            timeout_secs = std.fmt.parseInt(u32, args[i], 10) catch {
-                try shell.stderr().writeAll("read: invalid timeout\n");
-                return 1;
-            };
-        } else if (std.mem.eql(u8, arg, "-n")) {
-            i += 1;
-            if (i >= args.len) {
-                try shell.stderr().writeAll("read: -n requires count\n");
-                return 1;
-            }
-            nchars = std.fmt.parseInt(usize, args[i], 10) catch {
-                try shell.stderr().writeAll("read: invalid count\n");
-                return 1;
-            };
-        } else if (std.mem.eql(u8, arg, "-N")) {
-            i += 1;
-            if (i >= args.len) {
-                try shell.stderr().writeAll("read: -N requires count\n");
-                return 1;
-            }
-            exact_chars = std.fmt.parseInt(usize, args[i], 10) catch {
-                try shell.stderr().writeAll("read: invalid count\n");
-                return 1;
-            };
-        } else if (std.mem.eql(u8, arg, "-d")) {
-            i += 1;
-            if (i >= args.len) {
-                try shell.stderr().writeAll("read: -d requires delimiter\n");
-                return 1;
-            }
-            delim = if (args[i].len == 0) 0 else args[i][0];
-        } else if (std.mem.eql(u8, arg, "-a")) {
-            i += 1;
-            if (i >= args.len) {
-                try shell.stderr().writeAll("read: -a requires array name\n");
-                return 1;
-            }
-            array_var = args[i];
-        } else if (std.mem.eql(u8, arg, "-s")) {
-            silent = true;
-        } else if (std.mem.eql(u8, arg, "-r")) {
-            raw = true;
-        } else if (std.mem.eql(u8, arg, "--")) {
+        if (arg.len == 0 or arg[0] != '-' or std.mem.eql(u8, arg, "-")) break;
+        if (std.mem.eql(u8, arg, "--")) {
             varnames_start = i + 1;
             break;
-        } else {
-            break; // not an option, must be varname
+        }
+        var ci: usize = 1;
+        while (ci < arg.len) {
+            const flag = arg[ci];
+            const attached: ?[]const u8 = if (ci + 1 < arg.len) arg[ci + 1 ..] else null;
+            const need_value = std.mem.indexOfScalar(u8, "ptnNdui", flag) != null;
+            var val: ?[]const u8 = null;
+            if (need_value) {
+                if (attached) |a| {
+                    val = a;
+                } else {
+                    i += 1;
+                    if (i >= args.len) {
+                        try shell.stderr().print("read: -{c} requires an argument\n", .{flag});
+                        return 1;
+                    }
+                    val = args[i];
+                }
+                ci = arg.len;
+            } else {
+                ci += 1;
+            }
+            switch (flag) {
+                'p' => prompt = val,
+                't' => {
+                    const secs = std.fmt.parseFloat(f64, val.?) catch {
+                        try shell.stderr().writeAll("read: invalid timeout\n");
+                        return 1;
+                    };
+                    if (secs <= 0) timeout_ms = 0
+                    else timeout_ms = @intCast(@min(@as(i64, @intFromFloat(secs * 1000)), std.math.maxInt(i32)));
+                },
+                'n' => nchars = std.fmt.parseInt(usize, val.?, 10) catch {
+                    try shell.stderr().writeAll("read: invalid count\n");
+                    return 1;
+                },
+                'N' => exact_chars = std.fmt.parseInt(usize, val.?, 10) catch {
+                    try shell.stderr().writeAll("read: invalid count\n");
+                    return 1;
+                },
+                'd' => delim = if (val.?.len == 0) 0 else val.?[0],
+                'a' => array_var = val,
+                'u' => stdin_fd = std.fmt.parseInt(compat.posix.fd_t, val.?, 10) catch 0,
+                's' => silent = true,
+                'r' => raw = true,
+                'i' => {}, // initial text for readline (no readline editing in pzish)
+                else => {
+                    try shell.stderr().print("read: -{c}: invalid option\n", .{flag});
+                    return 1;
+                },
+            }
         }
         varnames_start = i + 1;
     }
 
-    // need at least one variable name
-    if (varnames_start >= args.len) {
-        // default to REPLY if no varname given
-        varnames_start = args.len;
+    // Validate variable names before reading (bash: `read 123` -> status 1).
+    if (array_var) |name| {
+        if (!isValidIdentifier(name)) {
+            try shell.stderr().print("read: `{s}': not a valid identifier\n", .{name});
+            return 1;
+        }
+    }
+    if (varnames_start < args.len) {
+        for (args[varnames_start..]) |name| {
+            if (!isValidIdentifier(name)) {
+                try shell.stderr().print("read: `{s}': not a valid identifier\n", .{name});
+                return 1;
+            }
+        }
     }
 
-    // display prompt if given
+    // Bash prints `read -p` to stderr when stdin is not a terminal, so the
+    // prompt never pollutes captured stdout (#175).
     if (prompt) |p| {
-        try shell.stdout().writeAll(p);
-        shell.stdout().flush() catch {};
+        if (compat.posix.isatty(stdin_fd)) {
+            try shell.stdout().writeAll(p);
+            shell.stdout().flush() catch {};
+        } else {
+            try shell.stderr().writeAll(p);
+            shell.stderr().flush() catch {};
+        }
     }
-
-    const stdin_fd = compat.posix.STDIN_FILENO;
 
     // Cook the terminal for the duration of the read.
     //
@@ -1470,12 +1478,6 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
         }
     }
 
-    // set up timeout using poll (clamped so large values cannot overflow i32)
-    const timeout_ms: i32 = if (timeout_secs) |t|
-        std.math.cast(i32, @as(u64, t) * 1000) orelse std.math.maxInt(i32)
-    else
-        -1;
-
     // track EOF so we can report failure (like bash: read returns non-zero at
     // end of input). without this, `while read x` never terminates on a pipe.
     var hit_eof = false;
@@ -1491,12 +1493,12 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     // past the line. -n (char count), -t (timeout), and non-raw (backslash
     // processing) change the stop condition, so they keep the byte path below.
     var used_fast = false;
-    if (raw and nchars == null and exact_chars == null and timeout_secs == null) {
+    if (raw and nchars == null and exact_chars == null and timeout_ms == -1) {
         var lr = LineReader.init(stdin_fd);
         const had_delim = lr.nextLine(shell.allocator, &line_buf, delim) catch return 1;
         lr.pushback();
         var v = line_buf.items;
-        if (had_delim and v.len > 0 and v[v.len - 1] == '\n') v = v[0 .. v.len - 1];
+        if (had_delim and v.len > 0 and v[v.len - 1] == delim) v = v[0 .. v.len - 1];
         value = v;
         hit_eof = !had_delim; // EOF before a delimiter ⇒ read reports failure
         used_fast = true;
@@ -1508,24 +1510,25 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
             var chars_read: usize = 0;
             while (chars_read < limit) {
                 var ch: [4]u8 = undefined;
-                const r = (readUtf8Char(stdin_fd, timeout_secs, timeout_ms, true, &ch) catch return 1) orelse {
+                const r = (readUtf8Char(stdin_fd, timeout_ms, delim, true, &ch) catch return 1) orelse {
                     hit_eof = true;
                     break;
                 };
                 try line_buf.appendSlice(shell.allocator, ch[0..r.len]);
                 chars_read += 1;
             }
+            if (chars_read < exact_chars.?) return 1; // -N early EOF fails (#175)
         } else if (nchars) |limit| {
             var chars_read: usize = 0;
             while (chars_read < limit) {
                 var ch: [4]u8 = undefined;
-                const r = (readUtf8Char(stdin_fd, timeout_secs, timeout_ms, false, &ch) catch return 1) orelse {
+                const r = (readUtf8Char(stdin_fd, timeout_ms, delim, false, &ch) catch return 1) orelse {
                     hit_eof = true;
                     break;
                 };
                 if (r.len == 0 and r.hit_delim) break;
                 if (!raw and r.len == 1 and ch[0] == '\\') {
-                    const r2 = (readUtf8Char(stdin_fd, timeout_secs, timeout_ms, false, &ch) catch return 1) orelse {
+                    const r2 = (readUtf8Char(stdin_fd, timeout_ms, delim, false, &ch) catch return 1) orelse {
                         hit_eof = true;
                         break;
                     };
@@ -1545,14 +1548,19 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
             // without letting invalid UTF-8 lead bytes consume a backslash.
             while (true) {
                 var c: [1]u8 = undefined;
-                const n = readOneByte(stdin_fd, timeout_secs, timeout_ms, &c) catch return 1;
+                const n = readOneByte(stdin_fd, timeout_ms, delim, &c) catch return 1;
                 if (n == 0) {
                     hit_eof = true;
                     break;
                 }
-                if (c[0] == delim) break;
+                if (c[0] == delim) {
+                    if (delim == 0) {
+                        // NUL delimiter is stripped, not appended (#175).
+                    }
+                    break;
+                }
                 if (!raw and c[0] == '\\') {
-                    const n2 = readOneByte(stdin_fd, timeout_secs, timeout_ms, &c) catch return 1;
+                    const n2 = readOneByte(stdin_fd, timeout_ms, delim, &c) catch return 1;
                     if (n2 == 0) {
                         hit_eof = true;
                         break;

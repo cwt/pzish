@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'read combined flags, -d NUL/-d :, -N EOF, -p stderr, -t, -u (#175)' \
+    'read -r -d : x <<< "foo:bar"; printf "<%s>\n" "$x"; printf "foo\0bar\0" | { read -r -d "" x; printf "%s" "$x" | od -tx1 -An; }; read -rs x <<< "hello"; printf "<%s>\n" "$x"; read -n 5 -d : x <<< "ab:cd"; printf "<%s>\n" "$x"; read -N 5 x <<< "ab"; echo $?; out=$(read -p "P: " x <<< "val"; printf "%s" "$x"); printf "<%s>\n" "$out"; read -t 0.5 x <<< "hi"; printf "<%s>\n" "$x"; exec 3<<<"fromfd3"; read -u 3 x; exec 3<&-; echo "$x"; read 123 <<< "hi"; echo $?'
 same_as_bash 'local unset, unset -f, declare -i +=, readonly checks (#178)' \
     'f() { local x; echo "${x-unset}"; }; f; f() { echo hi; }; unset -f f; f 2>/dev/null; echo "uf=$?"; declare -i n=2+3; n+=4*2; echo $n; readonly x=abc; declare -u x 2>/dev/null; echo "$x"; readonly R=1; (( R=2 )) 2>/dev/null; echo $R'
 same_as_bash 'cd logical symlinks, dirs -c, return, exit/shift, type/command -v, trap/kill/wait (#182)' \
