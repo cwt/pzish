@@ -376,7 +376,8 @@ pub fn buildEnvironmentOwned(shell: *Shell) !Envp {
     while (env_ptr[ei]) |entry| : (ei += 1) {
         const entry_slice = std.mem.sliceTo(entry, 0);
         const eq_pos = std.mem.indexOfScalar(u8, entry_slice, '=') orelse continue;
-        if (shell.variables.contains(entry_slice[0..eq_pos])) continue;
+        const name = entry_slice[0..eq_pos];
+        if (shell.variables.contains(name) or shell.unset_names.contains(name)) continue;
         try ptrs.append(shell.allocator, entry);
     }
 
@@ -914,6 +915,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         tmp_val: []const u8 = "",
         tmp_owned: bool = false,
         was_exported: bool = false,
+        inserted: bool = false,
     };
     const n_prefix: usize = @min(if (node.value.len > 0)
         (std.fmt.parseInt(usize, node.value, 10) catch 0)
@@ -939,29 +941,17 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
             break :blk raw_val;
         };
 
+        if (shell.isReadonly(name)) {
+            if (prefix[i].tmp_owned) shell.allocator.free(expanded);
+            try shell.stderr().print("pzish: {s}: readonly variable\n", .{name});
+            return 1;
+        }
         prefix[i].name = name;
         prefix[i].tmp_val = expanded;
-        // Export for the command (bash: `FOO=1 cmd` puts FOO in cmd's env).
         prefix[i].was_exported = shell.isExported(name);
-        if (!prefix[i].was_exported) shell.markExported(name) catch {};
         if (shell.variables.getPtr(name)) |val_ptr| {
             prefix[i].had_old = true;
             prefix[i].old_val = val_ptr.*;
-            val_ptr.* = expanded;
-        } else {
-            const name_copy = shell.allocator.dupe(u8, name) catch {
-                if (prefix[i].tmp_owned) shell.allocator.free(expanded);
-                prefix[i].tmp_val = "";
-                prefix[i].tmp_owned = false;
-                continue;
-            };
-            shell.variables.put(name_copy, expanded) catch {
-                shell.allocator.free(name_copy);
-                if (prefix[i].tmp_owned) shell.allocator.free(expanded);
-                prefix[i].tmp_val = "";
-                prefix[i].tmp_owned = false;
-                continue;
-            };
         }
     }
 
@@ -975,7 +965,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         while (i > 0) {
             i -= 1;
             const p = &prefix[i];
-            if (p.name.len == 0) continue;
+            if (p.name.len == 0 or !p.inserted) continue;
             // Undo a temporary export (leave pre-existing exports alone).
             if (!p.was_exported) {
                 if (shell.exported.fetchRemove(p.name)) |kv| shell.allocator.free(kv.key);
@@ -1004,7 +994,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     const raw_cmd = cmd_children[0].value;
 
     // Fast path for simple builtins - no allocation needed
-    if (raw_cmd.len <= 8 and cmd_children.len == 1) {
+    if (shell.functions.get(raw_cmd) == null and raw_cmd.len <= 8 and cmd_children.len == 1) {
         if (std.mem.eql(u8, raw_cmd, "true") or (raw_cmd.len == 1 and raw_cmd[0] == ':')) return 0;
         if (std.mem.eql(u8, raw_cmd, "false")) return 1;
         if (std.mem.eql(u8, raw_cmd, "continue")) {
@@ -1015,7 +1005,8 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
     }
     // break N / continue N: expand the count and reject invalid levels (#170).
-    if ((std.mem.eql(u8, raw_cmd, "break") or std.mem.eql(u8, raw_cmd, "continue")) and cmd_children.len == 2) {
+    if (shell.functions.get(raw_cmd) == null and
+        (std.mem.eql(u8, raw_cmd, "break") or std.mem.eql(u8, raw_cmd, "continue")) and cmd_children.len == 2) {
         const expanded = shell.expandVariablesNoTildeZ(cmd_children[1].value) catch return 1;
         defer expanded.deinit(shell.allocator);
         const arg = std.mem.trim(u8, expanded.slice, " \t\n\r");
@@ -1037,7 +1028,8 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // Fast path for test builtin - avoid allocations in tight loops
     // Falls back to normal path if args too large for stack buffers
     // Skip fast paths when prefix assignments exist (node.children layout differs)
-    if (n_prefix == 0 and ((raw_cmd.len == 1 and raw_cmd[0] == '[') or std.mem.eql(u8, raw_cmd, "test"))) {
+    if (n_prefix == 0 and shell.functions.get(raw_cmd) == null and
+        ((raw_cmd.len == 1 and raw_cmd[0] == '[') or std.mem.eql(u8, raw_cmd, "test"))) {
         if (evaluateTestBuiltinFast(shell, node)) |result| {
             return result;
         } else |err| switch (err) {
@@ -1049,7 +1041,7 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     // Fast path for echo builtin - avoid allocations in tight loops
     // Skip fast path if any arg has command substitution $(cmd) (not $((arith)))
     // Falls back to normal path if args too large for stack buffers
-    if (n_prefix == 0 and std.mem.eql(u8, raw_cmd, "echo")) {
+    if (n_prefix == 0 and shell.functions.get(raw_cmd) == null and std.mem.eql(u8, raw_cmd, "echo")) {
         var needs_full_expansion = false;
         // A custom $IFS changes how unquoted $var expansions split into fields;
         // the fast path only handles the default whitespace set, so defer any
@@ -1161,7 +1153,9 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         const first_word = alias_value[0..first_word_end];
 
         // skip expansion if alias is self-referencing (e.g., ls -> ls --color=auto)
-        if (!std.mem.eql(u8, first_word, cmd_name)) {
+        if (!std.mem.eql(u8, first_word, cmd_name) and shell.alias_depth < 16) {
+            shell.alias_depth += 1;
+            defer shell.alias_depth -= 1;
             // build new command: alias_value + remaining args
             var new_cmd: std.ArrayListUnmanaged(u8) = .empty;
             defer new_cmd.deinit(shell.allocator);
@@ -1300,6 +1294,21 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         cmd_name = expanded_args.items[0];
     }
 
+    // Prefix assignments take effect for the command's environment, NOT while
+    // expanding its argument words (`x=old; x=new echo "$x"` prints old), so
+    // insert them only now that argument expansion has finished (#173).
+    for (prefix) |*p| {
+        if (p.name.len == 0) continue;
+        if (!p.was_exported) shell.markExported(p.name) catch {};
+        if (p.had_old) {
+            if (shell.variables.getPtr(p.name)) |val_ptr| val_ptr.* = p.tmp_val;
+        } else {
+            const name_copy = shell.allocator.dupe(u8, p.name) catch continue;
+            shell.variables.put(name_copy, p.tmp_val) catch shell.allocator.free(name_copy);
+        }
+        p.inserted = true;
+    }
+
     // xtrace: print expanded command before execution (to stderr)
     if (shell.opt_xtrace) {
         std.debug.print("+ ", .{});
@@ -1308,6 +1317,14 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
             std.debug.print("{s}", .{arg});
         }
         std.debug.print("\n", .{});
+    }
+
+    // Functions override non-special builtins in bash (#173).
+    if (!skip_functions and shell.functions.get(cmd_name) != null) {
+        return callFunction(shell, cmd_name, expanded_args.items[1..]) catch |err| switch (err) {
+            error.ShellExit, error.FunctionReturn => err,
+            else => 1,
+        };
     }
 
     // dispatch to builtins module
@@ -1480,15 +1497,6 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
 
         return 0;
-    }
-
-    // check if it's a function call (skipped after a `command` prefix)
-    if (!skip_functions and shell.functions.get(cmd_name) != null) {
-        // call function with remaining arguments
-        return callFunction(shell, cmd_name, expanded_args.items[1..]) catch |err| switch (err) {
-            error.ShellExit, error.FunctionReturn => err,
-            else => 1,
-        };
     }
 
     // Feats resolve as plain commands: `calc 2+2`, not `feat run calc 2+2`.
@@ -1666,7 +1674,8 @@ fn isBuiltin(name: []const u8) bool {
 fn needsExpansion(node: *const ast.AstNode) bool {
     for (node.children) |child| {
         for (child.value) |c| {
-            if (c == '$' or c == '`' or c == '*' or c == '?' or c == '[' or c == '~') return true;
+            if (c == '$' or c == '`' or c == '*' or c == '?' or c == '[' or c == '~' or
+                c == '{' or c == '}' or c == '(' or c == ')') return true;
             // Lexer sentinels (quoted regions, escaped $, ` and control bytes)
             // must be resolved by expansion before they reach an argv.
             if (c == QB or c == QE or c == Shell.LIT_DOLLAR or c == Shell.LIT_BACKTICK or c == Shell.LIT_CTRL) return true;
@@ -1935,6 +1944,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
                 // through to the feat resolution in evaluateCommand. That is
                 // why `calc 3/2` worked but `echo 1+1 | calc` did not.
                 if (!isBuiltin(cmd_name) and !needsExpansion(child) and
+                    shell.functions.get(cmd_name) == null and
                     shell.lookupCommand(cmd_name) != null)
                 {
                     execSimpleCommand(shell, child);
@@ -3215,6 +3225,7 @@ pub fn evaluateFor(shell: *Shell, node: *const ast.AstNode) !u8 {
 fn setPlainVar(shell: *Shell, name: []const u8, value: []const u8) !void {
     const value_copy = try shell.applyVarAttrs(name, value);
     errdefer shell.allocator.free(value_copy);
+    shell.clearUnset(name);
     if (shell.variables.getEntry(name)) |e| {
         shell.allocator.free(e.value_ptr.*);
         e.value_ptr.* = value_copy;
@@ -4684,6 +4695,7 @@ fn reClassMatches(class: []const u8, ch: glob.Utf8Char) bool {
 pub fn setShellVar(shell: *Shell, name: []const u8, value: []const u8) !void {
     const value_copy = try shell.allocator.dupe(u8, value);
     errdefer shell.allocator.free(value_copy);
+    shell.clearUnset(name);
 
     // check if key exists
     if (shell.variables.getKey(name)) |existing_key| {

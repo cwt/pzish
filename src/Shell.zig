@@ -237,6 +237,10 @@ command_skip: usize = 1, // how many leading args eval strips for `command`
 /// Exit status of the most recent $(...)/`...` command substitution, consumed
 /// by the enclosing assignment so `x=$(exit 5)` sets `$?` to 5 (#169).
 last_cmdsubst_status: ?u8 = null,
+/// Names removed with `unset` so they do not reappear from inherited environ.
+unset_names: std.StringHashMap(void),
+/// Guard against multi-alias expansion cycles (`alias a=b; alias b=a; a`).
+alias_depth: u8 = 0,
 variables: std.StringHashMap([]const u8),
 // Names that are EXPORTED to child processes. A plain assignment (`x=1`) sets a
 // shell-local variable that must NOT reach children; only `export`ed names and
@@ -422,6 +426,7 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
         .aliases = std.StringHashMap([]const u8).init(allocator),
         .alias_lines = std.StringHashMap(AliasOrigin).init(allocator),
         .variables = std.StringHashMap([]const u8).init(allocator),
+        .unset_names = std.StringHashMap(void).init(allocator),
         .exported = std.StringHashMap(void).init(allocator),
         .arrays = std.StringHashMap(Array).init(allocator),
         .functions = std.StringHashMap(*const ast.AstNode).init(allocator),
@@ -570,6 +575,9 @@ pub fn deinit(self: *Shell) void {
         self.allocator.free(entry.key_ptr.*);
         self.allocator.free(entry.value_ptr.*);
     }
+    var unset_it = self.unset_names.keyIterator();
+    while (unset_it.next()) |k| self.allocator.free(k.*);
+    self.unset_names.deinit();
     self.variables.deinit();
 
     // cleanup arrays
@@ -1782,6 +1790,18 @@ pub fn runExitTrap(self: *Shell) void {
     // An EXIT trap sees the shell's exit status in `$?` (#172).
     if (self.exit_code != 0) self.last_exit_code = self.exit_code;
     self.executeTrap(TrapTable.Signal.EXIT);
+}
+
+/// Record that `name` was explicitly unset so inherited environ cannot resurrect it.
+pub fn markUnset(self: *Shell, name: []const u8) !void {
+    const key = try self.allocator.dupe(u8, name);
+    errdefer self.allocator.free(key);
+    try self.unset_names.put(key, {});
+}
+
+/// Forget an unset mark once the variable is assigned again.
+pub fn clearUnset(self: *Shell, name: []const u8) void {
+    if (self.unset_names.fetchRemove(name)) |kv| self.allocator.free(kv.key);
 }
 
 /// Reset every inherited trap in a forked child (subshells do not inherit

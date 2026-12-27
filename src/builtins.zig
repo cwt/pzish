@@ -1762,8 +1762,10 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
             var arr = kv.value;
             arr.deinit();
         }
-        // Drop the export mark too, so a later same-name assignment stays local.
+        // Drop the export mark too, so a later same-name assignment stays local,
+        // and remember the unset so inherited environ cannot resurrect it (#173).
         if (shell.exported.fetchRemove(arg)) |kv| shell.allocator.free(kv.key);
+        shell.markUnset(arg) catch {};
     }
     return 0;
 }

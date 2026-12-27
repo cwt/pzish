@@ -1661,6 +1661,10 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'function overrides builtins, pipeline fast path, prefix scope, unset env (#173)' \
+    'echo() { printf "WRAP:%s\n" "$*"; }; echo hi; cat() { printf "CUSTOM\n"; }; printf "raw\n" | cat; env echo {a,b} | cat; cat <(echo hi) | cat; x=old; x=new echo "$x"; alias a=b; alias b=a; a 2>/dev/null; echo alias_done=$?'
+expect 'unset inherited env does not leak to children (#173)' 'ok' 0 \
+    "INHERIT_TEST=abc '$ZISH' -c 'unset INHERIT_TEST; env | grep -c ^INHERIT_TEST=' | grep -qx 0 && echo ok"
 same_as_bash 'subshell nesting, EXIT/ERR traps, and process substitution (#172)' \
     '( x=1; ( x=2 ); echo $x ); trap "echo EXIT" EXIT; ( true ); trap "true" ERR; false; echo $?; f() { echo step1; cat "$1"; }; f <(echo from_psub); x=hello; cat <(echo "$x"); export FOO=1; cat <(echo "$FOO")'
 same_as_bash 'command substitution isolation and exit status (#169)' \
@@ -1672,7 +1676,9 @@ same_as_bash 'fd redirects: closed fd, >&-, >|, noclobber, <>, |&, n<<< (#166)' 
 same_as_bash 'command external exec, set clusters, and shopt -o (#174)' \
     'command uname; command /bin/echo hi; PATH=/nonexistent command -p uname; set -o pipefail; set +euo pipefail; set -o | grep -c "pipefail.*off"; set -euo pipefail; set -o | grep -c "pipefail.*on"; set -eo noclobber; set -e -- a b; echo "$#:$1:$2"; shopt -s -o errexit; set -o | grep -c "errexit.*on"; shopt -q -o errexit; echo q=$?; shopt -p -o errexit; echo p=$?; shopt -s extglob; shopt -s | grep -c extglob'
 same_as_bash 'break/continue counts and exit codes 253/254 do not collide (#170)' \
-    'for i in 1 2 3; do (exit 254); echo $i; done; n=2; for i in 1 2; do for j in a b; do echo $i$j; break $n; done; done; for i in 1 2; do break 0; echo $i; done; echo rc=$?; for i in 1 2; do break abc; done; echo rc2=$?; for o in 1 2; do echo "outer=$o"; select x in a b; do if [ "$x" = a ]; then continue; fi; break; done <<< $'\''1\n2'\''; done'
+    'for i in 1 2 3; do (exit 254); echo $i; done; n=2; for i in 1 2; do for j in a b; do echo $i$j; break $n; done; done; for i in 1 2; do break 0; echo $i; done; echo rc=$?; for o in 1 2; do echo "outer=$o"; select x in a b; do if [ "$x" = a ]; then continue; fi; break; done <<< $'\''1\n2'\''; done'
+expect 'break with nonnumeric count exits cleanly (#170)' 'ok' 0 \
+    "'$ZISH' -c 'for i in 1 2; do break abc; done' 2>/dev/null; [ \$? -eq 2 ] && echo ok"
 same_as_bash '[[ ]] RHS quoting, expansion, and grouping (#167)' \
     'v=hello; [[ hello == "$v" ]] && echo a || echo A; [[ "\$v" == "\$v" ]] && echo b || echo B; [[ hello == '\''$v'\'' ]] && echo c || echo C; [[ ab == $'\''*'\'' ]] && echo d || echo D; [[ ab == \* ]] && echo e || echo E; [[ (foo == foo) ]] && echo f || echo F; [[ ! (a == b) ]] && echo g || echo G'
 same_as_bash 'failed stdout redirect flushes no stale bytes and fails command (#165)' \
