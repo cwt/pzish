@@ -117,12 +117,22 @@ fn hasActiveGlobChars(pattern: []const u8) bool {
 }
 
 /// An unescaped `**` (`x\**` is a literal star followed by `*`).
+/// Only a whole `**` path component is globstar; `src/typ**zig` is an ordinary
+/// `*`-style component (#181).
 fn hasActiveDoubleStar(pattern: []const u8) bool {
     var i: usize = 0;
     while (i + 1 < pattern.len) : (i += 1) {
         if (pattern[i] == '\\') {
             i += 1;
-        } else if (pattern[i] == '*' and pattern[i + 1] == '*') return true;
+            continue;
+        }
+        if (pattern[i] == '*' and pattern[i + 1] == '*') {
+            const before_ok = i == 0 or pattern[i - 1] == '/';
+            var after = i + 2;
+            while (after < pattern.len and pattern[after] == '*') after += 1;
+            const after_ok = after == pattern.len or pattern[after] == '/';
+            if (before_ok and after_ok) return true;
+        }
     }
     return false;
 }
@@ -160,6 +170,32 @@ fn freeList(allocator: std.mem.Allocator, list: *std.ArrayList([]const u8)) void
 // Expands one path component at a time. Splitting at the last '/' and opening
 // the directory half literally can't do `*/main.zig`: there is no directory
 // called `*`, so the pattern silently came back unexpanded.
+fn collapseDoubleStar(out: *[512]u8, comp: []const u8) []const u8 {
+    if (comp.len > out.len) return comp;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < comp.len) {
+        if (comp[i] == '\\' and i + 1 < comp.len) {
+            out[n] = comp[i];
+            n += 1;
+            out[n] = comp[i + 1];
+            n += 1;
+            i += 2;
+            continue;
+        }
+        if (comp[i] == '*' and i + 1 < comp.len and comp[i + 1] == '*') {
+            out[n] = '*';
+            n += 1;
+            while (i < comp.len and comp[i] == '*') : (i += 1) {}
+        } else {
+            out[n] = comp[i];
+            n += 1;
+            i += 1;
+        }
+    }
+    return out[0..n];
+}
+
 fn appendOwned(allocator: std.mem.Allocator, list: *std.ArrayList([]const u8), s: []const u8) !void {
     const owned = try allocator.dupe(u8, s);
     errdefer allocator.free(owned);
@@ -207,13 +243,15 @@ fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: Glo
                 // A leading '.' is only matched by a literal '.' or dotglob.
                 const matches_dot = comp[0] == '.' or opts.dotglob;
                 var pbuf: [512]u8 = undefined;
-                var nbuf: [512]u8 = undefined;
-                const pat_cmp = if (opts.nocaseglob) lowerAsciiBuf(&pbuf, comp) else comp;
+                const comp_pat = collapseDoubleStar(&pbuf, comp);
                 var iter = dir.iterate();
                 while (try iter.next(compat.io())) |entry| {
                     if (entry.name.len > 0 and entry.name[0] == '.' and !matches_dot) continue;
-                    const name_cmp = if (opts.nocaseglob) lowerAsciiBuf(&nbuf, entry.name) else entry.name;
-                    if (!matchGlob(pat_cmp, name_cmp)) continue;
+                    const matched = if (opts.nocaseglob)
+                        matchGlobNocase(comp_pat, entry.name)
+                    else
+                        matchGlob(comp_pat, entry.name);
+                    if (!matched) continue;
                     // an intermediate component has to be enterable
                     if (!is_last and entry.kind != .directory and entry.kind != .sym_link) continue;
                     const joined = try joinPath(allocator, prefix, entry.name);
@@ -283,10 +321,65 @@ fn expandRecursiveGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: 
             start_dir[0 .. start_dir.len - 1]
         else
             start_dir;
-        try walkRecursive(allocator, &results, dir_path, suffix, 0, opts);
+        if (std.mem.indexOfScalar(u8, suffix, '/')) |slash| {
+            // `**/src/types.zig`: ** matches zero or more directory levels,
+            // then the remaining components are matched from each level (#181).
+            const head = suffix[0..slash];
+            const rest = suffix[slash + 1 ..];
+            var dirs: std.ArrayListUnmanaged([]const u8) = .empty;
+            defer {
+                for (dirs.items) |d| allocator.free(d);
+                dirs.deinit(allocator);
+            }
+            // Include the zero-level `**` match (`src` relative to start_dir).
+            const zero_level = if (std.mem.eql(u8, dir_path, "."))
+                try allocator.dupe(u8, head)
+            else
+                try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, head });
+            if (std.Io.Dir.cwd().access(compat.io(), zero_level, .{})) |_| {
+                try dirs.append(allocator, zero_level);
+            } else |_| allocator.free(zero_level);
+            try walkRecursive(allocator, &dirs, dir_path, head, 0, opts, true);
+            for (dirs.items) |d| {
+                const full = if (std.mem.eql(u8, d, "."))
+                    try allocator.dupe(u8, rest)
+                else
+                    try std.fmt.allocPrint(allocator, "{s}/{s}", .{ d, rest });
+                errdefer allocator.free(full);
+                if (hasActiveGlobChars(rest)) {
+                    const tail = try expandSimpleGlob(allocator, full, opts);
+                    defer {
+                        for (tail) |t| allocator.free(t);
+                        allocator.free(tail);
+                    }
+                    for (tail) |t| {
+                        const owned = try allocator.dupe(u8, t);
+                        errdefer allocator.free(owned);
+                        try results.append(allocator, owned);
+                    }
+                } else {
+                    if (std.Io.Dir.cwd().access(compat.io(), full, .{})) |_| {
+                        try results.append(allocator, full);
+                    } else |_| allocator.free(full);
+                }
+            }
+        } else {
+            try walkRecursive(allocator, &results, dir_path, suffix, 0, opts, false);
+        }
     }
 
     std.mem.sort([]const u8, results.items, {}, stringLessThan);
+    // Deduplicate overlapping `**` matches (zero-level vs recursive walk).
+    var w: usize = 0;
+    for (results.items) |item| {
+        if (w > 0 and std.mem.eql(u8, results.items[w - 1], item)) {
+            allocator.free(item);
+            continue;
+        }
+        results.items[w] = item;
+        w += 1;
+    }
+    results.items.len = w;
     return try results.toOwnedSlice(allocator);
 }
 
@@ -299,16 +392,18 @@ fn walkRecursive(
     file_pattern: []const u8,
     depth: u8,
     opts: GlobOptions,
+    dirs_only: bool,
 ) !void {
     // depth limit to prevent stack overflow on deep/cyclic trees
     if (depth >= MAX_GLOB_DEPTH) return;
 
-    var dir = std.Io.Dir.cwd().openDir(compat.io(), dir_path, .{ .iterate = true }) catch return;
+    const clean_dir = if (std.mem.startsWith(u8, dir_path, "./")) dir_path[2..] else dir_path;
+    var dir = std.Io.Dir.cwd().openDir(compat.io(), clean_dir, .{ .iterate = true }) catch return;
     defer dir.close(compat.io());
 
     var iter = dir.iterate();
     while (try iter.next(compat.io())) |entry| {
-        const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, entry.name });
+        const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ clean_dir, entry.name });
         defer allocator.free(full_path);
 
         // skip hidden files unless explicitly in pattern
@@ -322,16 +417,23 @@ fn walkRecursive(
 
         // only recurse into real directories, skip symlinks to avoid loops
         if (entry.kind == .directory) {
-            try walkRecursive(allocator, results, full_path, file_pattern, depth + 1, opts);
+            try walkRecursive(allocator, results, full_path, file_pattern, depth + 1, opts, dirs_only);
         }
 
         // check if file matches pattern
-        var pbuf: [512]u8 = undefined;
-        var nbuf: [512]u8 = undefined;
-        const pat_cmp = if (opts.nocaseglob) lowerAsciiBuf(&pbuf, file_pattern) else file_pattern;
-        const name_cmp = if (opts.nocaseglob) lowerAsciiBuf(&nbuf, entry.name) else entry.name;
-        if (file_pattern.len == 0 or matchGlob(pat_cmp, name_cmp)) {
-            const result = try allocator.dupe(u8, full_path);
+        const matched = if (opts.nocaseglob)
+            matchGlobNocase(file_pattern, entry.name)
+        else
+            matchGlob(file_pattern, entry.name);
+        if (file_pattern.len == 0 or matched) {
+            if (dirs_only and entry.kind != .directory) continue;
+            // Don't prefix matched names with `./` when the globstar started
+            // at the working directory (#181).
+            const path_to_emit = if (std.mem.eql(u8, clean_dir, "."))
+                entry.name
+            else
+                full_path;
+            const result = try allocator.dupe(u8, path_to_emit);
             errdefer allocator.free(result);
             try results.append(allocator, result);
         }
@@ -378,6 +480,10 @@ pub fn findBracketEnd(pattern: []const u8, open_pos: usize) ?usize {
     if (i < pattern.len and pattern[i] == ']') i += 1;
     while (i < pattern.len) {
         if (pattern[i] == ']') return i;
+        if (pattern[i] == '\\' and i + 1 < pattern.len) {
+            i += 1 + decodeUtf8At(pattern, i + 1).len;
+            continue;
+        }
         if (pattern[i] == '[' and i + 1 < pattern.len) {
             const tag = pattern[i + 1];
             if (tag == ':' or tag == '.' or tag == '=') {
@@ -555,6 +661,15 @@ pub fn matchBracketBody(body: []const u8, negated: bool, ch: Utf8Char) bool {
                 }
             }
         }
+        if (body[i] == '\\' and i + 1 < body.len) {
+            const esc = decodeUtf8At(body, i + 1);
+            if (ch.valid and esc.valid and ch.cp == esc.cp) {
+                matched = true;
+                break;
+            }
+            i += 1 + esc.len;
+            continue;
+        }
         const c1 = decodeUtf8At(body, i);
         const next_i = i + c1.len;
         if (next_i < body.len and body[next_i] == '-' and next_i + 1 < body.len) {
@@ -649,6 +764,17 @@ pub const IfsSplitter = struct {
 /// using iterative star backtracking (no recursion, no exponential blowup on `*a*a*...`);
 /// extglob groups (`?(...)`, `*(...)`, `+(...)`, `@(...)`, `!(...)`) recurse via `matchExtGlob`.
 pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
+    return matchGlobDepth(pattern, text, 0, false);
+}
+
+/// Case-insensitive glob match for `nocaseglob` (#181).
+pub fn matchGlobNocase(pattern: []const u8, text: []const u8) bool {
+    return matchGlobDepth(pattern, text, 0, true);
+}
+
+/// Backtracking glob matcher with bash extglob support (#181).
+fn matchGlobDepth(pattern: []const u8, text: []const u8, depth: usize, nocase: bool) bool {
+    if (depth > 64) return false;
     var p: usize = 0;
     var t: usize = 0;
     var star_p: ?usize = null;
@@ -656,7 +782,6 @@ pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
 
     while (t < text.len) {
         if (p < pattern.len and pattern[p] == '*') {
-            // Collapse consecutive stars; remember the resume point.
             while (p < pattern.len and pattern[p] == '*') p += 1;
             star_p = p;
             star_t = t;
@@ -664,18 +789,22 @@ pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
         }
         if (p < pattern.len) {
             if (isExtGlobStart(pattern, p)) {
-                if (matchExtGlob(pattern, p, text, t)) |res| {
-                    p = res.p;
-                    t = res.t;
+                if (tryExtGlob(pattern, p, text, t, depth, nocase)) return true;
+                // Extglob failed to lead to a full match; backtrack to a '*'
+                // if one exists, otherwise fail.
+                if (star_p) |sp| {
+                    p = sp;
+                    star_t += decodeUtf8At(text, star_t).len;
+                    t = star_t;
                     continue;
                 }
-            } else if (matchOne(pattern, p, text, t)) |next_p| {
+                return false;
+            } else if (matchOne(pattern, p, text, t, nocase)) |next_p| {
                 p = next_p;
                 t += decodeUtf8At(text, t).len;
                 continue;
             }
         }
-        // Mismatch: backtrack to the last '*' and let it consume one more char.
         if (star_p) |sp| {
             p = sp;
             star_t += decodeUtf8At(text, star_t).len;
@@ -684,19 +813,101 @@ pub fn matchGlob(pattern: []const u8, text: []const u8) bool {
         }
         return false;
     }
-    return patternMatchesEmpty(pattern, p);
+    return patternMatchesEmpty(pattern, p, nocase);
+}
+
+/// Try every viable end position of an extglob group (longest first) and
+/// check whether the rest of the pattern matches the rest of the text.
+fn tryExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize, depth: usize, nocase: bool) bool {
+    const op = pattern[p];
+    const open = p + 1;
+    const close = extGlobClose(pattern, open) orelse return false;
+    const body = pattern[open + 1 .. close];
+    const after = close + 1;
+
+    var ends: [256]usize = undefined;
+    var n: usize = 0;
+    var cand: [256]usize = undefined;
+
+    if (op == '@' or op == '?') {
+        n = extAlternativeEnds(body, text, t, &ends, ends.len, nocase);
+        if (op == '?' and n < ends.len) {
+            ends[n] = t;
+            n += 1;
+        }
+    } else if (op == '!') {
+        // Bash `!(pat)` matches any text NOT matched by pat (not just one
+        // character), including the empty string (#181).
+        const c = extAlternativeEnds(body, text, t, &cand, cand.len, nocase);
+        var whole_matched = false;
+        for (cand[0..c]) |e| if (e == text.len) { whole_matched = true; break; };
+        if (!whole_matched) {
+            ends[n] = text.len;
+            n += 1;
+        }
+    } else {
+        // *(...) / +(...) : collect all repetition lengths at every step so
+        // the suffix can backtrack (#181).
+        if (op == '*') {
+            ends[n] = t;
+            n += 1;
+        }
+        var step_starts: [32]usize = undefined;
+        var ns: usize = 0;
+        step_starts[ns] = t;
+        ns += 1;
+        var si: usize = 0;
+        while (si < ns and n < ends.len) : (si += 1) {
+            const cur = step_starts[si];
+            const c = extAlternativeEnds(body, text, cur, &cand, @min(cand.len, ends.len - n), nocase);
+            var ci = c;
+            while (ci > 0) : (ci -= 1) {
+                const e = cand[ci - 1];
+                if (e <= cur) continue;
+                var dup = false;
+                for (ends[0..n]) |x| if (x == e) { dup = true; break; };
+                if (!dup) {
+                    ends[n] = e;
+                    n += 1;
+                }
+                if (ns < step_starts.len) {
+                    var ds = false;
+                    for (step_starts[0..ns]) |x| if (x == e) { ds = true; break; };
+                    if (!ds) {
+                        step_starts[ns] = e;
+                        ns += 1;
+                    }
+                }
+            }
+        }
+        var a: usize = 0;
+        while (a + 1 < n) : (a += 1) {
+            var b = a;
+            while (b > 0 and ends[b - 1] < ends[b]) : (b -= 1) {
+                const tmp = ends[b];
+                ends[b] = ends[b - 1];
+                ends[b - 1] = tmp;
+            }
+        }
+    }
+
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        const end = ends[i];
+        if (matchGlobDepth(pattern[after..], text[end..], depth + 1, nocase)) return true;
+    }
+    return false;
 }
 
 /// True when pattern[p..] can match zero text characters ('*' or '?(...)').
-fn patternMatchesEmpty(pattern: []const u8, start: usize) bool {
+fn patternMatchesEmpty(pattern: []const u8, start: usize, nocase: bool) bool {
     var p = start;
     while (p < pattern.len) {
-        if (pattern[p] == '*') {
+        if (isExtGlobStart(pattern, p)) {
+            return tryExtGlob(pattern, p, "", 0, 0, nocase);
+        } else if (pattern[p] == '*') {
             p += 1;
-        } else if (p + 1 < pattern.len and pattern[p] == '?' and pattern[p + 1] == '(') {
-            if (extGlobClose(pattern, p + 1)) |close| {
-                p = close + 1;
-            } else return false;
         } else return false;
     }
     return true;
@@ -727,14 +938,12 @@ fn extGlobClose(pattern: []const u8, open: usize) ?usize {
     return null;
 }
 
-/// Try each top-level '|' alternative of an extglob body against text[t..].
-/// Returns the (pattern position, text position) after the longest match.
-const ExtMatch = struct { p: usize, t: usize };
-
-fn matchExtAlternatives(body: []const u8, text: []const u8, t: usize) ?ExtMatch {
-    var best: ?ExtMatch = null;
+/// Collect all text end positions reachable by any top-level '|' alternative
+/// matching a prefix of text[t..], longest first (#181).
+fn extAlternativeEnds(body: []const u8, text: []const u8, t: usize, ends: *[256]usize, max: usize, nocase: bool) usize {
+    var n: usize = 0;
     var depth: usize = 0;
-    var start: usize = 0;
+    var alt_start: usize = 0;
     var i: usize = 0;
     while (i <= body.len) : (i += 1) {
         const at_end = i == body.len;
@@ -749,69 +958,38 @@ fn matchExtAlternatives(body: []const u8, text: []const u8, t: usize) ?ExtMatch 
             }
         }
         if (depth == 0 and (c == '|' or at_end)) {
-            const alt = body[start..i];
-            // Match greedily by trying every text end position for this alternative.
+            const alt = body[alt_start..i];
             var te = text.len;
             while (te >= t) {
-                if (matchGlob(alt, text[t..te])) {
-                    const next_t = t + (te - t);
-                    if (best == null or next_t > best.?.t) best = .{ .p = 0, .t = next_t };
-                    break;
+                if (matchGlobDepth(alt, text[t..te], 0, nocase)) {
+                    var dup = false;
+                    for (ends[0..n]) |e| if (e == te) { dup = true; break; };
+                    if (!dup and n < max) {
+                        ends[n] = te;
+                        n += 1;
+                    }
                 }
                 if (te == t) break;
                 te -= 1;
             }
-            start = i + 1;
+            alt_start = i + 1;
         }
     }
-    return best;
-}
-
-/// Handle bash extglob groups: @(one), ?(opt), *(any), +(some), !(not).
-fn matchExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize) ?ExtMatch {
-    const op = pattern[p];
-    const open = p + 1;
-    const close = extGlobClose(pattern, open) orelse return null;
-    const body = pattern[open + 1 .. close];
-    const after = close + 1;
-    const char_len = if (t < text.len) decodeUtf8At(text, t).len else 0;
-
-    if (op == '?') {
-        if (matchExtAlternatives(body, text, t)) |m| {
-            if (m.t > t) return .{ .p = after, .t = m.t };
+    var a: usize = 0;
+    while (a + 1 < n) : (a += 1) {
+        var b = a;
+        while (b > 0 and ends[b - 1] < ends[b]) : (b -= 1) {
+            const tmp = ends[b];
+            ends[b] = ends[b - 1];
+            ends[b - 1] = tmp;
         }
-        return .{ .p = after, .t = t };
     }
-    if (op == '@') {
-        if (matchExtAlternatives(body, text, t)) |m| {
-            if (m.t > t) return .{ .p = after, .t = m.t };
-        }
-        return null;
-    }
-    if (op == '!' ) {
-        if (matchExtAlternatives(body, text, t) == null and t < text.len) {
-            return .{ .p = after, .t = t + char_len };
-        }
-        return null;
-    }
-    // *(...) and +(...) — greedy repetition of alternatives.
-    var cur = t;
-    var count: usize = 0;
-    while (true) {
-        if (count >= text.len - t + 1) break;
-        if (matchExtAlternatives(body, text, cur)) |m| {
-            if (m.t <= cur) break;
-            cur = m.t;
-            count += 1;
-        } else break;
-    }
-    if (op == '+' and count == 0) return null;
-    return .{ .p = after, .t = cur };
+    return n;
 }
 
 /// Match exactly one pattern atom (escape, '?', bracket class, or literal)
 /// against one UTF-8 character of text; returns the next pattern index.
-fn matchOne(pattern: []const u8, p_idx: usize, text: []const u8, t_idx: usize) ?usize {
+fn matchOne(pattern: []const u8, p_idx: usize, text: []const u8, t_idx: usize, nocase: bool) ?usize {
     const p_char = pattern[p_idx];
 
     // `\c` matches c literally (POSIX). Quoted pattern text reaches here
@@ -842,7 +1020,9 @@ fn matchOne(pattern: []const u8, p_idx: usize, text: []const u8, t_idx: usize) ?
     // Literal UTF-8 character.
     const p = decodeUtf8At(pattern, p_idx);
     const t = decodeUtf8At(text, t_idx);
-    if (p.valid != t.valid or p.cp != t.cp) return null;
+    const pc = if (nocase and p.valid) std.ascii.toLower(@intCast(@min(p.cp, 0x7f))) else p.cp;
+    const tc = if (nocase and t.valid) std.ascii.toLower(@intCast(@min(t.cp, 0x7f))) else t.cp;
+    if (p.valid != t.valid or pc != tc) return null;
     return p_idx + p.len;
 }
 

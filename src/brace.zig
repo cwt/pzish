@@ -79,7 +79,9 @@ const BRACE_MAX_RESULTS: u32 = 100000; // max total expansion results
 /// optional sign is >= 2 chars and starts with '0'.
 fn braceIsPadded(s: []const u8) bool {
     var t = s;
-    if (t.len > 0 and (t[0] == '-' or t[0] == '+')) t = t[1..];
+    // Bash disables zero padding for an explicit `+` sign (#181).
+    if (t.len > 0 and t[0] == '+') return false;
+    if (t.len > 0 and t[0] == '-') t = t[1..];
     return t.len >= 2 and t[0] == '0';
 }
 
@@ -203,7 +205,10 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
             } else |_| {}
         } else |_| {
             // character range (single-char endpoints)
-            if (range_start_str.len == 1 and range_end_str.len == 1) {
+            if (range_start_str.len == 1 and range_end_str.len == 1 and
+                std.ascii.isAlphabetic(range_start_str[0]) and
+                std.ascii.isAlphabetic(range_end_str[0]))
+            {
                 const start_char = range_start_str[0];
                 const end_char = range_end_str[0];
                 var step_mag: u64 = 1;
@@ -228,6 +233,11 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
                 }
             }
         }
+    }
+
+    // An invalid `..` range stays literal; never split it as a comma list (#181).
+    if (expansions.items.len == 0 and std.mem.indexOf(u8, brace_content, "..") != null) {
+        return literalResult(allocator, input);
     }
 
     // if range didn't produce expansions, parse as comma-separated list
