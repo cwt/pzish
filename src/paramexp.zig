@@ -11,7 +11,7 @@ pub fn isSubstringOffset(rest: []const u8) bool {
     // space-prefixed negative offset are all valid; `:-`, `:?`, `:+`, `:=`
     // start with an operator and are handled by the modifier branch.
     if (std.ascii.isAlphanumeric(c) or c == '_' or c == '(' or c == '$' or
-        c == ' ' or c == '\t')
+        c == ' ' or c == '\t' or c == '~')
         return true;
     return false;
 }

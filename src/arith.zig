@@ -175,6 +175,36 @@ const ArithParser = struct {
         return v;
     }
 
+    /// Cheap, side-effect-free lookahead for an assignment target.
+    fn looksLikeAssign(self: *ArithParser) bool {
+        const save = self.pos;
+        defer self.pos = save;
+        if (self.readIdent() == null) return false;
+        if (self.peek() == '[') {
+            var depth: usize = 0;
+            while (self.pos < self.src.len) {
+                const c = self.src[self.pos];
+                if (c == '[') depth += 1 else if (c == ']') {
+                    depth -= 1;
+                    self.pos += 1;
+                    if (depth == 0) break;
+                    continue;
+                }
+                self.pos += 1;
+            }
+            if (depth != 0) return false;
+        }
+        self.skipSpace();
+        const c = self.peek();
+        const c2 = self.peek2();
+        if (c == '=' and c2 != '=') return true;
+        switch (c) {
+            '+', '-', '*', '/', '%', '&', '|', '^' => return c2 == '=',
+            '<', '>' => return c2 == c and self.peekN(2) == '=',
+            else => return false,
+        }
+    }
+
     // level 1: assignment (right-assoc). Detect an lvalue followed by an
     // assignment operator; otherwise fall through to ternary.
     fn parseAssign(self: *ArithParser) Error!i64 {
@@ -184,7 +214,14 @@ const ArithParser = struct {
         const save = self.pos;
         self.skipSpace();
         const name_start = self.pos;
-        if (try self.readLValue()) |lv| {
+        // Look ahead without evaluating a subscript (a speculative
+        // readLValue() on `a[i++]` would increment i twice, #180).
+        const is_assign = self.looksLikeAssign();
+        if (is_assign) {
+            const lv = (try self.readLValue()) orelse {
+                self.pos = save;
+                return self.parseTernary();
+            };
             self.skipSpace();
             const c = self.peek();
             const c2 = self.peek2();
@@ -203,6 +240,7 @@ const ArithParser = struct {
             if (compound) |op| {
                 self.pos += 2;
                 const rhs = try self.parseAssign();
+                if (!self.active) return 0; // short-circuited branch (#180)
                 const cur = try self.readVar(lv);
                 const res = try applyBinary(op, cur, rhs);
                 try self.storeVar(lv, res);
@@ -214,6 +252,7 @@ const ArithParser = struct {
                 const is_left = c == '<';
                 self.pos += 3;
                 const rhs = try self.parseAssign();
+                if (!self.active) return 0;
                 const cur = try self.readVar(lv);
                 const res = if (is_left) cur << @intCast(@as(u6, @truncate(@as(u64, @bitCast(rhs))))) else cur >> @intCast(@as(u6, @truncate(@as(u64, @bitCast(rhs)))));
                 try self.storeVar(lv, res);
@@ -238,7 +277,7 @@ const ArithParser = struct {
             const was_active = self.active;
             self.pos += 1;
             self.active = was_active and cond != 0;
-            const then_v = try self.parseAssign();
+            const then_v = try self.parseComma();
             self.skipSpace();
             if (self.peek() != ':') return error.ArithSyntax;
             self.pos += 1;
@@ -432,6 +471,20 @@ const ArithParser = struct {
             defer self.leave();
             return ~(try self.parseUnary());
         }
+        // `++5` / `--5` are nested unary signs in bash, not decrement of a
+        // numeric literal; only an identifier can be incremented (#180).
+        if (c == '+' and self.peek2() == '+' and
+            !(std.ascii.isAlphabetic(self.peekN(2)) or self.peekN(2) == '_'))
+        {
+            self.pos += 2;
+            return try self.parseUnary();
+        }
+        if (c == '-' and self.peek2() == '-' and
+            !(std.ascii.isAlphabetic(self.peekN(2)) or self.peekN(2) == '_'))
+        {
+            self.pos += 2;
+            return -%(-%(try self.parseUnary()));
+        }
         // pre-increment / pre-decrement
         if (c == '+' and self.peek2() == '+') {
             self.pos += 2;
@@ -582,8 +635,11 @@ const ArithParser = struct {
                 break :blk self.shell.getArrayElement(lv.name, i) orelse
                     (if (i == 0) self.shell.variables.get(lv.name) orelse return 0 else return 0);
             }
-            break :blk self.shell.variables.get(lv.name) orelse
-                (compat.posix.getenv(lv.name) orelse return 0);
+            break :blk (if (self.shell.getArrayElement(lv.name, 0)) |first|
+                first
+            else
+                self.shell.variables.get(lv.name) orelse
+                    (compat.posix.getenv(lv.name) orelse return 0));
         };
         return self.shell.evaluateArithmetic(val);
     }

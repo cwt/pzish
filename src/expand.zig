@@ -147,7 +147,15 @@ fn operandWord(sh: *Shell, raw: []const u8, as_pattern: bool) anyerror![]u8 {
         const c = raw[i];
         if (c == '\'') {
             const end = std.mem.indexOfScalarPos(u8, raw, i + 1, '\'') orelse raw.len;
-            try appendLit(sh, &out, raw[i + 1 .. end], as_pattern);
+            if (as_pattern) {
+                try appendLit(sh, &out, raw[i + 1 .. end], true);
+            } else {
+                // Single quotes protect `&` from substitution expansion (#180).
+                for (raw[i + 1 .. end]) |qc| {
+                    if (qc == '&' or qc == '\\') try out.append(sh.allocator, '\\');
+                    try out.append(sh.allocator, qc);
+                }
+            }
             i = @min(end + 1, raw.len);
         } else if (c == '"') {
             // Body up to the closing quote, dq escapes undone; nested
@@ -198,6 +206,11 @@ fn operandWord(sh: *Shell, raw: []const u8, as_pattern: bool) anyerror![]u8 {
 /// Length of single-character special parameters for ${#?}, ${#$}, ${#-}, ${#!}.
 fn specialLength(sh: *Shell, name: []const u8) ?usize {
     if (name.len != 1) return null;
+    switch (name[0]) {
+        '@', '*' => return std.fmt.parseInt(usize, sh.variables.get("#") orelse "0", 10) catch 0,
+        '!' => if (sh.last_bg_pid == 0) return 0,
+        else => {},
+    }
     var buf: [32]u8 = undefined;
     const val: []const u8 = switch (name[0]) {
         '?' => std.fmt.bufPrint(&buf, "{d}", .{sh.last_exit_code}) catch return null,
@@ -245,17 +258,64 @@ fn parseSubscriptArith(sh: *Shell, input: []const u8, i: *usize) arith.SourceErr
         if (depth == 0 and (c == ':' or c == '}')) break;
         i.* += 1;
     }
-    const raw = std.mem.trim(u8, input[start..i.*], " \t");
+    var raw = std.mem.trim(u8, input[start..i.*], " \t");
     if (raw.len == 0) return 0;
-    if (raw.len > 19 and std.ascii.isDigit(raw[0])) {
+    // Bash substring tilde negates the offset: `${x:~0}` is `${x: -1}` (#180).
+    var negated = false;
+    if (raw.len > 1 and raw[0] == '~') {
+        raw = raw[1..];
+        negated = true;
+    }
+    raw = std.mem.trimStart(u8, raw, "0"); // leading zeros do not overflow
+    if (raw.len == 0) return if (negated) -1 else 0;
+    const val: i64 = if (raw.len > 19 and std.ascii.isDigit(raw[0])) blk: {
         var all_digits = true;
         for (raw) |c| if (!std.ascii.isDigit(c)) {
             all_digits = false;
             break;
         };
-        if (all_digits) return std.math.maxInt(i64);
+        break :blk if (all_digits) std.math.maxInt(i64) else arith.evaluateArithSource(sh, raw) catch 0;
+    } else arith.evaluateArithSource(sh, raw) catch 0;
+    return if (negated) ~val else val;
+}
+
+/// Find the end of a ${VAR<op>...} operand, respecting nested `${...}` and
+/// quotes so `${x#${p}}` and `${x/'/'/_}` do not stop early (#180).
+fn findParamOperandEnd(input: []const u8, start: usize, stop_slash: bool) usize {
+    var i = start;
+    var brace_depth: usize = 1;
+    var quote: u8 = 0;
+    while (i < input.len) {
+        const c = input[i];
+        if (quote != 0) {
+            if (c == '\\' and i + 1 < input.len) {
+                i += 2;
+                continue;
+            }
+            if (c == quote) quote = 0;
+            i += 1;
+            continue;
+        }
+        if (c == '\'' or c == '"') {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if (c == '$' and i + 1 < input.len and input[i + 1] == '{') {
+            brace_depth += 1;
+            i += 2;
+            continue;
+        }
+        if (c == '}') {
+            brace_depth -= 1;
+            if (brace_depth == 0) return i;
+        }
+        if (stop_slash and brace_depth == 1 and c == '/' and
+            !(i > start and input[i - 1] == '\\'))
+            return i;
+        i += 1;
     }
-    return arith.evaluateArithSource(sh, raw);
+    return input.len;
 }
 
 fn appendLit(sh: *Shell, out: *std.ArrayList(u8), text: []const u8, escape: bool) !void {
@@ -304,8 +364,9 @@ fn appendPositionalSlice(sh: *Shell, result: *std.ArrayList(u8), offset: i64, le
 ///   "user" -> that user's home via getpwnam
 fn tildePrefixHome(sh: *Shell, name: []const u8) ?[]u8 {
     if (name.len == 0) {
-        const home = compat.getEnvVarOwned(sh.allocator, "HOME") catch return null;
-        return home;
+        // Shell-variable HOME wins over inherited environ (bash: `HOME=/x; echo ~`).
+        if (getVarValue(sh, "HOME")) |home| return sh.allocator.dupe(u8, home) catch null;
+        return compat.getEnvVarOwned(sh.allocator, "HOME") catch null;
     }
     if (name.len == 1 and name[0] == '+') {
         if (getVarValue(sh, "PWD")) |pwd| return sh.allocator.dupe(u8, pwd) catch null;
@@ -619,10 +680,12 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             var_len = 1; // scalar acts as a 1-element array
                         }
                     } else if (splitSubscript(var_name)) |sub| {
-                        // ${#arr[n]} - length of element
+                        // ${#arr[n]} - length of element (scalar acts as [0]).
                         if (try subscriptIndex(sh, sub.name, sub.index)) |idx| {
                             if (sh.getArrayElement(sub.name, idx)) |elem| {
                                 var_len = paramexp.utf8CharCount(elem);
+                            } else if (idx == 0) {
+                                if (scalarValue(sh, sub.name)) |v| var_len = paramexp.utf8CharCount(v);
                             }
                         }
                     } else if (specialLength(sh, var_name)) |slen| {
@@ -777,7 +840,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     if (greedy) i += 1;
 
                     const pattern_start = i;
-                    while (i < input.len and input[i] != '}') i += 1;
+                    i = findParamOperandEnd(input, i, false);
                     const raw_pattern = input[pattern_start..i];
                     if (i < input.len and input[i] == '}') i += 1;
 
@@ -796,7 +859,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     if (greedy) i += 1;
 
                     const pattern_start = i;
-                    while (i < input.len and input[i] != '}') i += 1;
+                    i = findParamOperandEnd(input, i, false);
                     const raw_pattern = input[pattern_start..i];
                     if (i < input.len and input[i] == '}') i += 1;
 
@@ -824,17 +887,14 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     }
 
                     const pattern_start = i;
-                    while (i < input.len and input[i] != '/' and input[i] != '}') {
-                        // `\/` is a literal slash in the pattern, not the separator.
-                        i += if (input[i] == '\\' and i + 1 < input.len) 2 else 1;
-                    }
+                    i = findParamOperandEnd(input, i, true);
                     const pattern = input[pattern_start..i];
 
                     var replacement: []const u8 = "";
                     if (i < input.len and input[i] == '/') {
                         i += 1;
                         const repl_start = i;
-                        while (i < input.len and input[i] != '}') i += 1;
+                        i = findParamOperandEnd(input, i, false);
                         replacement = input[repl_start..i];
                     }
                     if (i < input.len and input[i] == '}') i += 1;
@@ -867,6 +927,14 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     if (i < input.len and input[i] == '}') i += 1;
 
                     if (var_value) |v| {
+                        if (length) |l| if (l < 0) {
+                            const total: i64 = @intCast(paramexp.utf8CharCount(v));
+                            const start: i64 = if (offset < 0) total + offset else offset;
+                            if (total + l < start or start < 0) {
+                                try sh.stderr().writeAll("pzish: substring expression < 0\n");
+                                return error.InvalidSubscript;
+                            }
+                        };
                         try result.appendSlice(sh.allocator, paramexp.utf8Slice(v, offset, length));
                     }
                 } else if (i < input.len and input[i] == '@') {
@@ -894,25 +962,12 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     if (var_value) |v| {
                         switch (op) {
                             'Q' => {
-                                // Bash ${x@Q}: shell-quoted reusable input.
-                                var needs_quote = false;
+                                // Bash ${x@Q}: always shell-quote non-empty words (#180).
+                                try result.append(sh.allocator, '\'');
                                 for (v) |c| {
-                                    if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '/' and c != '.' and c != '-' and c != ':') {
-                                        needs_quote = true;
-                                        break;
-                                    }
+                                    if (c == '\'') try result.appendSlice(sh.allocator, "'\\''") else try result.append(sh.allocator, c);
                                 }
-                                if (v.len == 0) {
-                                    try result.appendSlice(sh.allocator, "''");
-                                } else if (!needs_quote) {
-                                    try result.appendSlice(sh.allocator, v);
-                                } else {
-                                    try result.append(sh.allocator, '\'');
-                                    for (v) |c| {
-                                        if (c == '\'') try result.appendSlice(sh.allocator, "'\\''") else try result.append(sh.allocator, c);
-                                    }
-                                    try result.append(sh.allocator, '\'');
-                                }
+                                try result.append(sh.allocator, '\'');
                             },
                             'U' => try unicode_case.appendMapped(sh.allocator, &result, v, .upper),
                             'L' => try unicode_case.appendMapped(sh.allocator, &result, v, .lower),
@@ -931,6 +986,9 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             },
                             'A' => {
                                 const base = if (std.mem.indexOfScalar(u8, var_name, '[')) |lb| var_name[0..lb] else var_name;
+                                if (sh.var_attrs.get(base)) |a| {
+                                    if (a.integer) try result.appendSlice(sh.allocator, "declare -i ");
+                                }
                                 try result.appendSlice(sh.allocator, base);
                                 try result.appendSlice(sh.allocator, "='");
                                 for (v) |c| {
@@ -1005,6 +1063,14 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             if (brace_depth > 0) i += 1;
                         }
                         default_value = input[val_start..i];
+                        // Strip one layer of surrounding quotes from the word
+                        // (`${UNSET:-"hello"}` -> hello, not "hello") (#180).
+                        if (default_value.len >= 2) {
+                            const q = default_value[0];
+                            if ((q == '"' or q == '\'') and default_value[default_value.len - 1] == q) {
+                                default_value = default_value[1 .. default_value.len - 1];
+                            }
+                        }
                     }
 
                     // Skip closing }
@@ -1020,7 +1086,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             // ${VAR:-default} or ${VAR-default}
                             if (use_default) {
                                 // Recursively expand the default value
-                                const expanded_default = try allocOpt(sh, default_value, true);
+                                const expanded_default = try allocOpt(sh, default_value, false);
                                 defer sh.allocator.free(expanded_default);
                                 try result.appendSlice(sh.allocator, expanded_default);
                             } else if (var_value) |v| {
@@ -1030,7 +1096,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         '+' => {
                             // ${VAR:+alternate} or ${VAR+alternate}
                             if (!use_default) {
-                                const expanded_alt = try allocOpt(sh, default_value, true);
+                                const expanded_alt = try allocOpt(sh, default_value, false);
                                 defer sh.allocator.free(expanded_alt);
                                 try result.appendSlice(sh.allocator, expanded_alt);
                             }
@@ -1076,11 +1142,16 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     }
                 }
             } else {
-                // Simple $VAR without braces
+                // Simple $VAR without braces. A leading digit is a single
+                // positional parameter (`$10` -> `$1` + `0`, `$1foo` -> `$1` +
+                // `foo`), while `${10}` is braced (#180).
                 const name_start = i;
-                // Find end of variable name (alphanumeric + underscore)
-                while (i < input.len and (std.ascii.isAlphanumeric(input[i]) or input[i] == '_')) {
+                if (i < input.len and std.ascii.isDigit(input[i])) {
                     i += 1;
+                } else {
+                    while (i < input.len and (std.ascii.isAlphanumeric(input[i]) or input[i] == '_')) {
+                        i += 1;
+                    }
                 }
 
                 if (i > name_start) {
