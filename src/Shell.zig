@@ -1648,11 +1648,13 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     defer heredoc.cleanupTemps(self.allocator, &self.heredoc_temps, hd_mark);
 
     // Preprocess heredoc: convert << DELIM ... DELIM to file redirect
-    const processed = if (heredoc.findDelimiter(trimmed)) |delim|
-        (if (heredoc.complete(trimmed, delim))
-            heredoc.preprocess(self.allocator, &self.heredoc_temps, trimmed, delim) catch trimmed
-        else
-            trimmed)
+    const processed = if (try heredoc.findHeader(self.allocator, trimmed)) |hdr|
+        (if (heredoc.complete(trimmed, hdr))
+            heredoc.preprocess(self.allocator, &self.heredoc_temps, trimmed, hdr) catch trimmed
+        else blk: {
+            hdr.deinit(self.allocator);
+            break :blk trimmed;
+        })
     else
         trimmed;
     defer if (processed.ptr != trimmed.ptr) self.allocator.free(processed);

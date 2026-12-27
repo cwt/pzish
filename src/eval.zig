@@ -2299,8 +2299,10 @@ fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
         } else try unesc.append(shell.allocator, raw[k]);
     }
 
-    const exp = try shell.expandVariables(unesc.items);
-    defer shell.allocator.free(exp);
+    // Bash never tilde-expands heredoc bodies (#168).
+    const exp_res = try shell.expandVariablesNoTildeZ(unesc.items);
+    defer if (exp_res.owned) shell.allocator.free(exp_res.slice);
+    const exp = exp_res.slice;
 
     // Materialise the expanded body into an unlinked capture file (avoids
     // pipe-buffer deadlock for large bodies and leaves no temp file on error).

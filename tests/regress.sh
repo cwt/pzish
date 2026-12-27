@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'heredoc shifts, partial-quoted delimiters, empty/multi bodies (#168)' \
+    $'echo $(( 1 << 2 ))\ncat <<EOF\nhi\nEOF\necho $(( 1 << 2 ))\ncat <<EOF | wc -c\nEOF\nx=1\ncat <<\\EOF\n$x\nEOF\ncat <<\'E\'OF\n$x\nEOF\ncat <<A; cat <<B\nfirst\nA\n  second\nB\ncat <<EOF\n~/foo\nEOF'
 same_as_bash 'fd redirects: closed fd, >&-, >|, noclobber, <>, |&, n<<< (#166)' \
     'echo hi 3>/dev/null >&3; exec 3>/dev/null; echo hi >&3; echo hi >&-; set -C; echo hi > /dev/null; echo hi >| /dev/null; (echo hi >> /dev/stderr) 2>&1 | cat; cat <>/dev/null; cat 0<<<hello; echo hi 1>|/dev/null; sh -c "echo err >&2" |& cat'
 same_as_bash 'command external exec, set clusters, and shopt -o (#174)' \

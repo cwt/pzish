@@ -382,8 +382,10 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                 }
 
                 // Check for heredoc (need to collect lines until delimiter)
-                if (heredoc.findDelimiter(command)) |delim| {
-                    if (!heredoc.complete(command, delim)) {
+                if (try heredoc.findHeader(self.allocator, command)) |hdr| {
+                    const done = heredoc.complete(command, hdr);
+                    hdr.deinit(self.allocator);
+                    if (!done) {
                         // Need more input - continue editing
                         _ = self.edit_buf.insert('\n');
                         try self.renderLine();
@@ -411,8 +413,8 @@ pub fn handleAction(self: *Shell, action: Action) !void {
 
                 if (command.len > 0) {
                     // Preprocess heredoc: rewrite << DELIM ... DELIM into a temp-file input redirect (< /tmp/zish_heredoc_...)
-                    const processed_cmd = if (heredoc.findDelimiter(command)) |delim|
-                        heredoc.preprocess(self.allocator, &self.heredoc_temps, command, delim) catch command
+                    const processed_cmd = if (try heredoc.findHeader(self.allocator, command)) |hdr|
+                        heredoc.preprocess(self.allocator, &self.heredoc_temps, command, hdr) catch command
                     else
                         command;
                     defer if (processed_cmd.ptr != command.ptr) self.allocator.free(processed_cmd);

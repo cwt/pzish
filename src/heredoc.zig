@@ -20,10 +20,17 @@ const compat = @import("compat.zig");
 pub fn findOp(command: []const u8) ?usize {
     var i: usize = 0;
     var in_single = false;
+    var in_dollar_single = false;
     var in_double = false;
     var at_word_start = true;
     while (i < command.len) : (i += 1) {
         const c = command[i];
+        if (in_dollar_single) {
+            if (c == '\\' and i + 1 < command.len) {
+                i += 1;
+            } else if (c == '\'') in_dollar_single = false;
+            continue;
+        }
         if (in_single) {
             if (c == '\'') in_single = false;
             continue;
@@ -35,6 +42,27 @@ pub fn findOp(command: []const u8) ?usize {
             continue;
         }
         switch (c) {
+            '$' => {
+                // `$(( 1 << 2 ))` is an arithmetic shift, not a heredoc (#168).
+                if (i + 2 < command.len and command[i + 1] == '(' and command[i + 2] == '(') {
+                    var k = i + 3; // past "$(( "
+                    var depth: u32 = 2;
+                    while (k < command.len and depth > 0) : (k += 1) {
+                        if (command[k] == '(') depth += 1 else if (command[k] == ')') depth -= 1;
+                    }
+                    i = k - 1; // outer loop advances past the closing ')'
+                    at_word_start = false;
+                    continue;
+                }
+                // `$'foo\''` uses escape-aware ANSI-C single quoting.
+                if (i + 1 < command.len and command[i + 1] == '\'') {
+                    in_dollar_single = true;
+                    i += 1;
+                    at_word_start = false;
+                    continue;
+                }
+                at_word_start = false;
+            },
             '\\' => {
                 if (i + 1 < command.len) i += 1;
                 at_word_start = false;
@@ -92,63 +120,25 @@ fn isDelimEnd(c: u8) bool {
     };
 }
 
-/// Byte offset just past the delimiter word for the heredoc whose `<<` starts at
-/// `pos`. Everything between here and the newline is the REST OF THE LINE
-/// (redirects, pipes, `;`, `&&`, further heredocs) and must be preserved.
-fn delimEnd(command: []const u8, pos: usize) usize {
-    var j = pos + 2;
-    if (j < command.len and command[j] == '-') j += 1;
-    while (j < command.len and (command[j] == ' ' or command[j] == '\t')) : (j += 1) {}
-    if (j >= command.len) return command.len;
-    const quote = command[j];
-    if (quote == '\'' or quote == '"') {
-        j += 1;
-        while (j < command.len and command[j] != quote) : (j += 1) {}
-        if (j < command.len) j += 1; // consume closing quote
-        return j;
+/// One parsed heredoc header. `delim` is owned by the caller (free with `deinit`).
+pub const Header = struct {
+    op_pos: usize,
+    end: usize, // byte just past the delimiter word
+    delim: []u8,
+    dash: bool,
+    /// Any quote or backslash in the delimiter word suppresses body expansion
+    /// (covers `<<'EOF'`, `<<\EOF`, `<<'E'OF`, `<<"E"OF` — #168).
+    quoted: bool,
+
+    pub fn deinit(self: *const Header, allocator: std.mem.Allocator) void {
+        allocator.free(self.delim);
     }
-    while (j < command.len and !isDelimEnd(command[j])) : (j += 1) {}
-    return j;
-}
+};
 
-/// The delimiter word of the first heredoc in `command`, or null if there is none.
-pub fn findDelimiter(command: []const u8) ?[]const u8 {
-    if (findOp(command)) |i| {
-        {
-            // found <<, now parse delimiter
-            var j = i + 2;
-            // skip optional - for <<-
-            if (j < command.len and command[j] == '-') j += 1;
-            // skip whitespace
-            while (j < command.len and (command[j] == ' ' or command[j] == '\t')) : (j += 1) {}
-            if (j >= command.len) return null;
-
-            // check for quoted delimiter
-            const quote = command[j];
-            if (quote == '\'' or quote == '"') {
-                j += 1;
-                const start = j;
-                while (j < command.len and command[j] != quote) : (j += 1) {}
-                if (j > start) return command[start..j];
-            } else {
-                // unquoted delimiter - word until whitespace/newline OR an
-                // operator. Stopping only at whitespace absorbed `;` and `|`
-                // into the delimiter, so `cat <<A; echo x` looked for a
-                // delimiter line "A;" that never came.
-                const start = j;
-                while (j < command.len and !isDelimEnd(command[j])) : (j += 1) {}
-                if (j > start) return command[start..j];
-            }
-        }
-    }
-    return null;
-}
-
-/// Detect heredoc operator flags at position `pos` (which points at the first
-/// '<' of a "<<"). Returns whether it is <<- (strip tabs) and whether the
-/// delimiter was quoted (no expansion of the body).
-const Flags = struct { dash: bool, quoted: bool };
-fn flags(command: []const u8, pos: usize) Flags {
+/// Parse the header of the first heredoc in `command`, resolving partial quotes
+/// and backslash escapes in the delimiter word (#168).
+pub fn findHeader(allocator: std.mem.Allocator, command: []const u8) !?Header {
+    const pos = findOp(command) orelse return null;
     var j = pos + 2;
     var dash = false;
     if (j < command.len and command[j] == '-') {
@@ -156,8 +146,42 @@ fn flags(command: []const u8, pos: usize) Flags {
         j += 1;
     }
     while (j < command.len and (command[j] == ' ' or command[j] == '\t')) : (j += 1) {}
-    const quoted = j < command.len and (command[j] == '\'' or command[j] == '"');
-    return .{ .dash = dash, .quoted = quoted };
+    if (j >= command.len or isDelimEnd(command[j])) return null;
+
+    var delim: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer delim.deinit(allocator);
+    var quoted = false;
+    while (j < command.len and !isDelimEnd(command[j])) {
+        const c = command[j];
+        if (c == '\'' or c == '"') {
+            quoted = true;
+            const q = c;
+            j += 1;
+            while (j < command.len and command[j] != q) : (j += 1) {
+                try delim.append(allocator, command[j]);
+            }
+            if (j < command.len) j += 1;
+        } else if (c == '\\' and j + 1 < command.len and !isDelimEnd(command[j + 1])) {
+            quoted = true;
+            j += 1;
+            try delim.append(allocator, command[j]);
+            j += 1;
+        } else {
+            try delim.append(allocator, c);
+            j += 1;
+        }
+    }
+    if (delim.items.len == 0) {
+        delim.deinit(allocator);
+        return null;
+    }
+    return .{
+        .op_pos = pos,
+        .end = j,
+        .delim = try delim.toOwnedSlice(allocator),
+        .dash = dash,
+        .quoted = quoted,
+    };
 }
 
 /// Preprocess heredoc: convert "cmd << DELIM\ncontent\nDELIM" to
@@ -167,13 +191,11 @@ pub fn preprocess(
     allocator: std.mem.Allocator,
     temps: *std.ArrayList([]const u8),
     command: []const u8,
-    delimiter: []const u8,
+    hdr: Header,
 ) ![]const u8 {
-    // Find << position (quote/comment aware — must agree with findDelimiter)
-    const heredoc_pos: usize = findOp(command) orelse return error.InvalidHeredoc;
-    if (heredoc_pos + 2 > command.len) return error.InvalidHeredoc;
-
-    const hd_flags = flags(command, heredoc_pos);
+    defer hdr.deinit(allocator);
+    const delimiter = hdr.delim;
+    const heredoc_pos = hdr.op_pos;
 
     // Get part before <<
     const prefix = command[0..heredoc_pos];
@@ -182,7 +204,7 @@ pub fn preprocess(
     // to the COMMAND, not to the heredoc: `cat <<A >out.txt`, `cat <<A | tr`,
     // `cat <<A && echo`, `cat <<A ; cat <<B`. Dropping this span would silently
     // lose the redirect/pipe.
-    const de = delimEnd(command, heredoc_pos);
+    const de = hdr.end;
     var content_start: usize = de;
     while (content_start < command.len and command[content_start] != '\n') : (content_start += 1) {}
     const line_rest = command[de..content_start];
@@ -202,7 +224,7 @@ pub fn preprocess(
         // For <<- the closing delimiter may be preceded by tabs; otherwise it
         // must match exactly (POSIX: leading tabs stripped only with <<-).
         const raw_line = command[line_start..line_end];
-        const cmp_line = if (hd_flags.dash) std.mem.trimStart(u8, raw_line, "\t") else raw_line;
+        const cmp_line = if (hdr.dash) std.mem.trimStart(u8, raw_line, "\t") else raw_line;
         if (std.mem.eql(u8, cmp_line, delimiter)) {
             // This line is the delimiter - content ends before this line
             content_end = line_start;
@@ -234,7 +256,7 @@ pub fn preprocess(
     // <<- : strip leading tabs from every body line.
     var stripped_owned: ?[]u8 = null;
     defer if (stripped_owned) |s| allocator.free(s);
-    if (hd_flags.dash and content.len > 0) {
+    if (hdr.dash and content.len > 0) {
         var out: std.ArrayListUnmanaged(u8) = .empty;
         errdefer out.deinit(allocator);
         var ls: usize = 0;
@@ -258,7 +280,8 @@ pub fn preprocess(
     // expand-vs-literal choice is encoded in the temp file name ("_e_" vs "_q_")
     // and consumed by applyRedirect in eval.zig.
 
-    const suffix = std.mem.trim(u8, command[suffix_start..], " \t\r\n");
+    // Preserve leading spaces/blank lines belonging to the next heredoc body (#168).
+    const suffix = std.mem.trimEnd(u8, command[suffix_start..], " \t\r\n");
 
     // Write content to a temp file in /tmp, which is world-writable — so the
     // name must be unguessable and the create must not follow a planted
@@ -269,7 +292,7 @@ pub fn preprocess(
     // `.exclusive` (O_EXCL) so the create fails closed on any pre-existing path,
     // symlink included. The mode tag stays right after the prefix so
     // heredocTempMode() can still classify it.
-    const mode_tag: u8 = if (hd_flags.quoted) 'q' else 'e';
+    const mode_tag: u8 = if (hdr.quoted) 'q' else 'e';
     var rnd: [8]u8 = undefined;
     var path_buf: [80]u8 = undefined;
     var file: std.Io.File = undefined;
@@ -294,7 +317,8 @@ pub fn preprocess(
     // transfers to `temps` only once it is recorded there (#153).
     errdefer std.Io.Dir.deleteFileAbsolute(compat.io(), tmp_path) catch {};
     compat.writeAll(file, content) catch return error.WriteError;
-    compat.writeAll(file, "\n") catch return error.WriteError;
+    // An empty heredoc body is 0 bytes, not a spurious newline (#168).
+    if (content.len > 0) compat.writeAll(file, "\n") catch return error.WriteError;
 
     // Record for cleanup when the enclosing executeCommand call returns.
     // If recording fails, unlink the temp file rather than leaving it on disk.
@@ -325,9 +349,9 @@ pub fn preprocess(
     // The suffix may contain further heredocs (cat <<A ...; cat <<B ...).
     // Process them too by recursing on the rewritten command.
     if (need_suffix) {
-        if (findDelimiter(result)) |next_delim| {
+        if (try findHeader(allocator, result)) |next_hdr| {
             defer allocator.free(result);
-            return try preprocess(allocator, temps, result, next_delim);
+            return try preprocess(allocator, temps, result, next_hdr);
         }
     }
 
@@ -335,10 +359,10 @@ pub fn preprocess(
 }
 
 /// Check if heredoc is complete (delimiter found on its own line).
-pub fn complete(command: []const u8, delimiter: []const u8) bool {
-    // Use the same quote/comment-aware operator scanner as preprocess.
-    const pos = findOp(command) orelse return true;
-    const dash = flags(command, pos).dash;
+pub fn complete(command: []const u8, hdr: Header) bool {
+    const delimiter = hdr.delim;
+    const dash = hdr.dash;
+    const pos = hdr.op_pos;
     var i = pos;
     // skip to end of the heredoc header line
     while (i < command.len and command[i] != '\n') : (i += 1) {}
