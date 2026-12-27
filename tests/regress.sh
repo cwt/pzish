@@ -1661,6 +1661,8 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+same_as_bash 'long pipeline allocates and cleans up heap pipe/pid arrays (#149)' \
+    'echo hi | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat'
 same_as_bash 'prefix-assigned variable mutated or unset by callee (#147)' \
     'FOO=old; f() { FOO=new; }; FOO=temp f; echo "FOO=$FOO"; f() { unset FOO; }; FOO=temp f; echo "FOO=$FOO"; g() { BAR=new; }; BAR=temp g; echo "BAR=$BAR"; h() { unset BAZ; }; BAZ=temp h; echo "BAZ=$BAZ"'
 expect 'feat manifest bin override survives stack scope (#145)' 'demo-bin-ok' 0 \

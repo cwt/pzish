@@ -1804,10 +1804,6 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
         pipe_fds.*[1] = -1;
     }
 
-    for (pipes) |*pipe_fds| {
-        pipe_fds.* = try compat.posix.pipe();
-    }
-
     // initialize pids to 0 so we can track which children were forked
     for (pids) |*pid| {
         pid.* = 0;
@@ -1867,6 +1863,12 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
     }
 
+    // Register cleanup before allocating any pipes so a partial pipe() failure
+    // cannot leak the earlier ones (#149).
+    for (pipes) |*pipe_fds| {
+        pipe_fds.* = try compat.posix.pipe();
+    }
+
     // Flush stdout buffer before forking to prevent buffered data from
     // being written to pipes (causing jq parse errors, etc.)
     shell.stdout().flush() catch {};
@@ -1881,16 +1883,17 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             // in-process (builtins), so Ctrl+C/Ctrl+Z reach the whole
             // foreground pipeline group.
             fg_session.setupPipelineStage(if (i == 0) 0 else pids[0]);
-            // Setup pipes first
+            // Setup pipes first. Never unwind into the parent's control flow on
+            // dup2 failure: exit the forked child directly (#149).
             if (i > 0) {
-                try compat.posix.dup2(pipes[i - 1][0], compat.posix.STDIN_FILENO);
+                compat.posix.dup2(pipes[i - 1][0], compat.posix.STDIN_FILENO) catch compat.posix.exit(1);
             }
             if (i < num_commands - 1) {
-                try compat.posix.dup2(pipes[i][1], compat.posix.STDOUT_FILENO);
+                compat.posix.dup2(pipes[i][1], compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
             }
             for (pipes) |pipe_fds| {
-                compat.posix.close(pipe_fds[0]);
-                compat.posix.close(pipe_fds[1]);
+                if (pipe_fds[0] > 2) compat.posix.close(pipe_fds[0]);
+                if (pipe_fds[1] > 2) compat.posix.close(pipe_fds[1]);
             }
 
             // Fast path: simple external command - exec directly without evaluateAst.
@@ -1920,11 +1923,13 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             // Full path for builtins, complex commands, etc. This stage exists
             // to run `child` and nothing else, so `child` — and only `child` —
             // may exec in place.
+            var child_arena = forkChildArena();
+            shell.allocator = child_arena.allocator();
             shell.forked_child = true;
             shell.exec_in_place_node = child;
             const status = evaluateAst(shell, child) catch |err| childStatus(shell, err);
             shell.stdout().flush() catch {};
-            std.process.exit(status);
+            compat.posix.exit(status);
         } else {
             pids[i] = pid;
             // Parent: assign the child to the pipeline's group (both sides
@@ -1934,9 +1939,10 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
     }
 
-    for (pipes) |pipe_fds| {
-        compat.posix.close(pipe_fds[0]);
-        compat.posix.close(pipe_fds[1]);
+    for (pipes) |*pipe_fds| {
+        if (pipe_fds[0] >= 0) compat.posix.close(pipe_fds[0]);
+        if (pipe_fds[1] >= 0) compat.posix.close(pipe_fds[1]);
+        pipe_fds.* = .{ -1, -1 };
     }
 
     // ignore SIGINT in shell while waiting for pipeline (children will receive it)
