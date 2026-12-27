@@ -132,97 +132,124 @@ fn normalModeAction(char: u8) Action {
     };
 }
 
+/// Read up to `buf.len` bytes from a nonblocking tty, waiting briefly for
+/// the rest of an escape sequence to arrive (SSH/tmux split CSI sequences).
+fn readEscBytes(fd: posix.fd_t, buf: []u8, wait_ms: i32) usize {
+    var total: usize = 0;
+    while (total < buf.len) {
+        if (wait_ms >= 0) {
+            var pfd = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
+            const pr = compat.posix.pollRaw(&pfd, if (total == 0) wait_ms else 0);
+            if (pr <= 0) break;
+        }
+        const rc = std.posix.system.read(fd, buf[total..].ptr, buf.len - total);
+        if (rc <= 0) break;
+        // EINTR/EAGAIN: retry only within the budget of short polls.
+        total += @intCast(rc);
+        if (total == 0) break;
+    }
+    return total;
+}
+
 pub fn escapeSequenceAction(self: *Shell) !Action {
     const stdin_fd = posix.STDIN_FILENO;
-    var temp_buf: [2]u8 = undefined;
-
-    // Set non-blocking temporarily via the target's fcntl constants.
-    const nonblock: usize = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
 
     const flags_raw = std.posix.system.fcntl(stdin_fd, posix.F.GETFL, @as(usize, 0));
-    const flags: usize = if (@TypeOf(flags_raw) == c_int) @intCast(flags_raw) else flags_raw;
+    if (flags_raw < 0) return .none;
+    const flags: usize = @intCast(flags_raw);
+    const nonblock: usize = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
     _ = std.posix.system.fcntl(stdin_fd, posix.F.SETFL, flags | nonblock);
     defer _ = std.posix.system.fcntl(stdin_fd, posix.F.SETFL, flags);
 
-    // Try to read - if nothing there (EAGAIN), it's just ESC
-    const result = std.posix.system.read(stdin_fd, &temp_buf, temp_buf.len);
-    if (result <= 0) {
-        // Bare Esc. In reverse-i-search this MUST cancel the search — the
-        // search_mode check in readNextAction sits after the \x1b interception,
-        // so getSearchModeAction never sees Esc. Returning set_mode=.normal here
-        // would flip vim_mode while leaving search_mode set, and every following
-        // key would still route to the search handler (stuck-in-search loop).
-        if (self.search_mode) return .{ .exit_search_mode = false };
-        return .{ .vim_mode = .{ .set_mode = .normal } };
-    }
-    const bytes_read: usize = @intCast(result);
-
-    if (temp_buf[0] != '[') {
-        // Alt+key: look up in keybindings table
-        if (self.keybindings.lookupAlt(temp_buf[0])) |action| return action;
+    // Short poll so a split CSI sequence (`\x1b` then `[A`) assembles before
+    // deciding it is a bare Esc, while a true Esc returns promptly (#163).
+    var first: [1]u8 = undefined;
+    const n = readEscBytes(stdin_fd, &first, 20);
+    if (n == 0) {
         if (self.search_mode) return .{ .exit_search_mode = false };
         return .{ .vim_mode = .{ .set_mode = .normal } };
     }
 
-    // Need at least 2 bytes for a valid escape sequence
-    // If incomplete, treat as just ESC (vim normal mode)
-    if (bytes_read < 2) {
-        if (self.search_mode) return .{ .exit_search_mode = false };
-        return .{ .vim_mode = .{ .set_mode = .normal } };
+    if (first[0] == '[') return try handleCsiSequence(stdin_fd);
+    if (first[0] == 'O') {
+        // SS3 sequences (application cursor keys): ESC O A/B/C/D/H/F.
+        var second: [1]u8 = undefined;
+        if (readEscBytes(stdin_fd, &second, 20) == 0) return .none;
+        return switch (second[0]) {
+            'A' => .{ .history_nav = .up },
+            'B' => .{ .history_nav = .down },
+            'C' => .{ .move_cursor = .{ .relative = 1 } },
+            'D' => .{ .move_cursor = .{ .relative = -1 } },
+            'H' => .{ .move_cursor = .to_line_start },
+            'F' => .{ .move_cursor = .to_line_end },
+            else => .none,
+        };
     }
 
-    const cmd_byte = temp_buf[1];
+    // Alt+key: the single byte after ESC was read without discarding anything.
+    if (self.keybindings.lookupAlt(first[0])) |action| return action;
+    if (self.search_mode) return .{ .exit_search_mode = false };
+    return .{ .vim_mode = .{ .set_mode = .normal } };
+}
 
-    return switch (cmd_byte) {
-        'A' => .{ .history_nav = .up }, // Up arrow
-        'B' => .{ .history_nav = .down }, // Down arrow
-        'C' => .{ .move_cursor = .{ .relative = 1 } }, // Right arrow
-        'D' => .{ .move_cursor = .{ .relative = -1 } }, // Left arrow
-        'Z' => .{ .cycle_complete = .backward }, // Shift+Tab
-        'H' => .{ .move_cursor = .to_line_start }, // Home key
-        'F' => .{ .move_cursor = .to_line_end }, // End key
-        '1' => try handleExtendedEscapeSequence(stdin_fd, flags), // Ctrl+arrows, Home, End
-        '2' => try handleBracketedPaste(stdin_fd, flags), // Bracketed paste
-        '3' => try readTildeSequence(stdin_fd, flags, .{ .delete = .char_under_cursor }), // Delete key
-        '4' => try readTildeSequence(stdin_fd, flags, .{ .move_cursor = .to_line_end }), // End key
-        '7' => try readTildeSequence(stdin_fd, flags, .{ .move_cursor = .to_line_start }), // Home key
-        '8' => try readTildeSequence(stdin_fd, flags, .{ .move_cursor = .to_line_end }), // End key
-        '?' => {
-            consumeEscapeSequence(stdin_fd);
-            return .none;
-        }, // DA response, consume and ignore
-        else => .none,
+fn handleCsiSequence(stdin_fd: posix.fd_t) !Action {
+    var cmd: [1]u8 = undefined;
+    if (readEscBytes(stdin_fd, &cmd, 20) == 0) return .none;
+    return switch (cmd[0]) {
+        'A' => .{ .history_nav = .up },
+        'B' => .{ .history_nav = .down },
+        'C' => .{ .move_cursor = .{ .relative = 1 } },
+        'D' => .{ .move_cursor = .{ .relative = -1 } },
+        'Z' => .{ .cycle_complete = .backward },
+        'H', 'F' => .{ .move_cursor = if (cmd[0] == 'H') .to_line_start else .to_line_end },
+        '1' => try handleExtendedEscapeSequence(stdin_fd),
+        '2' => try handleBracketedPaste(stdin_fd),
+        '3' => readTildeSequence(stdin_fd, .{ .delete = .char_under_cursor }),
+        '4', '8' => readTildeSequence(stdin_fd, .{ .move_cursor = .to_line_end }),
+        '5' => readTildeSequence(stdin_fd, .none),
+        '6' => readTildeSequence(stdin_fd, .none),
+        '7' => readTildeSequence(stdin_fd, .{ .move_cursor = .to_line_start }),
+        '?' => blk: {
+            consumeEscapeSequence(stdin_fd, null);
+            break :blk .none;
+        },
+        else => blk: {
+            // Unknown CSI (ESC[5~, mouse ESC[<...M, ...): drain to a
+            // terminator so stray bytes never land in the prompt (#163).
+            consumeEscapeSequence(stdin_fd, cmd[0]);
+            break :blk .none;
+        },
     };
 }
 
-/// consume remaining bytes of an escape sequence until terminator (letter or ~)
-fn consumeEscapeSequence(stdin_fd: posix.fd_t) void {
+/// Drain remaining bytes of an unknown escape sequence up to a terminator.
+fn consumeEscapeSequence(stdin_fd: posix.fd_t, first: ?u8) void {
     var buf: [1]u8 = undefined;
     var iterations: u8 = 0;
+    if (first) |f| {
+        if ((f >= 'A' and f <= 'Z') or (f >= 'a' and f <= 'z') or f == '~') return;
+    }
     while (iterations < 32) : (iterations += 1) {
-        const n = std.posix.system.read(stdin_fd, &buf, 1);
-        if (n <= 0) break;
+        if (readEscBytes(stdin_fd, &buf, 0) == 0) break;
         const c = buf[0];
-        // escape sequences end with a letter or ~
         if ((c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z') or c == '~') break;
     }
 }
 
-fn readTildeSequence(stdin_fd: posix.fd_t, flags: usize, action: Action) !Action {
+fn readTildeSequence(stdin_fd: posix.fd_t, action: Action) Action {
     var buf: [1]u8 = undefined;
-    const result = std.posix.system.read(stdin_fd, &buf, 1);
-    if (result <= 0) return .none;
+    if (readEscBytes(stdin_fd, &buf, 20) == 0) return .none;
     if (buf[0] == '~') return action;
-    _ = flags;
+    // Consume any remaining digits before '~'.
+    consumeEscapeSequence(stdin_fd, buf[0]);
     return .none;
 }
 
-fn handleExtendedEscapeSequence(stdin_fd: posix.fd_t, flags: usize) !Action {
+fn handleExtendedEscapeSequence(stdin_fd: posix.fd_t) !Action {
     var temp_buf: [1]u8 = undefined;
-    _ = flags;
 
     // Read the next character (semicolon or tilde)
-    var result = std.posix.system.read(stdin_fd, &temp_buf, 1);
+    var result: usize = readEscBytes(stdin_fd, &temp_buf, 20);
     if (result <= 0) return .none;
 
     const semicolon = temp_buf[0];
@@ -237,23 +264,18 @@ fn handleExtendedEscapeSequence(stdin_fd: posix.fd_t, flags: usize) !Action {
         // Not a modifier sequence — could be ESC[15~ (F5) etc.
         // Consume until we hit a letter or ~ to drain the sequence
         if (semicolon >= '0' and semicolon <= '9') {
-            while (true) {
-                result = std.posix.system.read(stdin_fd, &temp_buf, 1);
-                if (result <= 0) break;
-                if (temp_buf[0] == '~' or (temp_buf[0] >= 'A' and temp_buf[0] <= 'Z')) break;
-                if (temp_buf[0] >= 'a' and temp_buf[0] <= 'z') break;
-            }
+            consumeEscapeSequence(stdin_fd, semicolon);
         }
         return .none;
     }
 
     // read modifier: 2=Shift, 3=Alt, 5=Ctrl, 6=Ctrl+Shift, etc.
-    result = std.posix.system.read(stdin_fd, &temp_buf, 1);
+    result = readEscBytes(stdin_fd, &temp_buf, 20);
     if (result <= 0) return .none;
     const modifier = temp_buf[0];
 
     // read direction key (always consume to prevent stray bytes)
-    result = std.posix.system.read(stdin_fd, &temp_buf, 1);
+    result = readEscBytes(stdin_fd, &temp_buf, 20);
     if (result <= 0) return .none;
 
     if (modifier == '5' or modifier == '6') {
@@ -289,14 +311,13 @@ fn handleExtendedEscapeSequence(stdin_fd: posix.fd_t, flags: usize) !Action {
     }
 }
 
-fn handleBracketedPaste(stdin_fd: posix.fd_t, flags: usize) !Action {
-    _ = flags;
+fn handleBracketedPaste(stdin_fd: posix.fd_t) !Action {
 
     // Sequence is ESC[200~ or ESC[201~
     // We've already read ESC[2, now read the rest: '0', '0'/'1', '~'
 
     var buf: [3]u8 = undefined;
-    const result = std.posix.system.read(stdin_fd, &buf, 3);
+    const result = readEscBytes(stdin_fd, &buf, 20);
     if (result < 3) return .none;
 
     // First char should be '0'

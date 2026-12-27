@@ -1202,6 +1202,24 @@ def _(sh):
     expect_soon(sh, "VR:az")
 
 
+@test("SS3 arrows, fast Alt+key, and unknown CSI sequences do not leak (#163)")
+def _(sh):
+    sh.read()
+    # SS3 Up arrow (ESC O A) followed by Enter must recall the previous command.
+    sh.sendline("echo ss3_marker")
+    expect_soon(sh, "ss3_marker")
+    sh.send("\x1bOA")
+    sh.read(quiet_for=0.15, timeout=2.0)
+    sh.send("\n")
+    expect_soon(sh, "ss3_marker")
+    # Unknown CSI must be drained, not dumped as "5~" into the prompt.
+    sh.send("\x1b[5~echo after_csi")
+    sh.read(quiet_for=0.2, timeout=2.0)
+    sh.send("\n")
+    expect_soon(sh, "after_csi")
+    assert "5~" not in sh.buf, f"unknown CSI leaked into prompt: {sh.buf[-300:]!r}"
+
+
 @test("UTF-8 tab completion common prefix does not split multibyte char")
 def _(sh):
     sh.sendline("mkdir -p ~/utab && touch ~/utab/p_ก ~/utab/p_ข && cd ~/utab")
