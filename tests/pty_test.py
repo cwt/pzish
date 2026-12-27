@@ -1724,6 +1724,9 @@ printf '%s\\n' '{"t":"done"}'
 
 @test("slow run frame does not freeze the prompt (pidfd tool child)")
 def _(sh):
+    if not sys.platform.startswith("linux"):
+        print("        (pidfd_open is Linux-only — skipping)")
+        return
     # The tool child is a pollable pidfd in the input loop, so a slow `run`
     # (sleep 2) must leave the prompt live: a command typed DURING the tool
     # run must produce output BEFORE the tool's completion say. On the old
