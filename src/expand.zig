@@ -422,13 +422,13 @@ pub fn subscriptIndex(sh: *Shell, arr_name: []const u8, index_str: []const u8) !
 }
 
 fn getVarValue(sh: *Shell, key: []const u8) ?[]const u8 {
-    return sh.variables.get(key);
+    return sh.variables.get(key) orelse sh.dynamicSpecial(key);
 }
 
 /// Scalar value of a name: shell variables first, then element 0 of an array
 /// (bash expands bare `$arr`, `${arr}`, and `${#arr}` from `arr[0]`).
 fn scalarValue(sh: *Shell, key: []const u8) ?[]const u8 {
-    return sh.variables.get(key) orelse sh.getArrayElement(key, 0);
+    return sh.variables.get(key) orelse sh.getArrayElement(key, 0) orelse sh.dynamicSpecial(key);
 }
 
 /// Expand every `$`/backtick construct in `input`, allocating the result.

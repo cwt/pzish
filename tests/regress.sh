@@ -1661,6 +1661,12 @@ eq_ok' \
     '[[ "a" == [[:alpha:]] ]] && echo a; [[ "ก" == [[:alpha:]] ]] && echo th; [[ ":" == [[:alpha:]] ]] || echo no_colon; [[ "É" == [[:upper:]] ]] && echo up; [[ "é" == [[:lower:]] ]] && echo lo; [[ "5" == [[:digit:]] ]] && echo dig; [[ "a" == [![:digit:]] ]] && echo ndig; [[ "中" == [[:alnum:]] ]] && echo cjk; [[ "_" == [[:word:]] ]] && echo w; [[ "　" == [[:space:]] ]] && echo sp; [[ "。" == [[:punct:]] ]] && echo pu; case "ก" in [[:alpha:]]) echo case_ok;; esac; [[ "กข12" =~ ^[[:alpha:]]+[[:digit:]]+$ ]] && echo re_ok; [[ "a" == [[=a=]] && "a" == [[.a.]] ]] && echo eq_ok'
 
 # --- filed bug regressions ---
+expect 'dynamic special vars, CLI option flags, let/typeset/umask/ulimit (#183)' 'ok' 0 \
+    "'$ZISH' -c 'echo \$LINENO; echo \$LINENO; echo \$((SHLVL > 0)); echo \$((RANDOM >= 0 && RANDOM < 32768))' | grep -qx '1' || exit 1;
+'$ZISH' -e -c 'false; echo no' >/dev/null 2>&1; [ \$? -eq 1 ] || exit 1;
+'$ZISH' -l --bogus 2>&1 | grep -q -- '--bogus' || exit 1;
+'$ZISH' -n -c 'echo no' | grep -q . && exit 1 || true;
+'$ZISH' -c 'let 0; echo \$?; let 1; echo \$?; umask 077; umask; typeset x=5; echo \$x; ulimit -n >/dev/null; echo \$?' | tr '\n' '|' | grep -qx '1|0|0077|5|0|' && echo ok"
 same_as_bash 'signal trap bitmask, KILL/STOP uncatchable, trap - INT (#161)' \
     "trap '' KILL; echo k=\$?; trap 'echo U1' USR1; trap 'echo U2' USR2; kill -USR1 \$\$; kill -USR2 \$\$; sleep 0.1; trap - INT; echo rc=\$?"
 same_as_bash 'quoted assignment word, escaped keywords, CRLF, keywords in for/case/test (#179)' \

@@ -1,5 +1,6 @@
 // builtins.zig - all shell builtin commands
 const std = @import("std");
+const builtin = @import("builtin");
 const Shell = @import("Shell.zig");
 const argv_mod = @import("argv.zig");
 const lexer = @import("lexer.zig");
@@ -100,6 +101,10 @@ pub const table = [_]Builtin{
     .{ .name = "unset", .run = withArgs(unset) },
     .{ .name = "local", .run = withArgs(local) },
     .{ .name = "declare", .run = withArgs(local) },
+    .{ .name = "typeset", .run = withArgs(local) },
+    .{ .name = "let", .run = withArgs(letBuiltin) },
+    .{ .name = "umask", .run = withArgs(umaskBuiltin) },
+    .{ .name = "ulimit", .run = withArgs(ulimitBuiltin) },
     .{ .name = "readonly", .run = withArgs(readonly) },
     .{ .name = "set", .run = withArgs(set) },
     .{ .name = "shopt", .run = withArgs(shopt) },
@@ -3311,6 +3316,71 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
 }
 
 // ============ shell control ============
+
+/// `let expr...` — evaluate each argument as arithmetic; status 1 if any is 0.
+fn letBuiltin(shell: *Shell, args: []const []const u8) !u8 {
+    const arith = @import("arith.zig");
+    var status: u8 = 0;
+    for (args[1..]) |expr| {
+        const v = arith.evaluateArithSource(shell, expr) catch {
+            try shell.stderr().print("let: {s}: arithmetic error\n", .{expr});
+            return 1;
+        };
+        if (v == 0) status = 1;
+    }
+    return status;
+}
+
+const libc_umask = @extern(*const fn (u32) callconv(.c) u32, .{ .name = "umask" });
+const RLimit = extern struct { cur: u64, max: u64 };
+const libc_getrlimit = @extern(*const fn (c_int, *RLimit) callconv(.c) c_int, .{ .name = "getrlimit" });
+const libc_setrlimit = @extern(*const fn (c_int, *const RLimit) callconv(.c) c_int, .{ .name = "setrlimit" });
+
+/// `umask [mode]` — print or set the process file-creation mask (#183).
+fn umaskBuiltin(shell: *Shell, args: []const []const u8) !u8 {
+    if (args.len > 1) {
+        const mode = std.fmt.parseInt(u32, args[1], 8) catch {
+            try shell.stderr().print("umask: {s}: invalid octal mode\n", .{args[1]});
+            return 1;
+        };
+        _ = libc_umask(mode & 0o777);
+        return 0;
+    }
+    const old = libc_umask(0);
+    _ = libc_umask(old);
+    var buf: [16]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{o:0>4}", .{old & 0o777}) catch "0000";
+    try shell.stdout().print("{s}\n", .{s});
+    return 0;
+}
+
+/// `ulimit [-n] [N]` — get/set the open-file descriptor limit (#183).
+fn ulimitBuiltin(shell: *Shell, args: []const []const u8) !u8 {
+    const RLIMIT_NOFILE = if (builtin.os.tag.isDarwin()) 4 else 7;
+    var lim: RLimit = undefined;
+    if (libc_getrlimit(RLIMIT_NOFILE, &lim) != 0) {
+        try shell.stderr().writeAll("ulimit: cannot query resource limit\n");
+        return 1;
+    }
+    if (args.len > 1 and !std.mem.eql(u8, args[1], "-n")) {
+        try shell.stderr().print("ulimit: unsupported option: {s}\n", .{args[1]});
+        return 1;
+    }
+    if (args.len > 2) {
+        const n = std.fmt.parseInt(u64, args[2], 10) catch {
+            try shell.stderr().print("ulimit: {s}: invalid number\n", .{args[2]});
+            return 1;
+        };
+        lim.cur = n;
+        if (libc_setrlimit(RLIMIT_NOFILE, &lim) != 0) {
+            try shell.stderr().writeAll("ulimit: cannot set resource limit\n");
+            return 1;
+        }
+        return 0;
+    }
+    try shell.stdout().print("{d}\n", .{lim.cur});
+    return 0;
+}
 
 fn exit(shell: *Shell, args: []const []const u8) !u8 {
     var arg_idx: usize = 1;

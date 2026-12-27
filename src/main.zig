@@ -10,6 +10,7 @@ const compat = @import("compat.zig");
 const trace = @import("trace.zig");
 const session = @import("session.zig");
 const unicode = @import("unicode.zig");
+const eval_mod = @import("eval.zig");
 
 pub fn main(init: std.process.Init) void {
     compat.setIo(init.io);
@@ -25,11 +26,13 @@ pub fn main(init: std.process.Init) void {
     // leak check, which reports anything still held.
     defer allocator.free(argv);
 
-    const res = cli.parse(&params, argv) catch |err| {
+    var bad_arg: ?[]const u8 = null;
+    const res = cli.parse(&params, argv, &bad_arg) catch |err| {
         var eb: [256]u8 = undefined;
+        const arg = bad_arg orelse firstOptionLikeArg(argv);
         const msg = switch (err) {
-            error.MissingValue => std.fmt.bufPrint(&eb, "pzish: option requires an argument: {s}\n", .{firstOptionLikeArg(argv)}) catch "pzish: bad arguments\n",
-            else => std.fmt.bufPrint(&eb, "pzish: unrecognized option: {s}\n", .{firstOptionLikeArg(argv)}) catch "pzish: bad arguments\n",
+            error.MissingValue => std.fmt.bufPrint(&eb, "pzish: option requires an argument: {s}\n", .{arg}) catch "pzish: bad arguments\n",
+            else => std.fmt.bufPrint(&eb, "pzish: unrecognized option: {s}\n", .{arg}) catch "pzish: bad arguments\n",
         };
         compat.writeAll(.stderr(), msg) catch {};
         std.process.exit(2);
@@ -219,7 +222,7 @@ pub fn main(init: std.process.Init) void {
     const stderr_is_tty = compat.posix.isatty(compat.posix.STDERR_FILENO);
     const is_interactive = res.isSet("i") or
         (!command_mode and res.positionals.len == 0 and stdin_is_tty and stderr_is_tty);
-    const load_config = is_interactive or res.isSet("login");
+    const load_config = (is_interactive or res.isSet("login")) and !res.isSet("norc");
 
     // initialize shell (load config for interactive or login mode)
     const shell_instance = (if (load_config)
@@ -244,12 +247,48 @@ pub fn main(init: std.process.Init) void {
             };
     }
 
+    // Standard bash startup options (#183).
+    if (res.isSet("e")) shell_instance.opt_errexit = true;
+    if (res.isSet("u")) shell_instance.opt_nounset = true;
+    if (res.isSet("x")) shell_instance.opt_xtrace = true;
+    if (res.isSet("f")) shell_instance.opt_noglob = true;
+    if (res.isSet("C")) {
+        shell_instance.opt_noclobber = true;
+        eval_mod.setNoclobber(true);
+    }
+    if (res.value("o")) |name| {
+        if (!eval_mod.setOption(shell_instance, name, true)) {
+            compat.writeAll(.stderr(), "pzish: invalid option name\n") catch {};
+            std.process.exit(2);
+        }
+    }
+
+    if (res.isSet("n")) {
+        // Syntax-check only: parse command string or stdin without executing.
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(allocator);
+        if (command_mode) {
+            buf.appendSlice(allocator, res.positionals[0]) catch std.process.exit(1);
+        } else {
+            var tmp: [4096]u8 = undefined;
+            while (true) {
+                const n = compat.readAll(std.Io.File.stdin(), &tmp) catch std.process.exit(1);
+                if (n == 0) break;
+                buf.appendSlice(allocator, tmp[0..n]) catch std.process.exit(1);
+            }
+        }
+        var p = @import("parser.zig").Parser.init(buf.items, allocator) catch std.process.exit(2);
+        defer p.deinit();
+        _ = p.parse() catch std.process.exit(2);
+        std.process.exit(0);
+    }
+
     if (command_mode) {
         // The first operand is the command; $0 is the next one when present,
         // $1.. are the rest.
         const command = res.positionals[0];
         const rest = res.positionals[1..];
-        const name: ?[]const u8 = if (rest.len > 0) rest[0] else "bash";
+        const name: ?[]const u8 = if (rest.len > 0) rest[0] else argv[0];
         const args: []const []const u8 = if (rest.len > 0) rest[1..] else &.{};
         shell_instance.setPositionals(name, args);
         const exit_code = shell_instance.executeCommand(command) catch |err| {
@@ -282,10 +321,22 @@ pub fn main(init: std.process.Init) void {
 
 const params = [_]cli.Flag{
     .{ .short = 'h', .long = "help", .help = "Display this help and exit." },
-    .{ .short = 'v', .long = "version", .help = "Print version and exit." },
+    .{ .long = "version", .help = "Print version and exit." },
+    .{ .short = 'v', .help = "Verbose input echo (accepted for bash compatibility)." },
     .{ .long = "json", .help = "Machine-readable output (with --version)." },
     .{ .short = 'l', .long = "login", .help = "Start as a login shell." },
     .{ .short = 'i', .long = "interactive", .help = "Force interactive mode even without a terminal." },
+    .{ .short = 'e', .long = "errexit", .help = "Exit on simple command failure." },
+    .{ .short = 'u', .long = "nounset", .help = "Treat unset parameters as an error." },
+    .{ .short = 'x', .long = "xtrace", .help = "Print commands as they execute." },
+    .{ .short = 'f', .long = "noglob", .help = "Disable pathname expansion." },
+    .{ .short = 'C', .long = "noclobber", .help = "Do not overwrite existing files via >." },
+    .{ .short = 'o', .help = "Enable shell option NAME.", .takes_value = true, .value_name = "NAME" },
+    .{ .short = 's', .help = "Read commands from standard input." },
+    .{ .short = 'n', .help = "Parse commands without executing them." },
+    .{ .long = "norc", .help = "Do not load ~/.pzishrc or ~/.zishrc." },
+    .{ .long = "noprofile", .help = "Do not load profile files." },
+    .{ .long = "rcfile", .help = "Load FILE instead of the default rc file.", .takes_value = true, .value_name = "FILE" },
     .{ .short = 'd', .long = "debug-log-file", .help = "File to write debug info to.", .takes_value = true, .value_name = "FILE" },
     // Boolean, as POSIX and bash define it: `-c` switches on command mode and
     // the command string is the first *operand*, so options may follow it.

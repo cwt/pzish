@@ -392,6 +392,8 @@ terminal_width: usize = 80,
 /// parent's pid inside subshells and forked children, so it must not be a
 /// live getpid() (which would name the child).
 shell_pid: posix.pid_t = 0,
+start_time: i64 = 0,
+special_buf: [32]u8 = undefined,
 terminal_height: usize = 24,
 last_resize_time: i64 = 0,
 
@@ -431,6 +433,7 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
     shell.* = .{
         .allocator = allocator,
         .shell_pid = posix.getpid(),
+        .start_time = compat.timestamp(),
         .running = false,
         .history = history,
         .vim_mode = .insert,
@@ -533,14 +536,7 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
             }
         }.put;
         init_var(shell, "IFS", " \t\n");
-        init_var(shell, "LINENO", "1");
         init_var(shell, "OPTIND", "1");
-        init_var(shell, "SECONDS", "0");
-        var rnd: [2]u8 = undefined;
-        compat.posix.randomBytes(&rnd);
-        var rbuf: [8]u8 = undefined;
-        const rstr = std.fmt.bufPrint(&rbuf, "{d}", .{@as(u16, @bitCast(rnd)) % 32768}) catch "0";
-        init_var(shell, "RANDOM", rstr);
     }
 
     // don't enable raw mode here - will be enabled by run() for interactive mode
@@ -979,7 +975,13 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
 
     const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), script_path, self.allocator, .limited(1024 * 1024)) catch |err| {
         std.debug.print("pzish: cannot read script '{s}': {}\n", .{ script_path, err });
-        std.process.exit(1);
+        // bash: missing script -> 127, unreadable/directory -> 126 (#183).
+        const code: u8 = switch (err) {
+            error.FileNotFound, error.NameTooLong => 127,
+            error.AccessDenied, error.IsDir, error.NotDir => 126,
+            else => 1,
+        };
+        std.process.exit(code);
     };
     defer self.allocator.free(content);
 
@@ -987,7 +989,8 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
     // into the parser reports a syntax error for something that was never
     // shell syntax at all. bash refuses these with 126 after sampling the
     // first 80 bytes — the same sample size, so the same files are refused.
-    if (std.mem.indexOfScalar(u8, content[0..@min(content.len, 80)], 0) != null) {
+    const sample_end = std.mem.indexOfScalar(u8, content[0..@min(content.len, 80)], '\n') orelse @min(content.len, 80);
+    if (std.mem.indexOfScalar(u8, content[0..sample_end], 0) != null) {
         std.debug.print("pzish: {s}: cannot execute binary file\n", .{script_path});
         std.process.exit(126);
     }
@@ -2051,6 +2054,43 @@ fn expandVars(self: *Shell, input: []const u8, tilde: bool) !ExpandResult {
     }
     const expanded = try expand.allocOpt(self, input, tilde);
     return .{ .slice = expanded, .owned = true };
+}
+
+/// Dynamic bash special variables, evaluated on lookup (#183).
+/// Returns a slice into `self.special_buf`, valid until the next lookup.
+pub fn dynamicSpecial(self: *Shell, key: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, key, "RANDOM")) {
+        var rnd: [2]u8 = undefined;
+        compat.posix.randomBytes(&rnd);
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{@as(u16, @bitCast(rnd)) % 32768}) catch null;
+    }
+    if (std.mem.eql(u8, key, "SECONDS")) {
+        const elapsed = @max(0, compat.timestamp() - self.start_time);
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{elapsed}) catch null;
+    }
+    if (std.mem.eql(u8, key, "LINENO")) {
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{@max(1, self.current_cmd_line)}) catch null;
+    }
+    if (std.mem.eql(u8, key, "BASHPID")) {
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getpid()}) catch null;
+    }
+    if (std.mem.eql(u8, key, "PPID")) {
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getppid()}) catch null;
+    }
+    if (std.mem.eql(u8, key, "UID")) {
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getuid()}) catch null;
+    }
+    if (std.mem.eql(u8, key, "EUID")) {
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.geteuid()}) catch null;
+    }
+    if (std.mem.eql(u8, key, "SHLVL")) {
+        const parent = std.fmt.parseInt(u32, posix.getenv("SHLVL") orelse "0", 10) catch 0;
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{parent + 1}) catch null;
+    }
+    if (std.mem.eql(u8, key, "EPOCHSECONDS")) {
+        return std.fmt.bufPrint(&self.special_buf, "{d}", .{@max(0, compat.timestamp())}) catch null;
+    }
+    return null;
 }
 
 pub fn expandVariablesZ(self: *Shell, input: []const u8) !ExpandResult {

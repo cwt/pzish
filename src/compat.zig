@@ -781,8 +781,16 @@ pub const posix = struct {
         return getpgid(pid);
     }
 
+    pub fn getuid() std.posix.uid_t {
+        return system.getuid();
+    }
+
     pub fn geteuid() std.posix.uid_t {
         return system.geteuid();
+    }
+
+    pub fn getppid() std.posix.pid_t {
+        return std.c.getppid();
     }
 
     pub fn getegid() std.posix.gid_t {

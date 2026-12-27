@@ -4607,6 +4607,15 @@ fn statPosix(path: []const u8) ?compat.posix.FileStat {
     return compat.posix.statPath(pathz, true);
 }
 
+/// Set a `-o NAME` shell option at startup (#183).
+pub fn setOption(shell: *Shell, name: []const u8, enable: bool) bool {
+    if (std.mem.eql(u8, name, "errexit")) shell.opt_errexit = enable else if (std.mem.eql(u8, name, "nounset")) shell.opt_nounset = enable else if (std.mem.eql(u8, name, "xtrace")) shell.opt_xtrace = enable else if (std.mem.eql(u8, name, "noglob")) shell.opt_noglob = enable else if (std.mem.eql(u8, name, "pipefail")) shell.opt_pipefail = enable else if (std.mem.eql(u8, name, "noclobber")) {
+        shell.opt_noclobber = enable;
+        setNoclobber(enable);
+    } else return false;
+    return true;
+}
+
 pub fn isShellOption(shell: *Shell, name: []const u8) bool {
     if (std.mem.eql(u8, name, "errexit")) return shell.opt_errexit;
     if (std.mem.eql(u8, name, "nounset")) return shell.opt_nounset;
