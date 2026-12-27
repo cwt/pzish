@@ -1285,6 +1285,16 @@ def _(sh):
         shutil.rmtree(d, ignore_errors=True)
 
 
+@test("mid-line directory completion does not slice past cmd (#159)")
+def _(sh):
+    sh.send("ls src bar")
+    for _ in range(4):
+        sh.send("\x1b[D")
+    sh.send("\t")
+    out = sh.read(quiet_for=0.3, timeout=3.0)
+    assert "panic" not in out, f"OOB slice on mid-line completion: {out[-300:]!r}"
+
+
 @test("multi-cell Thai clusters do not overflow display width (#156)")
 def _(sh):
     sh.send("echo เกาะเกราะกๆๆๆ")

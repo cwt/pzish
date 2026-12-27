@@ -179,7 +179,7 @@ fn escapeForShell(allocator: std.mem.Allocator, input: []const u8) ![]const u8 {
 pub fn handleTabCompletion(self: *Shell) !void {
     if (self.edit_buf.len == 0) return;
 
-    const cmd = self.edit_buf.slice();
+    var cmd = self.edit_buf.slice();
     const word_result = extractWordAtCursor(cmd, self.edit_buf.cursor) orelse return;
     const word = word_result.word;
     const word_end = word_result.end;
@@ -330,9 +330,12 @@ pub fn handleTabCompletion(self: *Shell) !void {
 
         // Only match: insert / and descend into the directory
         self.edit_buf.cursor = @intCast(word_end);
-        _ = self.edit_buf.insertSlice("/");
-        effective_word_end = word_end + 1;
-        inserted_slash = true;
+        if (self.edit_buf.insertSlice("/") == 1) {
+            effective_word_end = word_end + 1;
+            inserted_slash = true;
+            // edit_buf grew by one byte; `cmd` still has the old length (#159)
+            cmd = self.edit_buf.slice();
+        }
         self.completion.skip_next_slash = true;
 
         if (word.len + 1 < expanded_word_buf.len) {
