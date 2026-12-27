@@ -390,16 +390,20 @@ pub fn initNonInteractive(allocator: std.mem.Allocator) !*Shell {
 
 fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
     const shell = try allocator.create(Shell);
+    errdefer allocator.destroy(shell);
 
     // only load history for interactive mode
     const history = if (load_config)
         hist.History.init(allocator, null) catch null
     else
         null;
+    errdefer if (history) |h| h.deinit();
 
     const search_buffer = try allocator.alloc(u8, 256); // search queries are usually short
+    errdefer allocator.free(search_buffer);
 
     const writer_buffer = try allocator.alloc(u8, types.MAX_COMMAND_LENGTH + types.MAX_PROMPT_LENGTH);
+    errdefer allocator.free(writer_buffer);
 
     shell.* = .{
         .allocator = allocator,
@@ -618,7 +622,14 @@ pub fn deinit(self: *Shell) void {
     self.local_scopes.deinit(self.allocator);
     for (self.heredoc_temps.items) |p| self.allocator.free(p);
     self.heredoc_temps.deinit(self.allocator);
-    for (self.proc_subst_paths) |p| if (p) |z| self.allocator.free(z);
+    for (self.proc_subst_fds, 0..) |fd, i| {
+        if (fd >= 0) compat.posix.close(fd);
+        if (self.proc_subst_paths[i]) |p| {
+            std.Io.Dir.deleteFileAbsolute(compat.io(), p[0 .. p.len - 1]) catch {};
+            self.allocator.free(p);
+        }
+    }
+    if (self.log_file) |file| file.close(compat.io());
     builtins.deinitDirStack(self.allocator);
 
     // Null out global pointer BEFORE freeing — prevents signal handler
@@ -773,10 +784,15 @@ fn searchPath(self: *Shell, cmd_name: []const u8) ?[]const u8 {
 
         // found it - cache and return
         const key_copy = self.allocator.dupe(u8, cmd_name) catch return null;
-        errdefer self.allocator.free(key_copy);
-        const path_copy = self.allocator.dupe(u8, full_path) catch return null;
-        errdefer self.allocator.free(path_copy);
-        self.path_cache.put(key_copy, .{ .path = path_copy, .hits = 0 }) catch return null;
+        const path_copy = self.allocator.dupe(u8, full_path) catch {
+            self.allocator.free(key_copy);
+            return null;
+        };
+        self.path_cache.put(key_copy, .{ .path = path_copy, .hits = 0 }) catch {
+            self.allocator.free(key_copy);
+            self.allocator.free(path_copy);
+            return null;
+        };
 
         return path_copy;
     }
@@ -906,17 +922,11 @@ pub fn optionFlags(self: *Shell, buf: *[16]u8) []const u8 {
 /// excluded. `-c`, a script file and the POSIX ENOEXEC fallback all bind
 /// through here, so no form can drift on what $0 or $# means.
 pub fn setPositionals(self: *Shell, name: ?[]const u8, args: []const []const u8) void {
+    // Route through setShellVar so replacing an existing positional frees its
+    // old value instead of leaking it (#152).
     const put = struct {
         fn walk(shell: *Shell, key: []const u8, value: []const u8) void {
-            const k = shell.allocator.dupe(u8, key) catch return;
-            const v = shell.allocator.dupe(u8, value) catch {
-                shell.allocator.free(k);
-                return;
-            };
-            shell.variables.put(k, v) catch {
-                shell.allocator.free(k);
-                shell.allocator.free(v);
-            };
+            eval.setShellVar(shell, key, value) catch {};
         }
     }.walk;
 
