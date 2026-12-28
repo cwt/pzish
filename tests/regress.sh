@@ -1847,6 +1847,13 @@ same_as_bash "array assignment brace/pathname expansion (#201)" \
 expect "deeply nested extglob does not overflow the stack (#207)" 'rc=1' 0 \
     'p=$(python3 -c "print(\"@(\"*4000+\"a\"+\")\"*4000)"); [[ "" == $p ]]; echo "rc=$?"'
 
+expect "read -t inf/nan/huge rejects cleanly without panic (#210)" 'read: invalid timeout specification
+rc=1
+read: invalid timeout specification
+rc=1
+rc=1' 0 \
+    'read -t inf x </dev/null 2>&1; echo "rc=$?"; read -t nan x </dev/null 2>&1; echo "rc=$?"; read -t 1e300 x </dev/null 2>/dev/null; echo "rc=$?"'
+
 same_as_bash "alias redefinition keeps the live map key (#206)" \
     'alias a="echo first"; alias a="echo second"; alias a; unalias a; alias a; echo "rc=$?"'
 

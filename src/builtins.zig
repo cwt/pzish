@@ -1403,7 +1403,13 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                         try shell.stderr().writeAll("read: invalid timeout\n");
                         return 1;
                     };
-                    if (secs <= 0) timeout_ms = 0 else timeout_ms = @intCast(@min(@as(i64, @intFromFloat(secs * 1000)), std.math.maxInt(i32)));
+                    if (!std.math.isFinite(secs) or secs < 0) {
+                        try shell.stderr().writeAll("read: invalid timeout specification\n");
+                        return 1;
+                    }
+                    // Clamp in float space before the integer cast: inf/NaN or
+                    // huge finite values overflow @intFromFloat (#210).
+                    if (secs == 0) timeout_ms = 0 else timeout_ms = @intFromFloat(@min(secs * 1000, @as(f64, std.math.maxInt(i32))));
                 },
                 'n' => nchars = std.fmt.parseInt(usize, val.?, 10) catch {
                     try shell.stderr().writeAll("read: invalid count\n");
