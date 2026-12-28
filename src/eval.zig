@@ -5,6 +5,7 @@ const compat = @import("compat.zig");
 const feat_path = @import("feat_path.zig");
 const arith = @import("arith.zig");
 const expand_mod = @import("expand.zig");
+const lexer = @import("lexer.zig");
 const ast = @import("ast.zig");
 const argv_mod = @import("argv.zig");
 const glob = @import("glob.zig");
@@ -2934,12 +2935,133 @@ fn hasIndexedArrayAssign(content: []const u8) bool {
     return false;
 }
 
+// Convert one raw array element (real quotes still attached, as collected by
+// the lexer for `name=(...)`) into the lexer's word encoding: quoted regions
+// bracketed by QUOTE_BEGIN/QUOTE_END, literal '$'/backticks marked with
+// LIT_DOLLAR/LIT_BACKTICK, and $'...' control bytes with LIT_CTRL. This lets
+// array elements go through the same quote-aware brace/variable/IFS/glob
+// pipeline as command words (#201) instead of a second, weaker expander.
+fn arrayElementToLexerForm(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var i: usize = 0;
+    while (i < raw.len) {
+        switch (raw[i]) {
+            '\'' => {
+                try out.append(alloc, QB);
+                i += 1;
+                while (i < raw.len and raw[i] != '\'') {
+                    const q = raw[i];
+                    if (q == '$') {
+                        try out.append(alloc, Shell.LIT_DOLLAR);
+                    } else if (q == '`') {
+                        try out.append(alloc, Shell.LIT_BACKTICK);
+                    } else {
+                        try out.append(alloc, q);
+                    }
+                    i += 1;
+                }
+                if (i < raw.len) i += 1;
+                try out.append(alloc, QE);
+            },
+            '"' => {
+                try out.append(alloc, QB);
+                i += 1;
+                while (i < raw.len and raw[i] != '"') {
+                    if (raw[i] == '\\' and i + 1 < raw.len) {
+                        const e = raw[i + 1];
+                        switch (e) {
+                            '$' => try out.append(alloc, Shell.LIT_DOLLAR),
+                            '`' => try out.append(alloc, Shell.LIT_BACKTICK),
+                            '"', '\\' => try out.append(alloc, e),
+                            '\n' => {},
+                            else => {
+                                try out.append(alloc, '\\');
+                                try out.append(alloc, e);
+                            },
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    try out.append(alloc, raw[i]);
+                    i += 1;
+                }
+                if (i < raw.len) i += 1;
+                try out.append(alloc, QE);
+            },
+            '\\' => {
+                try out.append(alloc, QB);
+                if (i + 1 < raw.len) {
+                    const e = raw[i + 1];
+                    if (e == '$') {
+                        try out.append(alloc, Shell.LIT_DOLLAR);
+                    } else if (e == '`') {
+                        try out.append(alloc, Shell.LIT_BACKTICK);
+                    } else {
+                        try out.append(alloc, e);
+                    }
+                    i += 2;
+                } else {
+                    try out.append(alloc, '\\');
+                    i += 1;
+                }
+                try out.append(alloc, QE);
+            },
+            '$' => {
+                if (i + 1 < raw.len and raw[i + 1] == '\'') {
+                    try out.append(alloc, QB);
+                    i += 2;
+                    while (i < raw.len and raw[i] != '\'') {
+                        if (raw[i] == '\\' and i + 1 < raw.len) {
+                            const esc = lexer.parseEscape(raw[i + 1 ..], .dollar_sq);
+                            for (esc.slice()) |eb| {
+                                if (eb >= Shell.LIT_DOLLAR and eb <= Shell.LIT_CTRL) {
+                                    try out.append(alloc, Shell.LIT_CTRL);
+                                    try out.append(alloc, eb +% 0x40);
+                                } else if (eb == '$') {
+                                    try out.append(alloc, Shell.LIT_DOLLAR);
+                                } else if (eb == '`') {
+                                    try out.append(alloc, Shell.LIT_BACKTICK);
+                                } else {
+                                    try out.append(alloc, eb);
+                                }
+                            }
+                            i += 1 + esc.len;
+                            continue;
+                        }
+                        const q = raw[i];
+                        if (q == '$') {
+                            try out.append(alloc, Shell.LIT_DOLLAR);
+                        } else if (q == '`') {
+                            try out.append(alloc, Shell.LIT_BACKTICK);
+                        } else {
+                            try out.append(alloc, q);
+                        }
+                        i += 1;
+                    }
+                    if (i < raw.len) i += 1;
+                    try out.append(alloc, QE);
+                } else {
+                    try out.append(alloc, '$');
+                    i += 1;
+                }
+            },
+            else => {
+                try out.append(alloc, raw[i]);
+                i += 1;
+            },
+        }
+    }
+    return out.toOwnedSlice(alloc);
+}
+
 // Split a raw array-literal body into fields the way bash does:
 //   a=("a b" c)       -> "a b", "c"    (quoted whitespace stays one field)
 //   a=($x) x="p q"    -> "p", "q"      (unquoted expansion is IFS-split)
 //   a=($(echo o t))   -> "o", "t"      (unquoted cmdsubst is IFS-split)
 //   a=("$(echo o t)") -> "o t"         (quoted cmdsubst is one field)
 //   a=("$HOME")       -> "$HOME"       (quoted var is one field)
+//   a=(dir/*) / a=({p,q}1) -> brace + pathname expansion (#201)
 fn expandArrayContent(
     shell: *Shell,
     content: []const u8,
@@ -2952,7 +3074,9 @@ fn expandArrayContent(
         const elem_start = i;
         i = scanArrayElementEnd(content, i);
         if (i > elem_start) {
-            try appendArrayFields(shell, content[elem_start..i], out);
+            const lexed = try arrayElementToLexerForm(shell.allocator, content[elem_start..i]);
+            defer shell.allocator.free(lexed);
+            try expandUnquotedWordInto(shell, lexed, out);
         }
     }
 }

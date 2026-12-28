@@ -1841,6 +1841,9 @@ expect "shopt login_shell detects leading-dash argv[0] (#198)" "0" 0 \
 expect "shopt login_shell on with -l --norc (#198)" "0 0 0" 0 \
     '"'"$ZISH"'" -l --norc -c "shopt -q login_shell; q1=\$?; shopt -u login_shell; u=\$?; shopt -q login_shell; q2=\$?; echo \"\$q1 \$u \$q2\""'
 
+same_as_bash "array assignment brace/pathname expansion (#201)" \
+    'mkdir -p d201; touch d201/a.txt d201/b.txt d201/c.txt; a=(d201/*); echo "glob=${#a[@]} first=${a[0]}"; a=(x); a+=(d201/*); echo "append=${#a[@]} all=${a[*]}"; a=({p,q}{1,2}); echo "brace=${#a[@]} all=${a[*]}"; x="d201/*.txt"; a=($x); echo "var=${#a[@]} all=${a[*]}"; shopt -s nullglob; a=(d201/zzz*); echo "null=${#a[@]}"; shopt -u nullglob; a=("d201/*"); echo "quoted=${#a[@]} all=${a[*]}"; a=([2]=d201/*); echo "indexed=${#a[@]} all=${a[*]}"; f(){ local a=(d201/*); echo "local=${#a[@]}"; }; f; declare b=(d201/*); echo "declare=${#b[@]}"; shopt -s failglob; a=(d201/zzz*); echo "after_fail=${#a[@]}"'
+
 # Invocation: same argv to both shells. -c is a boolean flag and the command
 # is the first operand, so options may follow it. Claude Code runs
 # `$SHELL -c -l '<cmd>'`; pzish used to take `-l` as the command string.

@@ -2010,7 +2010,14 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
         }
         try shell.setVarAttrs(name, attrs);
         if (eq_pos) |pos| {
-            try setVar(shell, name, arg[pos + 1 ..]);
+            const rhs = arg[pos + 1 ..];
+            // `declare a=(...)` / `local a=(...)` create an array even without
+            // `-a`, so they must take the same expansion path as `a=(...)`.
+            if (rhs.len >= 2 and rhs[0] == '(' and rhs[rhs.len - 1] == ')') {
+                _ = try eval_mod.assignArrayValue(shell, name, rhs, false);
+            } else {
+                try setVar(shell, name, rhs);
+            }
         } else {
             // `local x` without '=' leaves an unset variable unset (bash),
             // while `local -i x` initializes it to 0.
