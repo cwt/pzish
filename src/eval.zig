@@ -1166,9 +1166,29 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
     }
 
+    // Collapse duplicate prefix names: keep the first snapshot of the old
+    // value/export state and the last assigned value, freeing intermediate
+    // temporaries. Otherwise cleanup restores the same old_val twice and
+    // double-frees it (#205).
+    var a: usize = 0;
+    while (a < n_prefix) : (a += 1) {
+        const first = &prefix[a];
+        if (first.name.len == 0) continue;
+        var b = a + 1;
+        while (b < n_prefix) : (b += 1) {
+            const dup = &prefix[b];
+            if (dup.name.len == 0 or !std.mem.eql(u8, dup.name, first.name)) continue;
+            if (first.tmp_owned) shell.allocator.free(first.tmp_val);
+            first.tmp_val = dup.tmp_val;
+            first.tmp_owned = dup.tmp_owned;
+            dup.name = "";
+            dup.tmp_owned = false;
+        }
+    }
+
     // cleanup: restore or remove prefix vars after command.
-    // Iterate in REVERSE so duplicate names (A=1 A=2 cmd) restore innermost
-    // first. Ownership of `tmp_val` lives in the variables map once inserted:
+    // Iterate in REVERSE for nested scopes. Ownership of `tmp_val` lives in
+    // the variables map once inserted:
     // the callee may reassign or unset it, so free whatever the map holds now
     // instead of freeing `tmp_val` separately (#147).
     defer {
