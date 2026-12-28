@@ -1119,14 +1119,30 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 // TtyCtl (the controlling-terminal handle) moved to foreground.zig — the
 // single owner of foreground job-control discipline.
 
+/// Set $PIPESTATUS for a single (non-pipeline) command AFTER it completes, so
+/// the next command's argument expansion sees this command's status, not a
+/// premature "0" (#227). Forked children use an empty arena allocator and
+/// must not mutate inherited arrays (#171).
+fn setPipeStatus(shell: *Shell, status: u8) void {
+    if (shell.forked_child) return;
+    if (shell.getArrayAll("PIPESTATUS")) |cur| {
+        if (cur.len == 1 and std.mem.eql(u8, cur[0], &.{status})) return;
+    }
+    var b: [4]u8 = undefined;
+    const s = std.fmt.bufPrint(&b, "{d}", .{status}) catch "0";
+    shell.setArray("PIPESTATUS", &.{s}) catch {};
+}
+
 pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
+    const status = try evaluateCommandInner(shell, node);
+    setPipeStatus(shell, status);
+    return status;
+}
+
+fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len == 0) return 1;
     defer shell.command_path_override = null;
     shell.current_cmd_line = node.line;
-    // A simple command resets PIPESTATUS to its own status slot (#171).
-    // Forked children use an empty arena allocator, so they must not mutate
-    // inherited arrays (freeing on an empty arena panics).
-    if (!shell.forked_child) shell.setArray("PIPESTATUS", &.{"0"}) catch {};
 
     // parse prefix assignment count from value field (bounded by node children)
     const PrefixVar = struct {
@@ -2286,7 +2302,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
     }
 
     // Expose the per-stage exit statuses as $PIPESTATUS.
-    shell.setArray("PIPESTATUS", pstat_vals) catch {};
+    if (!shell.forked_child) shell.setArray("PIPESTATUS", pstat_vals) catch {};
 
     // pipefail: return first non-zero status if any command failed
     return if (shell.opt_pipefail and pipefail_status != 0) pipefail_status else last_status;
@@ -2878,6 +2894,8 @@ pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
         shell.errexit_exempt_last = false;
         last_status = try evaluateAst(shell, child);
+        if (child.node_type != .pipeline and child.node_type != .command)
+            setPipeStatus(shell, last_status);
         // Close process-substitution fds as soon as the top-level command that
         // created them finishes; otherwise `echo hi > >(cat); wait` deadlocks
         // because the parent still holds the pipe's write end (#224).
