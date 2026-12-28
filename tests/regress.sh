@@ -1847,6 +1847,13 @@ same_as_bash "array assignment brace/pathname expansion (#201)" \
 expect "deeply nested extglob does not overflow the stack (#207)" 'rc=1' 0 \
     'p=$(python3 -c "print(\"@(\"*4000+\"a\"+\")\"*4000)"); [[ "" == $p ]]; echo "rc=$?"'
 
+expect "heredoc literal delimiter, unterminated body, blank line, arithmetic (#219)" 'body
+EOF
+hello
+ 0a
+arith_ok' 0 \
+    'printf "x=EOF; cat <<\$x\nbody\nEOF\n" | '"'$ZISH'"' 2>/dev/null; printf "cat <<EOF\nhello\n" | '"'$ZISH'"' 2>/dev/null; printf "cat <<EOF\n\nEOF\n" | '"'$ZISH'"' | od -An -tx1; '"'$ZISH'"' -c "(( 1 << 2 )); echo arith_ok"'
+
 expect "large scripts over 64 KiB via file, stdin and source (#217)" 'lines=20002 first=start last=end x=20000
 lines=20002 first=start last=end x=20000
 lines=20002 first=start last=end x=20000' 0 \

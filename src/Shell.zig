@@ -1646,13 +1646,12 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     defer if (outermost) eval.cleanupProcessSubst(self);
 
     // Preprocess heredoc: convert << DELIM ... DELIM to file redirect
-    const processed = if (try heredoc.findHeader(self.allocator, trimmed)) |hdr|
-        (if (heredoc.complete(trimmed, hdr))
-            heredoc.preprocess(self.allocator, &self.heredoc_temps, trimmed, hdr) catch trimmed
-        else blk: {
-            hdr.deinit(self.allocator);
-            break :blk trimmed;
-        })
+    // Even an unterminated heredoc must feed its body to the redirect instead
+    // of letting the parser execute body lines as shell commands (#219).
+    // Use the untrimmed input so an unterminated heredoc keeps its final
+    // body newline (bash), then let the parser handle the rewritten command.
+    const processed = if (try heredoc.findHeader(self.allocator, command)) |hdr|
+        heredoc.preprocess(self.allocator, &self.heredoc_temps, command, hdr) catch trimmed
     else
         trimmed;
     defer if (processed.ptr != trimmed.ptr) self.allocator.free(processed);

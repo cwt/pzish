@@ -25,6 +25,17 @@ pub fn findOp(command: []const u8) ?usize {
     var at_word_start = true;
     while (i < command.len) : (i += 1) {
         const c = command[i];
+        // Plain arithmetic `(( 1 << 2 ))` is a shift, not a heredoc (#219).
+        if (i + 1 < command.len and c == '(' and command[i + 1] == '(') {
+            var k = i + 2;
+            var depth: u32 = 2;
+            while (k < command.len and depth > 0) : (k += 1) {
+                if (command[k] == '(') depth += 1 else if (command[k] == ')') depth -= 1;
+            }
+            i = k - 1;
+            at_word_start = false;
+            continue;
+        }
         if (in_dollar_single) {
             if (c == '\\' and i + 1 < command.len) {
                 i += 1;
@@ -229,10 +240,8 @@ pub fn preprocess(
             // This line is the delimiter - content ends before this line
             content_end = line_start;
             found_delim = true;
-            // remove trailing newline from content if present
-            if (content_end > content_start and command[content_end - 1] == '\n') {
-                content_end -= 1;
-            }
+            // Keep the trailing newline of the last body line: the body is
+            // written verbatim, so a single blank line stays "\n" (#219).
             // suffix is everything after the delimiter line
             suffix_start = if (line_end < command.len) line_end + 1 else line_end;
             break;
@@ -316,9 +325,10 @@ pub fn preprocess(
     // Unlink on any error after creation (including write failure); ownership
     // transfers to `temps` only once it is recorded there (#153).
     errdefer std.Io.Dir.deleteFileAbsolute(compat.io(), tmp_path) catch {};
+    // Write the body verbatim: every body line (including blank lines) already
+    // carries its own newline; adding one would duplicate it and checking
+    // `content.len > 0` dropped the newline of a one-blank-line body (#219).
     compat.writeAll(file, content) catch return error.WriteError;
-    // An empty heredoc body is 0 bytes, not a spurious newline (#168).
-    if (content.len > 0) compat.writeAll(file, "\n") catch return error.WriteError;
 
     // Record for cleanup when the enclosing executeCommand call returns.
     // If recording fails, unlink the temp file rather than leaving it on disk.
