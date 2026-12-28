@@ -121,17 +121,30 @@ pub fn patternReplace(allocator: std.mem.Allocator, str: []const u8, pattern: []
     var result: std.ArrayListUnmanaged(u8) = .empty;
     defer result.deinit(allocator);
 
+    // A leading '*' in the pattern only allows the match to start anywhere,
+    // which the outer scan already does; strip it so the inner match is bounded
+    // by pattern length instead of rescanning the entire remainder at each
+    // position (O(n^2) for `${x//*b/X}`, #236).
+    var pat = pattern;
+    while (pat.len > 0 and pat[0] == '*') pat = pat[1..];
+    if (pat.len == 0) {
+        // All-star pattern matches the whole string.
+        try appendReplacement(allocator, &result, replacement, str);
+        return try result.toOwnedSlice(allocator);
+    }
+
     var i: usize = 0;
     var replaced = false;
+    // Without extglob a pattern can match at most 4 bytes per pattern byte
+    // (UTF-8); bounding the inner scan makes replace_all O(n * m).
+    const scan_bound = (pat.len + 1) * 4;
+    const has_extglob = std.mem.indexOfScalar(u8, pat, '(') != null;
 
-    // Without a '*' or extglob, a pattern can match at most pattern.len * 4 bytes (UTF-8)
-    // of text — bounding the inner scan makes replace_all O(n * m) instead of
-    // O(n^2) for the common literal/character-class case.
     while (i < str.len) {
-        // Try to match pattern at this UTF-8 boundary.
         var matched = false;
         if (!replaced or replace_all) {
-            if (glob.longestPrefixMatch(pattern, str[i..])) |len| {
+            const limit = if (has_extglob) str.len else @min(str.len, i +| scan_bound);
+            if (glob.longestPrefixMatch(pat, str[i..limit])) |len| {
                 if (len > 0) {
                     const match_end = i + len;
                     try appendReplacement(allocator, &result, replacement, str[i..match_end]);

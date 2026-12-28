@@ -1202,7 +1202,17 @@ test "IfsSplitter handles POSIX and multibyte IFS" {
 /// Single-pass backtracking with greedy `*` in O(pattern * text), used by
 /// `${var/pat/rep}` to avoid O(n^3) rescanning (#185).
 pub fn longestPrefixMatch(pattern: []const u8, text: []const u8) ?usize {
-    if (std.mem.indexOfScalar(u8, pattern, '(') != null) return null;
+    if (std.mem.indexOfScalar(u8, pattern, '(') != null) {
+        // Extglob patterns reuse the memoized full-match matcher, trying
+        // longest prefixes first (#236).
+        var end = text.len;
+        while (true) {
+            if (matchGlob(pattern, text[0..end])) return end;
+            if (end == 0) break;
+            end = prevUtf8Boundary(text, end);
+        }
+        return null;
+    }
     var p: usize = 0;
     var t: usize = 0;
     var star_p: ?usize = null;

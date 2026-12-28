@@ -186,8 +186,13 @@ fn operandWord(sh: *Shell, raw: []const u8, as_pattern: bool) anyerror![]u8 {
             try appendLit(sh, &out, v, as_pattern);
             i = @min(k + 1, raw.len);
         } else if (c == '\\' and i + 1 < raw.len) {
-            // Already the matcher's escape form; as a word, just the char.
-            if (as_pattern) try out.appendSlice(sh.allocator, raw[i .. i + 2]) else try out.append(sh.allocator, raw[i + 1]);
+            // Preserve `\&` in replacements so appendReplacement emits a
+            // literal '&' instead of the matched text (#236).
+            if (as_pattern or raw[i + 1] == '&') {
+                try out.appendSlice(sh.allocator, raw[i .. i + 2]);
+            } else {
+                try out.append(sh.allocator, raw[i + 1]);
+            }
             i += 2;
         } else if (c == '$' or c == '`') {
             const e = expansionEnd(raw, i);
