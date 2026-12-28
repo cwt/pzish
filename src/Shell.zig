@@ -2026,6 +2026,19 @@ pub fn getArrayLen(self: *Shell, name: []const u8) ?usize {
     return null;
 }
 
+/// Highest set subscript + 1 (for negative subscript resolution).
+pub fn arrayHighIndex(self: *const Shell, name: []const u8) ?usize {
+    return if (self.arrays.get(name)) |arr| arr.slots.items.len else null;
+}
+
+/// Indices of set elements in ascending order (for `${!arr[@]}`).
+pub fn arrayIndices(self: *const Shell, name: []const u8, out: *std.ArrayListUnmanaged(usize)) !void {
+    const arr = self.arrays.get(name) orelse return;
+    for (arr.slots.items, 0..) |slot, idx| {
+        if (slot != null) try out.append(self.allocator, idx);
+    }
+}
+
 /// Upper bound on dense array materialization; larger subscripts are rejected
 /// rather than hanging/OOMing on a sparse index like `a[1000000000000]=x`.
 pub const MAX_ARRAY_INDEX: usize = 1_000_000;
@@ -2042,8 +2055,20 @@ pub fn setArrayElement(self: *Shell, name: []const u8, index: usize, value: []co
     }
     const name_copy = try self.allocator.dupe(u8, name);
     errdefer self.allocator.free(name_copy);
+    // A scalar becomes element 0 when promoted to an array (#238).
+    var scalar_value: ?[]const u8 = null;
+    if (self.variables.fetchRemove(name)) |kv| {
+        self.allocator.free(kv.key);
+        scalar_value = kv.value;
+    }
+    errdefer if (scalar_value) |v| self.allocator.free(v);
     var arr = Array{ .alloc = self.allocator };
     errdefer arr.deinit();
+    if (scalar_value) |v| {
+        if (index != 0) try arr.put(0, v);
+        self.allocator.free(v);
+        scalar_value = null;
+    }
     try arr.put(index, value);
     try self.arrays.put(name_copy, arr);
 }
@@ -2055,10 +2080,15 @@ pub fn unsetArrayElement(self: *Shell, name: []const u8, index: usize) void {
 
 /// Append to array (for arr+=(values))
 pub fn appendArray(self: *Shell, name: []const u8, values: []const []const u8) !void {
-    const arr_ptr = self.arrays.getPtr(name) orelse {
-        // create new array
-        return self.setArray(name, values);
-    };
+    if (self.arrays.getPtr(name) == null) {
+        // A scalar is element 0 when promoted by `a+=(...)` (#238).
+        if (self.variables.get(name)) |scalar| {
+            const copy = try self.allocator.dupe(u8, scalar);
+            defer self.allocator.free(copy);
+            try self.setArrayElement(name, 0, copy);
+        }
+    }
+    const arr_ptr = self.arrays.getPtr(name).?;
     for (values) |val| {
         try arr_ptr.put(arr_ptr.slots.items.len, val);
     }

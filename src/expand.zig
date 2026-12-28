@@ -413,7 +413,7 @@ pub fn subscriptIndex(sh: *Shell, arr_name: []const u8, index_str: []const u8) !
     if (index_str.len == 0) return 0;
     const idx = try arith.evaluateArithSource(sh, index_str);
     if (idx >= 0) return @intCast(idx);
-    const len = sh.getArrayLen(arr_name) orelse return null;
+    const len = sh.arrayHighIndex(arr_name) orelse return null;
     const from_end = @as(i64, @intCast(len)) + idx;
     if (from_end < 0) return null;
     return @intCast(from_end);
@@ -426,7 +426,8 @@ fn getVarValue(sh: *Shell, key: []const u8) ?[]const u8 {
 /// Scalar value of a name: shell variables first, then element 0 of an array
 /// (bash expands bare `$arr`, `${arr}`, and `${#arr}` from `arr[0]`).
 fn scalarValue(sh: *Shell, key: []const u8) ?[]const u8 {
-    return sh.variables.get(key) orelse sh.getArrayElement(key, 0) orelse sh.dynamicSpecial(key);
+    // An array shadows a same-named scalar; its element 0 is the scalar view.
+    return sh.getArrayElement(key, 0) orelse sh.variables.get(key) orelse sh.dynamicSpecial(key);
 }
 
 /// Apply a ${arr[@]<op>...} modifier to one array element (#235).
@@ -649,10 +650,12 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
 
                         if (std.mem.endsWith(u8, ref_name, "[@]") or std.mem.endsWith(u8, ref_name, "[*]")) {
                             const arr_name = ref_name[0 .. ref_name.len - 3];
-                            const len = sh.getArrayLen(arr_name) orelse 0;
+                            var indices: std.ArrayListUnmanaged(usize) = .empty;
+                            defer indices.deinit(sh.allocator);
+                            try sh.arrayIndices(arr_name, &indices);
                             var nb: [16]u8 = undefined;
-                            for (0..len) |k| {
-                                if (k > 0) try result.append(sh.allocator, ' ');
+                            for (indices.items, 0..) |k, pos| {
+                                if (pos > 0) try result.append(sh.allocator, ' ');
                                 const ks = std.fmt.bufPrint(&nb, "{d}", .{k}) catch continue;
                                 try result.appendSlice(sh.allocator, ks);
                             }

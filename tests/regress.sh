@@ -1855,6 +1855,9 @@ expect "source reads one open handle so FIFOs do not deadlock (#231)" 'sourced-o
 after' 0 \
     "rm -f sf231; mkfifo sf231; (sleep 0.2; printf 'echo sourced-ok\n' > sf231) & timeout 8 '$ZISH' --norc -c 'source sf231; echo after'; rm -f sf231"
 
+same_as_bash "scalar/array conversion, a[0]+=, sparse and negative indices (#238)" \
+    'a=old; a[0]=new; echo $a; a=hello; a[1]=world; echo "${a[@]}"; a=x; a+=(y); echo "${a[@]}"; a=(1 2); a=x; echo "n=${#a[@]} all=${a[*]}"; a=(x); a[0]+=y; echo "${a[0]}"; a=([2]=x [5]=y); printf "idx=<%s> " "${!a[@]}"; echo; printf "val=<%s> " "${a[@]}"; echo; a=(x); a[5]=y; echo "${a[-1]} ${!a[@]}"; unset "a[-1]"; echo "[${a[5]}]"'
+
 same_as_bash "test/[[ syntax, arith operands, ERE and BASH_REMATCH (#237)" \
     '[ -z "]" ]; echo $?; test "]" = "]"; echo $?; test ! a = b; echo $?; [[ 1+1 -eq 2 ]]; echo $?; [[ 010 -eq 10 ]]; echo $?; [[ 0x10 -eq 16 ]]; echo $?; [[ a =~ a|b ]]; echo $?; [[ abab =~ ^(ab)*$ ]]; echo $?; [[ aaa =~ ^a{3}$ ]]; echo $?; [[ abc =~ b(.) ]]; echo "${BASH_REMATCH[1]}"; touch f237; chmod 010 f237; [ -x f237 ]; echo $?; [ /no/such -ot /etc/passwd ]; echo $?; rm -f f237'
 

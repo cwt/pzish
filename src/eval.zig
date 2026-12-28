@@ -3357,7 +3357,8 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     // arithmetic expression and may be negative (counting from the end) — the
     // same rules the reader uses, from the same place, so `a[-1]=x` and
     // `${a[-1]}` cannot disagree.
-    if (expand_mod.splitSubscript(name)) |sub| {
+    const index_name = name; // trailing '+' already stripped above
+    if (expand_mod.splitSubscript(index_name)) |sub| {
         const index = (try expand_mod.subscriptIndex(shell, sub.name, sub.index)) orelse {
             const w = shell.stderr();
             w.print("pzish: {s}: bad array subscript\n", .{name}) catch {};
@@ -3369,8 +3370,17 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
 
         const expanded_value = try shell.expandVariables(value);
         defer shell.allocator.free(expanded_value);
-
-        try shell.setArrayElement(sub.name, index, expanded_value);
+        if (is_append) {
+            // `a[0]+=y` appends to the existing element (or scalar), not
+            // overwriting it (#238).
+            const old = shell.getArrayElement(sub.name, index) orelse
+                (if (index == 0) shell.variables.get(sub.name) orelse "" else "");
+            const joined = try std.mem.concat(shell.allocator, u8, &.{ old, expanded_value });
+            defer shell.allocator.free(joined);
+            try shell.setArrayElement(sub.name, index, joined);
+        } else {
+            try shell.setArrayElement(sub.name, index, expanded_value);
+        }
         return 0;
     }
 
@@ -3435,6 +3445,12 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     } else try shell.allocator.dupe(u8, expanded_value);
     defer shell.allocator.free(new_value);
     const final_value = try shell.applyVarAttrs(name, new_value);
+    // Assigning a scalar to an existing array updates element 0 (#238).
+    if (shell.arrays.contains(name)) {
+        defer shell.allocator.free(final_value);
+        try shell.setArrayElement(name, 0, final_value);
+        return subst_status;
+    }
     if (shell.variables.getPtr(name)) |value_ptr| {
         shell.allocator.free(value_ptr.*);
         value_ptr.* = final_value;
@@ -3444,7 +3460,6 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     // appending to an unset variable is a plain assignment
     const name_copy = try shell.allocator.dupe(u8, name);
     errdefer shell.allocator.free(name_copy);
-    errdefer shell.allocator.free(final_value);
     try shell.variables.put(name_copy, final_value);
     return subst_status;
 }
@@ -4015,7 +4030,29 @@ fn emitQuotedList(fb: *FieldBuilder, exp: []const u8) !bool {
         }
         return true;
     }
+    if (quotedIndicesAll(exp)) |name| {
+        var indices: std.ArrayListUnmanaged(usize) = .empty;
+        defer indices.deinit(fb.shell.allocator);
+        fb.shell.arrayIndices(name, &indices) catch {};
+        var nb: [16]u8 = undefined;
+        for (indices.items, 0..) |idx, k| {
+            if (k > 0) try fb.breakField();
+            const s = std.fmt.bufPrint(&nb, "{d}", .{idx}) catch continue;
+            try fb.lit(s, true);
+        }
+        return true;
+    }
     return false;
+}
+
+fn quotedIndicesAll(exp: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, exp, "${!") or !std.mem.endsWith(u8, exp, "[@]}")) return null;
+    const name = exp[3 .. exp.len - 4];
+    if (name.len == 0) return null;
+    for (name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return null;
+    }
+    return name;
 }
 
 /// True when a quoted region is only "$@" / "${a[@]}" with nothing to expand
@@ -4024,6 +4061,7 @@ fn quotedListIsEmpty(shell: *Shell, inner: []const u8) bool {
     if (isQuotedAtParam(inner)) return positionalCount(shell) == 0;
     if (quotedArrayAll(inner)) |name|
         return (shell.getArrayLen(name) orelse 0) == 0 and shell.variables.get(name) == null;
+    if (quotedIndicesAll(inner)) |name| return (shell.getArrayLen(name) orelse 0) == 0;
     return false;
 }
 
@@ -5657,10 +5695,11 @@ fn quotedArrayAll(v: []const u8) ?[]const u8 {
 
 // Append every element of array `name` as its own field (for "${a[@]}").
 fn appendQuotedArrayFields(shell: *Shell, name: []const u8, out: *std.ArrayList([:0]const u8)) !void {
-    const len = shell.getArrayLen(name) orelse 0;
-    var i: usize = 0;
-    while (i < len) : (i += 1) {
-        const elem = shell.getArrayElement(name, i) orelse "";
+    var indices: std.ArrayListUnmanaged(usize) = .empty;
+    defer indices.deinit(shell.allocator);
+    try shell.arrayIndices(name, &indices);
+    for (indices.items) |idx| {
+        const elem = shell.getArrayElement(name, idx) orelse "";
         try out.append(shell.allocator, try shell.allocator.dupeSentinel(u8, elem, 0));
     }
 }

@@ -1981,7 +1981,7 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
                 return 1;
             };
             const pos: usize = if (idx < 0) blk: {
-                const len = shell.getArrayLen(name) orelse 0;
+                const len = shell.arrayHighIndex(name) orelse 0;
                 const back = @as(usize, @intCast(@abs(idx)));
                 if (back > len) {
                     try shell.stderr().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
