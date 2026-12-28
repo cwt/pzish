@@ -159,14 +159,39 @@ pub fn cleanupProcessSubst(shell: *Shell) void {
             compat.posix.close(shell.proc_subst_fds[i]);
             shell.proc_subst_fds[i] = -1;
         }
-        if (shell.proc_subst_pids[i] != 0) {
-            _ = compat.posix.waitpid(shell.proc_subst_pids[i], compat.posix.W.NOHANG);
-            shell.proc_subst_pids[i] = 0;
-        }
+        const pid = shell.proc_subst_pids[i];
+        const is_input = shell.proc_subst_is_input[i];
+        shell.proc_subst_pids[i] = 0;
+        shell.proc_subst_is_input[i] = false;
+
         if (shell.proc_subst_paths[i]) |path| {
-            std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+            // FIFO fallback (FreeBSD without fdescfs, or ZISH_NO_DEV_FD=1):
+            // a command that only stat'd the path (e.g. `[ -e <(echo hi) ]`)
+            // never opened the FIFO, leaving the child blocked in open().
+            if (pid != 0 and compat.posix.waitpid(pid, compat.posix.W.NOHANG).pid == 0) {
+                if (is_input) {
+                    // Consumer already finished: unlink then kill and reap the
+                    // blocked writer so it neither runs late nor leaks.
+                    std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+                    compat.posix.kill(pid, compat.posix.SIG.KILL) catch {};
+                    _ = compat.posix.waitpid(pid, 0);
+                } else {
+                    // For >(cmd), a non-blocking open+close delivers EOF to
+                    // a reader stuck in open(O_RDONLY) without killing a
+                    // consumer still draining buffered data.
+                    if (compat.posix.openZ(path.ptr, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true }, 0)) |wfd| {
+                        compat.posix.close(wfd);
+                    } else |_| {}
+                    std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+                    _ = compat.posix.waitpid(pid, compat.posix.W.NOHANG);
+                }
+            } else {
+                std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+            }
             shell.allocator.free(path);
             shell.proc_subst_paths[i] = null;
+        } else if (pid != 0) {
+            _ = compat.posix.waitpid(pid, compat.posix.W.NOHANG);
         }
     }
     shell.proc_subst_count = 0;
@@ -273,6 +298,17 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
             compat.posix.close(pipe_fds[1]);
         } else {
             const path = fifo_path.?;
+            if (is_input) {
+                if (compat.posix.openZ("/dev/null", .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0)) |dn| {
+                    compat.posix.dup2(dn, compat.posix.STDOUT_FILENO) catch {};
+                    compat.posix.close(dn);
+                } else |_| {}
+            } else {
+                if (compat.posix.openZ("/dev/null", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0)) |dn| {
+                    compat.posix.dup2(dn, compat.posix.STDIN_FILENO) catch {};
+                    compat.posix.close(dn);
+                } else |_| {}
+            }
             const flags: compat.posix.O = if (is_input)
                 .{ .ACCMODE = .WRONLY, .CLOEXEC = true }
             else
@@ -314,18 +350,23 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
     }
 
     // track child/path for later cleanup (best effort)
-    const slot = shell.proc_subst_count;
-    shell.proc_subst_pids[slot] = pid;
-    shell.proc_subst_fds[slot] = fd;
-    shell.proc_subst_paths[slot] = fifo_path;
-    if (shell.proc_subst_count < shell.proc_subst_pids.len - 1) {
+    const ret_fifo: ?[:0]u8 = if (fifo_path) |owned|
+        try shell.allocator.dupeSentinel(u8, owned, 0)
+    else
+        null;
+
+    if (shell.proc_subst_count < shell.proc_subst_pids.len) {
+        const slot = shell.proc_subst_count;
+        shell.proc_subst_pids[slot] = pid;
+        shell.proc_subst_fds[slot] = fd;
+        shell.proc_subst_paths[slot] = fifo_path;
+        shell.proc_subst_is_input[slot] = is_input;
         shell.proc_subst_count += 1;
+    } else if (fifo_path) |owned| {
+        shell.allocator.free(owned);
     }
 
-    if (fifo_path) |owned| {
-        // Return a caller-owned copy; the tracked copy is freed by cleanup.
-        return try shell.allocator.dupeSentinel(u8, owned, 0);
-    }
+    if (ret_fifo) |path| return path;
 
     // return /dev/fd/N path
     var buf: [32]u8 = undefined;

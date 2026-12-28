@@ -346,6 +346,7 @@ loop_depth: usize = 0, // active enclosing loops (bounds break/continue counts)
 proc_subst_pids: [16]posix.pid_t = @splat(0),
 proc_subst_fds: [16]posix.fd_t = @splat(-1),
 proc_subst_paths: [16]?[:0]u8 = @splat(null),
+proc_subst_is_input: [16]bool = @splat(false),
 proc_subst_count: usize = 0,
 // job control
 job_table: jobs.JobTable,
@@ -653,13 +654,7 @@ pub fn deinit(self: *Shell) void {
     self.heredoc_temps.deinit(self.allocator);
     for (self.dir_stack.items) |p| self.allocator.free(p);
     self.dir_stack.deinit(self.allocator);
-    for (self.proc_subst_fds, 0..) |fd, i| {
-        if (fd >= 0) compat.posix.close(fd);
-        if (self.proc_subst_paths[i]) |p| {
-            std.Io.Dir.deleteFileAbsolute(compat.io(), p[0 .. p.len - 1]) catch {};
-            self.allocator.free(p);
-        }
-    }
+    eval.cleanupProcessSubst(self);
     if (self.log_file) |file| file.close(compat.io());
 
     // Null out global pointer BEFORE freeing — prevents signal handler
@@ -1614,6 +1609,7 @@ fn loadConfig(self: *Shell) !void {
     defer self.exec_depth -= 1;
 
     _ = builtins.sourceFile(self, config_path) catch {};
+    eval.cleanupProcessSubst(self);
     // Flush buffered builtin output (e.g. echo/printf in ~/.pzishrc) while
     // the terminal is still in cooked mode, before run() enables raw mode
     // and draws the first prompt to stderr.
@@ -1627,7 +1623,8 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     // Session trace. Only the outermost call is recorded: this function
     // recurses for command substitution and PROMPT_COMMAND, and a harness
     // wants the command that was run, not its internals.
-    const tracing = trace.enabled() and self.exec_depth == 0;
+    const outermost = self.exec_depth == 0;
+    const tracing = trace.enabled() and outermost;
     const trace_start: i64 = if (tracing) compat.monotonicMs() else 0;
     self.exec_depth += 1;
     defer self.exec_depth -= 1;
@@ -1639,7 +1636,7 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     defer heredoc.cleanupTemps(self.allocator, &self.heredoc_temps, hd_mark);
     // Process substitutions live until the OUTERMOST command finishes; closing
     // them in nested function-body evaluateCommand calls broke `f <(cmd)` (#172).
-    defer if (tracing) eval.cleanupProcessSubst(self);
+    defer if (outermost) eval.cleanupProcessSubst(self);
 
     // Preprocess heredoc: convert << DELIM ... DELIM to file redirect
     const processed = if (try heredoc.findHeader(self.allocator, trimmed)) |hdr|
