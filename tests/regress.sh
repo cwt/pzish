@@ -1847,6 +1847,9 @@ same_as_bash "array assignment brace/pathname expansion (#201)" \
 expect "deeply nested extglob does not overflow the stack (#207)" 'rc=1' 0 \
     'p=$(python3 -c "print(\"@(\"*4000+\"a\"+\")\"*4000)"); [[ "" == $p ]]; echo "rc=$?"'
 
+same_as_bash "force redirect >| truncates existing files even with noclobber (#220)" \
+    'printf abcdefghij > f220; printf XY >| f220; echo "$(cat f220) $(wc -c < f220)"; set -C; printf Z >| f220; echo "$(cat f220) $(wc -c < f220)"; rm -f f220'
+
 expect "heredoc literal delimiter, unterminated body, blank line, arithmetic (#219)" 'body
 EOF
 hello

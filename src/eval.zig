@@ -2602,9 +2602,9 @@ fn openRedirectTarget(target: []const u8, mode: RedirectOpenMode) !std.Io.File {
                 flags.CREAT = true;
                 flags.APPEND = true;
             }
-            if (mode == .trunc) {
+            if (mode == .trunc or mode == .trunc_force) {
                 // noclobber applies to regular files only, and `>|` forces
-                // truncation regardless (#166).
+                // truncation regardless (#166, #220).
                 const noblock = noclobber_enabled and mode != .trunc_force and
                     (if (compat.posix.statPath(&pathz, true)) |st|
                         (st.mode & 0o170000) == 0o100000 // S_IFREG
