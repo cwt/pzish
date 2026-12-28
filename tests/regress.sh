@@ -1851,6 +1851,9 @@ expect "redirect saves closed fds before opening target (#221)" 'first
 rc=1' 0 \
     'echo first 3>f221; echo second >&3; echo "rc=$?"; exec 1>&-; : > /tmp/out221; echo leak; grep -q leak /tmp/out221 && exit 9; rm -f f221 /tmp/out221'
 
+same_as_bash "read -a, -N partial/delimiter, escaped splitting, -u validation (#230)" \
+    'read -a arr <<< "x y z"; echo "${#arr[@]}:${arr[1]}"; printf abc | { read -N 5 x; echo "rc=$? x=[$x]"; }; printf "a:b" | { read -N 3 -d : x; printf "%s" "$x" | od -An -tx1; }; printf "a\\ b c\\n" | { read x y; echo "[$x][$y]"; }; read -u abc x </dev/null; echo "rc=$?"'
+
 same_as_bash "errexit does not leak into command substitutions (#229)" \
     'set -e; echo "$(false; echo ok)"; echo "$(false; echo ok)" | cat'
 

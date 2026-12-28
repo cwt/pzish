@@ -1328,7 +1328,8 @@ fn readUtf8Char(fd: compat.posix.fd_t, timeout_ms: i32, delim: u8, keep_delim: b
     if (n == 0) return null;
     if (b[0] == delim) {
         if (keep_delim) {
-            out[0] = '\n';
+            // -N preserves the actual delimiter byte, never synthesizes '\n' (#230).
+            out[0] = b[0];
             return .{ .len = 1, .hit_delim = false };
         }
         return .{ .len = 0, .hit_delim = true };
@@ -1353,6 +1354,43 @@ fn readUtf8Char(fd: compat.posix.fd_t, timeout_ms: i32, delim: u8, keep_delim: b
         if ((b[0] & 0xC0) != 0x80) return .{ .len = len, .hit_delim = false };
     }
     return .{ .len = len, .hit_delim = false };
+}
+
+// Escape one byte of a non-raw `read` value so IFS splitting cannot break at
+// an escaped character (e.g. `read x y` with `a\ b c` -> `a b`, `c`). Uses the
+// lexer's LIT_CTRL encoding for both escaped bytes and any literal LIT_CTRL.
+fn appendReadByte(alloc: std.mem.Allocator, buf: *std.ArrayList(u8), c: u8, escaped: bool) !void {
+    if (escaped or c == Shell.LIT_CTRL) {
+        try buf.append(alloc, Shell.LIT_CTRL);
+        try buf.append(alloc, c +% 0x40);
+    } else {
+        try buf.append(alloc, c);
+    }
+}
+
+fn appendReadSlice(alloc: std.mem.Allocator, buf: *std.ArrayList(u8), s: []const u8, escaped: bool) !void {
+    for (s) |c| try appendReadByte(alloc, buf, c, escaped);
+}
+
+/// Decode the protected byte stream produced by appendReadByte.
+fn decodeReadBytes(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var i: usize = 0;
+    while (i < s.len) {
+        if (s[i] == Shell.LIT_CTRL and i + 1 < s.len) {
+            try out.append(alloc, s[i + 1] -% 0x40);
+            i += 2;
+        } else {
+            try out.append(alloc, s[i]);
+            i += 1;
+        }
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+fn decodedField(alloc: std.mem.Allocator, s: []const u8, encoded: bool) ![]u8 {
+    return if (encoded) decodeReadBytes(alloc, s) else alloc.dupe(u8, s);
 }
 
 fn read(shell: *Shell, args: []const []const u8) !u8 {
@@ -1380,7 +1418,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
         while (ci < arg.len) {
             const flag = arg[ci];
             const attached: ?[]const u8 = if (ci + 1 < arg.len) arg[ci + 1 ..] else null;
-            const need_value = std.mem.indexOfScalar(u8, "ptnNdui", flag) != null;
+            const need_value = std.mem.indexOfScalar(u8, "ptnNadui", flag) != null;
             var val: ?[]const u8 = null;
             if (need_value) {
                 if (attached) |a| {
@@ -1422,7 +1460,16 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                 },
                 'd' => delim = if (val.?.len == 0) 0 else val.?[0],
                 'a' => array_var = val,
-                'u' => stdin_fd = std.fmt.parseInt(compat.posix.fd_t, val.?, 10) catch 0,
+                'u' => {
+                    stdin_fd = std.fmt.parseInt(compat.posix.fd_t, val.?, 10) catch {
+                        try shell.stderr().print("read: {s}: invalid file descriptor\n", .{val.?});
+                        return 1;
+                    };
+                    if (stdin_fd < 0) {
+                        try shell.stderr().print("read: {s}: invalid file descriptor\n", .{val.?});
+                        return 1;
+                    }
+                },
                 's' => silent = true,
                 'r' => raw = true,
                 'i' => {}, // initial text for readline (no readline editing in pzish)
@@ -1500,6 +1547,8 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     // track EOF so we can report failure (like bash: read returns non-zero at
     // end of input). without this, `while read x` never terminates on a pipe.
     var hit_eof = false;
+    var n_eof = false; // -N reached EOF before reading the requested count
+    var encoded = false; // value contains LIT_CTRL escape markers
 
     // Growable buffer holding the bytes read this call across all modes.
     var value: []const u8 = &.{};
@@ -1531,12 +1580,13 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                 var ch: [4]u8 = undefined;
                 const r = (readUtf8Char(stdin_fd, timeout_ms, delim, true, &ch) catch return 1) orelse {
                     hit_eof = true;
+                    n_eof = true;
                     break;
                 };
                 try line_buf.appendSlice(shell.allocator, ch[0..r.len]);
                 chars_read += 1;
             }
-            if (chars_read < exact_chars.?) return 1; // -N early EOF fails (#175)
+            // -N early EOF still assigns what was read before returning 1 (#230).
         } else if (nchars) |limit| {
             var chars_read: usize = 0;
             while (chars_read < limit) {
@@ -1553,12 +1603,16 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                     };
                     // backslash-newline continues the line without counting a char
                     if (r2.len == 0 and r2.hit_delim) continue;
-                    try line_buf.appendSlice(shell.allocator, ch[0..r2.len]);
+                    encoded = true;
+                    try appendReadSlice(shell.allocator, &line_buf, ch[0..r2.len], true);
                     chars_read += 1;
                     if (r2.hit_delim) break;
                     continue;
                 }
-                try line_buf.appendSlice(shell.allocator, ch[0..r.len]);
+                if (!raw) {
+                    encoded = true;
+                    try appendReadSlice(shell.allocator, &line_buf, ch[0..r.len], false);
+                } else try line_buf.appendSlice(shell.allocator, ch[0..r.len]);
                 chars_read += 1;
                 if (r.hit_delim) break;
             }
@@ -1585,8 +1639,14 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                         break;
                     }
                     if (c[0] == '\n') continue;
+                    encoded = true;
+                    try appendReadByte(shell.allocator, &line_buf, c[0], true);
+                    continue;
                 }
-                try line_buf.append(shell.allocator, c[0]);
+                if (!raw) {
+                    encoded = true;
+                    try appendReadByte(shell.allocator, &line_buf, c[0], false);
+                } else try line_buf.append(shell.allocator, c[0]);
             }
         }
         value = line_buf.items;
@@ -1606,24 +1666,30 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
         }
         var it = glob.IfsSplitter.init(value, ifs);
         while (it.next()) |field| {
-            try fields.append(shell.allocator, try shell.allocator.dupe(u8, field));
+            try fields.append(shell.allocator, try decodedField(shell.allocator, field, encoded));
         }
         try shell.setArray(name, fields.items);
-        return if (hit_eof and exact_chars == null) 1 else 0;
+        return if ((hit_eof and exact_chars == null) or n_eof) 1 else 0;
     }
 
     if (varnames_start >= args.len) {
         // no variable specified, use REPLY
-        try setVar(shell, "REPLY", value);
+        const f = try decodedField(shell.allocator, value, encoded);
+        defer shell.allocator.free(f);
+        try setVar(shell, "REPLY", f);
     } else {
         const varnames = args[varnames_start..];
         if (varnames.len == 1) {
             // single variable gets the whole line with leading/trailing IFS
             // whitespace stripped (bash behaviour)
-            try setVar(shell, varnames[0], if (exact_chars != null) value else stripIfsWs(value, ifs));
+            const f = try decodedField(shell.allocator, if (exact_chars != null) value else stripIfsWs(value, ifs), encoded);
+            defer shell.allocator.free(f);
+            try setVar(shell, varnames[0], f);
         } else if (ifs.len == 0) {
             // Empty IFS disables splitting: first var gets the whole line.
-            try setVar(shell, varnames[0], value);
+            const f = try decodedField(shell.allocator, value, encoded);
+            defer shell.allocator.free(f);
+            try setVar(shell, varnames[0], f);
             for (varnames[1..]) |name| try setVar(shell, name, "");
         } else {
             // Multiple variables: split on POSIX/UTF-8 IFS; the last variable
@@ -1653,7 +1719,9 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                             if (!has_ifs) tail = before;
                         }
                     }
-                    try setVar(shell, name, tail);
+                    const f = try decodedField(shell.allocator, tail, encoded);
+                    defer shell.allocator.free(f);
+                    try setVar(shell, name, f);
                     break;
                 }
                 var end: usize = 0;
@@ -1662,7 +1730,9 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                     if (glob.isIfsChar(ifs, ch)) break;
                     end += ch.len;
                 }
-                try setVar(shell, name, rest[0..end]);
+                const f = try decodedField(shell.allocator, rest[0..end], encoded);
+                defer shell.allocator.free(f);
+                try setVar(shell, name, f);
                 rest = trimLeadingIfsWs(rest[end..], ifs);
                 if (rest.len > 0) {
                     const ch = glob.decodeUtf8At(rest, 0);
@@ -1679,7 +1749,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     // breaks/returns before EOF is seen), so a partial final line without a
     // trailing newline still reports failure — its data is assigned, but a
     // `while read` loop correctly skips the body for it, matching bash.
-    return if (hit_eof and exact_chars == null) 1 else 0;
+    return if ((hit_eof and exact_chars == null) or n_eof) 1 else 0;
 }
 
 // mapfile / readarray — read lines of stdin into an array variable.
