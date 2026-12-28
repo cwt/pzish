@@ -175,8 +175,10 @@ pub const Lexer = struct {
         try types.validateShellSafe(input);
         // A buffered token is built from input bytes; the lexer adds at most
         // two bytes per input byte (quote sentinels, `$x` -> `${x}`), so this
-        // bound cannot be exceeded. bufAppend still fails closed if it were.
-        const cap = input.len * 2 + 64;
+        // bound cannot be exceeded for small inputs. Cap at 16 KiB so large
+        // scripts do not allocate two buffers proportional to the whole file;
+        // bufAppend still fails closed on an oversized token (#217).
+        const cap = @min(input.len * 2 + 64, 16 * 1024);
         const b0 = try allocator.alloc(u8, cap);
         errdefer allocator.free(b0);
         const b1 = try allocator.alloc(u8, cap);

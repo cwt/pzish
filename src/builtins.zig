@@ -9,6 +9,7 @@ const input_mod = @import("input.zig");
 const BindableAction = input_mod.BindableAction;
 const glob = @import("glob.zig");
 const compat = @import("compat.zig");
+const types = @import("types.zig");
 const foreground = @import("foreground.zig");
 const session_mod = @import("session.zig");
 // libc's variadic snprintf gives exact C printf flags/precision/%g semantics.
@@ -2429,7 +2430,7 @@ fn sourceFileWithArgs(shell: *Shell, builtin_name: []const u8, filename: []const
     };
     defer file.close(compat.io());
 
-    const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), filename, shell.allocator, .limited(1024 * 1024)) catch {
+    const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), filename, shell.allocator, .limited(types.MAX_SCRIPT_LENGTH)) catch {
         try shell.stderr().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
         return 1;
     };

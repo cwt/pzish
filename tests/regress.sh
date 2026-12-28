@@ -1847,6 +1847,11 @@ same_as_bash "array assignment brace/pathname expansion (#201)" \
 expect "deeply nested extglob does not overflow the stack (#207)" 'rc=1' 0 \
     'p=$(python3 -c "print(\"@(\"*4000+\"a\"+\")\"*4000)"); [[ "" == $p ]]; echo "rc=$?"'
 
+expect "large scripts over 64 KiB via file, stdin and source (#217)" 'lines=20002 first=start last=end x=20000
+lines=20002 first=start last=end x=20000
+lines=20002 first=start last=end x=20000' 0 \
+    "python3 -c 'open(\"big217.sh\",\"w\").write(\"echo start\n\" + \"echo x\n\"*20000 + \"echo end\n\")'; '$ZISH' --norc big217.sh > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; '$ZISH' --norc < big217.sh > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; '$ZISH' --norc -c 'source big217.sh' > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; rm -f big217.sh out217"
+
 same_as_bash "repeated unset and unset -f free keys (#215)" \
     'unset x; unset x; echo "x=[${x-unset}]"; f(){ echo f; }; unset -f f; f; echo "rc=$?"; for ((i=0;i<2000;i++)); do unset x; unset -f f; done; echo done'
 

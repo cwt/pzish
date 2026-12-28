@@ -4,7 +4,10 @@ const std = @import("std");
 const compat = @import("compat.zig");
 
 // compile-time security bounds
+// A single interactive/edit command or history entry is bounded at 64 KiB;
+// script files, stdin scripts and `source` may be up to 16 MiB (#217).
 pub const MAX_COMMAND_LENGTH = 64 * 1024;
+pub const MAX_SCRIPT_LENGTH = 16 * 1024 * 1024;
 pub const MAX_TOKEN_LENGTH = 1024;
 pub const MAX_RECURSION_DEPTH = 32;
 
@@ -25,7 +28,7 @@ pub fn checkedAdd(comptime T: type, a: T, b: T) !T {
 
 // secure string validation
 pub fn validateShellSafe(input: []const u8) !void {
-    if (input.len > MAX_COMMAND_LENGTH) return error.InputTooLong;
+    if (input.len > MAX_SCRIPT_LENGTH) return error.InputTooLong;
 
     for (input, 0..) |c, idx| {
         // reject dangerous characters; CRLF line endings are normalized by the lexer.

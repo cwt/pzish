@@ -55,7 +55,7 @@ pub const Parser = struct {
     /// Length of the text being parsed. Every list item — command, pipeline
     /// stage, argument — consumes at least one input byte, so this bounds each
     /// construct's count without rejecting anything a real program can contain.
-    /// The bound that actually limits work is `MAX_COMMAND_LENGTH` on the input.
+    /// The bound that actually limits work is `MAX_SCRIPT_LENGTH` on the input.
     source_len: usize,
 
     const Self = @This();
