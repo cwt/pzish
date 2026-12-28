@@ -232,9 +232,9 @@ fn expandSimpleGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: Glo
                 const lit = try unescape(allocator, comp);
                 defer allocator.free(lit);
                 const joined = try joinPath(allocator, prefix, lit);
-                errdefer allocator.free(joined);
-                std.Io.Dir.cwd().access(compat.io(), joined, .{}) catch continue;
-                try next.append(allocator, joined);
+                if (std.Io.Dir.cwd().access(compat.io(), joined, .{})) |_| {
+                    try next.append(allocator, joined);
+                } else |_| allocator.free(joined);
             } else {
                 const dir_path = if (prefix.len == 0) "." else prefix;
                 var dir = std.Io.Dir.cwd().openDir(compat.io(), dir_path, .{ .iterate = true }) catch continue;
@@ -345,7 +345,8 @@ fn expandRecursiveGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: 
                     try allocator.dupe(u8, rest)
                 else
                     try std.fmt.allocPrint(allocator, "{s}/{s}", .{ d, rest });
-                errdefer allocator.free(full);
+                var keep_full = false;
+                defer if (!keep_full) allocator.free(full);
                 if (hasActiveGlobChars(rest)) {
                     const tail = try expandSimpleGlob(allocator, full, opts);
                     defer {
@@ -358,9 +359,9 @@ fn expandRecursiveGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: 
                         try results.append(allocator, owned);
                     }
                 } else {
-                    if (std.Io.Dir.cwd().access(compat.io(), full, .{})) |_| {
-                        try results.append(allocator, full);
-                    } else |_| allocator.free(full);
+                    std.Io.Dir.cwd().access(compat.io(), full, .{}) catch continue;
+                    try results.append(allocator, full);
+                    keep_full = true;
                 }
             }
         } else {
