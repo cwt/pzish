@@ -1140,6 +1140,39 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     defer shell.allocator.free(prefix);
     @memset(prefix, .{});
 
+    // Register cleanup before any expansion so error/fast-path returns never
+    // leak an already expanded tmp_val (#213).
+    defer {
+        var i = n_prefix;
+        while (i > 0) {
+            i -= 1;
+            const p = &prefix[i];
+            if (p.name.len == 0) continue;
+            if (!p.inserted) {
+                if (p.tmp_owned) shell.allocator.free(p.tmp_val);
+                continue;
+            }
+            // Undo a temporary export (leave pre-existing exports alone).
+            if (!p.was_exported) {
+                if (shell.exported.fetchRemove(p.name)) |kv| shell.allocator.free(kv.key);
+            }
+            if (p.had_old) {
+                if (shell.variables.getPtr(p.name)) |val_ptr| {
+                    if (p.tmp_owned or val_ptr.*.ptr != p.tmp_val.ptr)
+                        shell.allocator.free(val_ptr.*);
+                    val_ptr.* = p.old_val;
+                } else {
+                    const name_copy = shell.allocator.dupe(u8, p.name) catch continue;
+                    shell.variables.put(name_copy, p.old_val) catch shell.allocator.free(name_copy);
+                }
+            } else if (shell.variables.fetchRemove(p.name)) |kv| {
+                shell.allocator.free(kv.key);
+                if (p.tmp_owned or kv.value.ptr != p.tmp_val.ptr)
+                    shell.allocator.free(kv.value);
+            }
+        }
+    }
+
     for (0..n_prefix) |i| {
         const assign = node.children[i];
         if (assign.node_type != .assignment or assign.children.len != 2) continue;
@@ -1147,7 +1180,6 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         const raw_val = assign.children[1].value;
 
         // expand variables in the value
-        prefix[i].tmp_owned = true;
         const expanded = if (shell.expandVariables(raw_val)) |v|
             v
         else |err| switch (err) {
@@ -1158,9 +1190,10 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
                 break :blk raw_val;
             },
         };
+        prefix[i].tmp_owned = true;
 
         if (shell.isReadonly(name)) {
-            if (prefix[i].tmp_owned) shell.allocator.free(expanded);
+            shell.allocator.free(expanded);
             try shell.stderr().print("pzish: {s}: readonly variable\n", .{name});
             return 1;
         }
@@ -1190,38 +1223,6 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
             first.tmp_owned = dup.tmp_owned;
             dup.name = "";
             dup.tmp_owned = false;
-        }
-    }
-
-    // cleanup: restore or remove prefix vars after command.
-    // Iterate in REVERSE for nested scopes. Ownership of `tmp_val` lives in
-    // the variables map once inserted:
-    // the callee may reassign or unset it, so free whatever the map holds now
-    // instead of freeing `tmp_val` separately (#147).
-    defer {
-        var i = n_prefix;
-        while (i > 0) {
-            i -= 1;
-            const p = &prefix[i];
-            if (p.name.len == 0 or !p.inserted) continue;
-            // Undo a temporary export (leave pre-existing exports alone).
-            if (!p.was_exported) {
-                if (shell.exported.fetchRemove(p.name)) |kv| shell.allocator.free(kv.key);
-            }
-            if (p.had_old) {
-                if (shell.variables.getPtr(p.name)) |val_ptr| {
-                    if (p.tmp_owned or val_ptr.*.ptr != p.tmp_val.ptr)
-                        shell.allocator.free(val_ptr.*);
-                    val_ptr.* = p.old_val;
-                } else {
-                    const name_copy = shell.allocator.dupe(u8, p.name) catch continue;
-                    shell.variables.put(name_copy, p.old_val) catch shell.allocator.free(name_copy);
-                }
-            } else if (shell.variables.fetchRemove(p.name)) |kv| {
-                shell.allocator.free(kv.key);
-                if (p.tmp_owned or kv.value.ptr != p.tmp_val.ptr)
-                    shell.allocator.free(kv.value);
-            }
         }
     }
 
@@ -3399,8 +3400,8 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
         break :blk try std.mem.concat(shell.allocator, u8, &.{ old, expanded_value });
     } else try shell.allocator.dupe(u8, expanded_value);
+    defer shell.allocator.free(new_value);
     const final_value = try shell.applyVarAttrs(name, new_value);
-    shell.allocator.free(new_value);
     if (shell.variables.getPtr(name)) |value_ptr| {
         shell.allocator.free(value_ptr.*);
         value_ptr.* = final_value;
