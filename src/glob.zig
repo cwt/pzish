@@ -775,12 +775,13 @@ fn nextMemoGen() void {
     }
 }
 
-fn memoKey(pattern: []const u8, text: []const u8, nocase: bool) u64 {
+fn memoKey(pattern: []const u8, text: []const u8, depth: usize, nocase: bool) u64 {
     var h = std.hash.Wyhash.init(0);
     h.update(std.mem.asBytes(&pattern.ptr));
     h.update(std.mem.asBytes(&pattern.len));
     h.update(std.mem.asBytes(&text.ptr));
     h.update(std.mem.asBytes(&text.len));
+    h.update(std.mem.asBytes(&depth));
     h.update(&.{@intFromBool(nocase)});
     return h.final();
 }
@@ -801,7 +802,7 @@ fn matchGlobDepth(pattern: []const u8, text: []const u8, depth: usize, nocase: b
     if (depth > 64) return false;
     // Memoize (pattern suffix, text suffix) so nested extglob backtracking
     // stays polynomial instead of exponential (#185).
-    const key = memoKey(pattern, text, nocase);
+    const key = memoKey(pattern, text, depth, nocase);
     const slot = &memo_table[@intCast(key % memo_table.len)];
     if (slot.gen == memo_gen and slot.key == key) return slot.value;
     const result = matchGlobDepthImpl(pattern, text, depth, nocase);
@@ -848,7 +849,7 @@ fn matchGlobDepthImpl(pattern: []const u8, text: []const u8, depth: usize, nocas
         }
         return false;
     }
-    return patternMatchesEmpty(pattern, p, nocase);
+    return patternMatchesEmpty(pattern, p, depth, nocase);
 }
 
 /// Try every viable end position of an extglob group (longest first) and
@@ -865,7 +866,7 @@ fn tryExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize, depth: 
     var cand: [256]usize = undefined;
 
     if (op == '@' or op == '?') {
-        n = extAlternativeEnds(body, text, t, &ends, ends.len, nocase);
+        n = extAlternativeEnds(body, text, t, &ends, ends.len, depth, nocase);
         if (op == '?' and n < ends.len) {
             ends[n] = t;
             n += 1;
@@ -873,7 +874,7 @@ fn tryExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize, depth: 
     } else if (op == '!') {
         // Bash `!(pat)` matches any text NOT matched by pat (not just one
         // character), including the empty string (#181).
-        const c = extAlternativeEnds(body, text, t, &cand, cand.len, nocase);
+        const c = extAlternativeEnds(body, text, t, &cand, cand.len, depth, nocase);
         var whole_matched = false;
         for (cand[0..c]) |e| if (e == text.len) {
             whole_matched = true;
@@ -897,7 +898,7 @@ fn tryExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize, depth: 
         var si: usize = 0;
         while (si < ns and n < ends.len) : (si += 1) {
             const cur = step_starts[si];
-            const c = extAlternativeEnds(body, text, cur, &cand, @min(cand.len, ends.len - n), nocase);
+            const c = extAlternativeEnds(body, text, cur, &cand, @min(cand.len, ends.len - n), depth, nocase);
             var ci = c;
             while (ci > 0) : (ci -= 1) {
                 const e = cand[ci - 1];
@@ -945,11 +946,11 @@ fn tryExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize, depth: 
 }
 
 /// True when pattern[p..] can match zero text characters ('*' or '?(...)').
-fn patternMatchesEmpty(pattern: []const u8, start: usize, nocase: bool) bool {
+fn patternMatchesEmpty(pattern: []const u8, start: usize, depth: usize, nocase: bool) bool {
     var p = start;
     while (p < pattern.len) {
         if (isExtGlobStart(pattern, p)) {
-            return tryExtGlob(pattern, p, "", 0, 0, nocase);
+            return tryExtGlob(pattern, p, "", 0, depth + 1, nocase);
         } else if (pattern[p] == '*') {
             p += 1;
         } else return false;
@@ -984,9 +985,9 @@ fn extGlobClose(pattern: []const u8, open: usize) ?usize {
 
 /// Collect all text end positions reachable by any top-level '|' alternative
 /// matching a prefix of text[t..], longest first (#181).
-fn extAlternativeEnds(body: []const u8, text: []const u8, t: usize, ends: *[256]usize, max: usize, nocase: bool) usize {
+fn extAlternativeEnds(body: []const u8, text: []const u8, t: usize, ends: *[256]usize, max: usize, depth: usize, nocase: bool) usize {
     var n: usize = 0;
-    var depth: usize = 0;
+    var paren_depth: usize = 0;
     var alt_start: usize = 0;
     var i: usize = 0;
     while (i <= body.len) : (i += 1) {
@@ -997,15 +998,15 @@ fn extAlternativeEnds(body: []const u8, text: []const u8, t: usize, ends: *[256]
                 i += 1;
                 continue;
             }
-            if (c == '(') depth += 1 else if (c == ')') {
-                if (depth > 0) depth -= 1;
+            if (c == '(') paren_depth += 1 else if (c == ')') {
+                if (paren_depth > 0) paren_depth -= 1;
             }
         }
-        if (depth == 0 and (c == '|' or at_end)) {
+        if (paren_depth == 0 and (c == '|' or at_end)) {
             const alt = body[alt_start..i];
             var te = text.len;
             while (te >= t) {
-                if (matchGlobDepth(alt, text[t..te], 0, nocase)) {
+                if (matchGlobDepth(alt, text[t..te], depth + 1, nocase)) {
                     var dup = false;
                     for (ends[0..n]) |e| if (e == te) {
                         dup = true;
