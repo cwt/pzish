@@ -1855,6 +1855,9 @@ expect "source reads one open handle so FIFOs do not deadlock (#231)" 'sourced-o
 after' 0 \
     "rm -f sf231; mkfifo sf231; (sleep 0.2; printf 'echo sourced-ok\n' > sf231) & timeout 8 '$ZISH' --norc -c 'source sf231; echo after'; rm -f sf231"
 
+same_as_bash "test/[[ syntax, arith operands, ERE and BASH_REMATCH (#237)" \
+    '[ -z "]" ]; echo $?; test "]" = "]"; echo $?; test ! a = b; echo $?; [[ 1+1 -eq 2 ]]; echo $?; [[ 010 -eq 10 ]]; echo $?; [[ 0x10 -eq 16 ]]; echo $?; [[ a =~ a|b ]]; echo $?; [[ abab =~ ^(ab)*$ ]]; echo $?; [[ aaa =~ ^a{3}$ ]]; echo $?; [[ abc =~ b(.) ]]; echo "${BASH_REMATCH[1]}"; touch f237; chmod 010 f237; [ -x f237 ]; echo $?; [ /no/such -ot /etc/passwd ]; echo $?; rm -f f237'
+
 same_as_bash "extglob in patsub, replacement escaping, bounded scan (#236)" \
     'shopt -s extglob; x=abc; echo "${x//@(a|c)/X}"; printf "%s\n" "${x/a/\&}" "${x/a/&}"; x=$(printf "a%.0s" $(seq 1 4000)); y=${x//*b/X}; echo ${#y}'
 

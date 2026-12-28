@@ -670,7 +670,8 @@ fn evaluateTestBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
         arg_count += 1;
     }
 
-    // Evaluate test expression with stack-allocated args
+    // Evaluate test expression with stack-allocated args (closing `]` already
+    // stripped above; evaluateTestExpr must not strip it a second time, #237).
     const res = evaluateTestExpr(shell, arg_slices[0..arg_count]) catch |err| switch (err) {
         error.TestSyntax => return 2,
     };
@@ -688,12 +689,7 @@ pub const TestSyntax = error{TestSyntax};
 
 /// POSIX 1/2/3/4/5+ argument `test` / `[` rules (#177). Returns
 /// error.TestSyntax for malformed expressions (bash exits with status 2).
-pub fn evaluateTestExpr(shell: *Shell, args_in: []const []const u8) TestSyntax!bool {
-    var args = args_in;
-    // Strip a trailing `]` for the `[` form.
-    if (args.len > 0 and args[args.len - 1].len == 1 and args[args.len - 1][0] == ']')
-        args = args[0 .. args.len - 1];
-
+pub fn evaluateTestExpr(shell: *Shell, args: []const []const u8) TestSyntax!bool {
     return parseTestOr(shell, args);
 }
 
@@ -737,7 +733,7 @@ fn parseTestAnd(shell: *Shell, args: []const []const u8) TestSyntax!bool {
 
 fn isUnaryTestOp(s: []const u8) bool {
     if (s.len != 2 or s[0] != '-') return false;
-    return std.mem.indexOfScalar(u8, "bcdefghGLnopprRstuwxozOv", s[1]) != null;
+    return std.mem.indexOfScalar(u8, "abcdefghGLklmnopprRstuwxozOvS", s[1]) != null;
 }
 
 fn isBinaryTestOp(s: []const u8) bool {
@@ -756,10 +752,6 @@ fn parseTestPrimary(shell: *Shell, args: []const []const u8) TestSyntax!bool {
     while (rest.len > 0 and std.mem.eql(u8, rest[0], "!")) {
         negate = !negate;
         rest = rest[1..];
-        if (rest.len == 3) {
-            if (!(std.mem.eql(u8, rest[0], "(") and std.mem.eql(u8, rest[2], ")")))
-                return error.TestSyntax;
-        }
     }
     if (rest.len == 0) return error.TestSyntax;
 
@@ -4727,6 +4719,23 @@ fn evaluateTestPrimaryNode(shell: *Shell, operands: []const *const ast.AstNode) 
     return if (negate) !result else result;
 }
 
+/// `[[ a -eq b ]]` evaluates operands as shell arithmetic (variables, hex,
+/// octal, expressions), unlike POSIX `test` (#237).
+fn parseTestArith(shell: *Shell, s: []const u8) ?i64 {
+    const trimmed = std.mem.trim(u8, s, " \t\n\r");
+    if (trimmed.len == 0) return null;
+    return arith.evaluateArithmetic(shell, trimmed) catch null;
+}
+
+// POSIX ERE via libc: full alternation, groups, {m,n} quantifiers and capture
+// groups for BASH_REMATCH (#237). regcomp takes a regex_t whose size varies by
+// libc; 256 bytes with 16-byte alignment covers Linux/macOS/BSD implementations.
+const RegMatch = extern struct { rm_so: c_int, rm_eo: c_int };
+const c_access = @extern(*const fn ([*:0]const u8, c_int) callconv(.c) c_int, .{ .name = "access" });
+const c_regcomp = @extern(*const fn (*anyopaque, [*:0]const u8, c_int) callconv(.c) c_int, .{ .name = "regcomp" });
+const c_regexec = @extern(*const fn (*anyopaque, [*:0]const u8, usize, [*]RegMatch, c_int) callconv(.c) c_int, .{ .name = "regexec" });
+const c_regfree = @extern(*const fn (*anyopaque) callconv(.c) void, .{ .name = "regfree" });
+
 const PatternMode = enum { glob, regex };
 
 /// A word as a glob pattern (`case`, `[[ == ]]`) or ERE (`[[ =~ ]]`): unquoted
@@ -4821,34 +4830,34 @@ fn evaluateTestPrimary(shell: *Shell, args: []const []const u8, op_nodes: []cons
         } else if (std.mem.eql(u8, op, "=~")) {
             const pat = try patternFromWord(shell, op_nodes[2], .regex);
             defer shell.allocator.free(pat);
-            return matchRegex(pat, left);
+            return matchRegex(shell, pat, left);
         } else if (std.mem.eql(u8, op, "<")) {
             return std.mem.order(u8, left, right) == .lt;
         } else if (std.mem.eql(u8, op, ">")) {
             return std.mem.order(u8, left, right) == .gt;
         } else if (std.mem.eql(u8, op, "-eq")) {
-            const l = fastParseI64(left) orelse return false;
-            const r = fastParseI64(right) orelse return false;
+            const l = parseTestArith(shell, left) orelse return false;
+            const r = parseTestArith(shell, right) orelse return false;
             return l == r;
         } else if (std.mem.eql(u8, op, "-ne")) {
-            const l = fastParseI64(left) orelse return false;
-            const r = fastParseI64(right) orelse return false;
+            const l = parseTestArith(shell, left) orelse return false;
+            const r = parseTestArith(shell, right) orelse return false;
             return l != r;
         } else if (std.mem.eql(u8, op, "-lt")) {
-            const l = fastParseI64(left) orelse return false;
-            const r = fastParseI64(right) orelse return false;
+            const l = parseTestArith(shell, left) orelse return false;
+            const r = parseTestArith(shell, right) orelse return false;
             return l < r;
         } else if (std.mem.eql(u8, op, "-gt")) {
-            const l = fastParseI64(left) orelse return false;
-            const r = fastParseI64(right) orelse return false;
+            const l = parseTestArith(shell, left) orelse return false;
+            const r = parseTestArith(shell, right) orelse return false;
             return l > r;
         } else if (std.mem.eql(u8, op, "-le")) {
-            const l = fastParseI64(left) orelse return false;
-            const r = fastParseI64(right) orelse return false;
+            const l = parseTestArith(shell, left) orelse return false;
+            const r = parseTestArith(shell, right) orelse return false;
             return l <= r;
         } else if (std.mem.eql(u8, op, "-ge")) {
-            const l = fastParseI64(left) orelse return false;
-            const r = fastParseI64(right) orelse return false;
+            const l = parseTestArith(shell, left) orelse return false;
+            const r = parseTestArith(shell, right) orelse return false;
             return l >= r;
         } else if (std.mem.eql(u8, op, "-nt") or std.mem.eql(u8, op, "-ot") or std.mem.eql(u8, op, "-ef")) {
             return fileCompare(op, left, right);
@@ -4896,9 +4905,12 @@ fn evaluateUnaryTest(shell: *Shell, opc: u8, operand: []const u8) bool {
         },
         'x' => blk: {
             // stat, don't open: open(2) on a FIFO with no writer blocks forever.
-            // statPosix never opens.
+            // access(X_OK) honours the caller's effective permissions (#237).
+            if (compat.posix.toPosixPath(operand)) |pathz| {
+                if (c_access(&pathz, 1) == 0) break :blk true; // X_OK
+            } else |_| break :blk false;
             const st = statPosix(operand) orelse break :blk false;
-            break :blk (st.mode & 0o111) != 0;
+            break :blk compat.posix.geteuid() == 0 and (st.mode & 0o111) != 0;
         },
         's' => blk: {
             const stat = cwd.statFile(compat.io(), operand, .{}) catch break :blk false;
@@ -5001,9 +5013,9 @@ fn fileCompare(op: []const u8, a: []const u8, b: []const u8) bool {
         if (sa == null or sb == null) return false;
         return sa.?.dev == sb.?.dev and sa.?.ino == sb.?.ino;
     }
-    // A nonexistent file is older than any existing one (#177): -nt uses
-    // minInt, -ot uses maxInt for either side.
-    const missing: i128 = if (std.mem.eql(u8, op, "-nt")) std.math.minInt(i128) else std.math.maxInt(i128);
+    // A nonexistent file is older than any existing one: use minInt for both
+    // -nt and -ot so `[ missing -ot existing ]` is true (#177, #237).
+    const missing: i128 = std.math.minInt(i128);
     const ta: i128 = if (sa) |s| mtimeNs(s) else missing;
     const tb: i128 = if (sb) |s| mtimeNs(s) else missing;
     if (std.mem.eql(u8, op, "-nt")) return ta > tb;
@@ -5014,157 +5026,94 @@ fn mtimeNs(st: compat.posix.FileStat) i128 {
     return st.mtime_ns;
 }
 
-// Minimal POSIX ERE matcher for the `=~` operator. Supports: literals, `.`,
-// anchors `^`/`$`, character classes `[...]`/`[^...]` (with ranges), grouping
-// `(...)` with `|` alternation, and quantifiers `*`, `+`, `?` on the preceding
-// atom. Returns true if the pattern matches any substring of `text` (unanchored).
-fn matchRegex(pattern: []const u8, text: []const u8) bool {
-    if (pattern.len == 0) return true;
-    if (pattern[0] == '^') {
-        return reMatchHere(pattern[1..], text);
-    }
+/// Expand multibyte UTF-8 ranges inside bracket expressions (e.g. `[ก-ฮ]`)
+/// into explicit characters: libc regex uses locale collation for ranges while
+/// bash uses Unicode codepoints (#237).
+fn expandUtf8RegexRanges(alloc: std.mem.Allocator, pat: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
     var i: usize = 0;
-    while (true) {
-        if (reMatchHere(pattern, text[i..])) return true;
-        if (i >= text.len) return false;
-        i += glob.decodeUtf8At(text, i).len;
-    }
-}
-
-// Match pattern anchored at the start of text.
-fn reMatchHere(pattern: []const u8, text: []const u8) bool {
-    if (pattern.len == 0) return true;
-    if (pattern.len == 1 and pattern[0] == '$') return text.len == 0;
-
-    // Grouping with alternation: expand each alternative followed by the rest.
-    if (pattern[0] == '(') {
-        var depth: usize = 1;
-        var close: usize = 1;
-        while (close < pattern.len and depth > 0) : (close += 1) {
-            if (pattern[close] == '\\' and close + 1 < pattern.len) {
-                close += 1;
+    while (i < pat.len) {
+        if (pat[i] != '[') {
+            try out.append(alloc, pat[i]);
+            i += 1;
+            continue;
+        }
+        try out.append(alloc, '[');
+        i += 1;
+        if (i < pat.len and pat[i] == '^') {
+            try out.append(alloc, '^');
+            i += 1;
+        }
+        while (i < pat.len and pat[i] != ']') {
+            if (pat[i] == '[' and i + 1 < pat.len and pat[i + 1] == ':') {
+                // POSIX character class [:alpha:] — copy verbatim.
+                const close = std.mem.indexOf(u8, pat[i + 2 ..], ":]") orelse break;
+                try out.appendSlice(alloc, pat[i .. i + 2 + close + 2]);
+                i += 2 + close + 2;
                 continue;
             }
-            if (pattern[close] == '(') depth += 1 else if (pattern[close] == ')') depth -= 1;
-        }
-        if (depth == 0) {
-            const body = pattern[1 .. close - 1];
-            const rest = pattern[close..];
-            var buf: [512]u8 = undefined;
-            var start: usize = 0;
-            var i: usize = 0;
-            var gdepth: usize = 0;
-            while (i <= body.len) : (i += 1) {
-                const c: u8 = if (i == body.len) '|' else body[i];
-                if (i < body.len) {
-                    if (c == '\\' and i + 1 < body.len) {
-                        i += 1;
-                        continue;
+            const c1 = glob.decodeUtf8At(pat, i);
+            const l1 = c1.len;
+            if (i + l1 < pat.len and pat[i + l1] == '-' and i + l1 + 1 < pat.len) {
+                const c2 = glob.decodeUtf8At(pat, i + l1 + 1);
+                if (c1.valid and c2.valid and l1 > 1 and c2.len > 1 and c2.cp >= c1.cp and c2.cp - c1.cp <= 2048) {
+                    var cp = c1.cp;
+                    var buf: [4]u8 = undefined;
+                    while (cp <= c2.cp) : (cp += 1) {
+                        const n = std.unicode.utf8Encode(cp, &buf) catch break;
+                        try out.appendSlice(alloc, buf[0..n]);
                     }
-                    if (c == '(') gdepth += 1 else if (c == ')') {
-                        if (gdepth > 0) gdepth -= 1;
-                    }
-                }
-                if (gdepth == 0 and (c == '|' or i == body.len)) {
-                    const alt = body[start..i];
-                    if (alt.len + rest.len <= buf.len) {
-                        @memcpy(buf[0..alt.len], alt);
-                        @memcpy(buf[alt.len .. alt.len + rest.len], rest);
-                        if (reMatchHere(buf[0 .. alt.len + rest.len], text)) return true;
-                    }
-                    start = i + 1;
+                    i += l1 + 1 + c2.len;
+                    continue;
                 }
             }
-            return false;
+            try out.appendSlice(alloc, pat[i .. i + l1]);
+            i += l1;
+        }
+        if (i < pat.len and pat[i] == ']') {
+            try out.append(alloc, ']');
+            i += 1;
         }
     }
+    return out.toOwnedSlice(alloc);
+}
 
-    // Determine the length of the first atom (a single UTF-8 char, `.`, or `[...]`).
-    const atom_len = reAtomLen(pattern);
-    const has_quant = atom_len < pattern.len and (pattern[atom_len] == '*' or pattern[atom_len] == '+' or pattern[atom_len] == '?');
+/// POSIX ERE match for `[[ text =~ pattern ]]`, populating BASH_REMATCH with
+/// the whole match and capture groups (#237).
+fn matchRegex(shell: *Shell, pattern: []const u8, text: []const u8) bool {
+    var storage: [256]u8 align(16) = undefined;
+    const re: *anyopaque = @ptrCast(&storage);
+    const expanded = expandUtf8RegexRanges(shell.allocator, pattern) catch return false;
+    defer shell.allocator.free(expanded);
+    const pat_z = shell.allocator.dupeSentinel(u8, expanded, 0) catch return false;
+    defer shell.allocator.free(pat_z);
+    const text_z = shell.allocator.dupeSentinel(u8, text, 0) catch return false;
+    defer shell.allocator.free(text_z);
 
-    if (has_quant) {
-        const quant = pattern[atom_len];
-        const rest = pattern[atom_len + 1 ..];
-        return reMatchQuant(pattern[0..atom_len], quant, rest, text);
+    if (c_regcomp(re, pat_z.ptr, 1) != 0) return false; // REG_EXTENDED
+    defer c_regfree(re);
+
+    var group_count: usize = 1;
+    for (pattern) |c| {
+        if (c == '(') group_count += 1;
     }
+    group_count = @min(group_count, 64);
+    var matches: [64]RegMatch = undefined;
+    if (c_regexec(re, text_z.ptr, group_count, &matches, 0) != 0) return false;
 
-    if (text.len > 0) {
-        const ch = glob.decodeUtf8At(text, 0);
-        if (reAtomMatches(pattern[0..atom_len], ch)) {
-            return reMatchHere(pattern[atom_len..], text[ch.len..]);
+    var values: [64][]const u8 = undefined;
+    for (matches[0..group_count], 0..) |m, idx| {
+        if (m.rm_so < 0 or m.rm_eo < m.rm_so) {
+            values[idx] = "";
+        } else {
+            const s: usize = @intCast(m.rm_so);
+            const e: usize = @intCast(@min(m.rm_eo, @as(c_int, @intCast(text.len))));
+            values[idx] = text[s..e];
         }
     }
-    return false;
-}
-
-fn reMatchQuant(atom: []const u8, quant: u8, rest: []const u8, text: []const u8) bool {
-    switch (quant) {
-        '?' => {
-            if (text.len > 0) {
-                const ch = glob.decodeUtf8At(text, 0);
-                if (reAtomMatches(atom, ch) and reMatchHere(rest, text[ch.len..])) return true;
-            }
-            return reMatchHere(rest, text);
-        },
-        '*', '+' => {
-            var byte_end: usize = 0;
-            var count: usize = 0;
-            while (byte_end < text.len) {
-                const ch = glob.decodeUtf8At(text, byte_end);
-                if (!reAtomMatches(atom, ch)) break;
-                byte_end += ch.len;
-                count += 1;
-            }
-            const min: usize = if (quant == '+') 1 else 0;
-            var n = count;
-            var cur_end = byte_end;
-            while (n >= min) {
-                if (reMatchHere(rest, text[cur_end..])) return true;
-                if (n == 0) break;
-                n -= 1;
-                cur_end = glob.prevUtf8Boundary(text, cur_end);
-            }
-            return false;
-        },
-        else => return false,
-    }
-}
-
-// Length in bytes of the first regex atom in pattern.
-fn reAtomLen(pattern: []const u8) usize {
-    if (pattern.len == 0) return 0;
-    if (pattern[0] == '\\' and pattern.len >= 2) return 1 + glob.decodeUtf8At(pattern, 1).len;
-    if (pattern[0] == '[') {
-        if (glob.findBracketEnd(pattern, 0)) |close_idx| return close_idx + 1;
-        return 1;
-    }
-    return glob.decodeUtf8At(pattern, 0).len;
-}
-
-fn reAtomMatches(atom: []const u8, ch: glob.Utf8Char) bool {
-    if (atom.len == 0) return false;
-    if (atom[0] == '\\' and atom.len >= 2) {
-        const esc = glob.decodeUtf8At(atom, 1);
-        return esc.valid == ch.valid and esc.cp == ch.cp;
-    }
-    if (atom[0] == '.') return ch.valid;
-    if (atom[0] == '[') return reClassMatches(atom, ch);
-    const lit = glob.decodeUtf8At(atom, 0);
-    return lit.valid == ch.valid and lit.cp == ch.cp;
-}
-
-fn reClassMatches(class: []const u8, ch: glob.Utf8Char) bool {
-    if (!ch.valid) return false;
-    // class is like "[...]" or "[^...]"
-    if (class.len < 2 or class[class.len - 1] != ']') return false;
-    var start: usize = 1;
-    var negate = false;
-    if (start < class.len - 1 and class[start] == '^') {
-        negate = true;
-        start += 1;
-    }
-    return glob.matchBracketBody(class[start .. class.len - 1], negate, ch);
+    shell.setArray("BASH_REMATCH", values[0..group_count]) catch {};
+    return true;
 }
 
 /// Single owner of scalar variable assignment (updates in place, errdefer on new keys).
