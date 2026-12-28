@@ -1851,6 +1851,12 @@ expect "redirect saves closed fds before opening target (#221)" 'first
 rc=1' 0 \
     'echo first 3>f221; echo second >&3; echo "rc=$?"; exec 1>&-; : > /tmp/out221; echo leak; grep -q leak /tmp/out221 && exit 9; rm -f f221 /tmp/out221'
 
+expect "multi-digit fd redirects are not truncated (#223)" 'rc=1
+rc=1
+hi
+rc=0' 0 \
+    "'$ZISH' -c \"echo hi 2>&10; echo rc=\\\$?\"; '$ZISH' -c \"echo hi >&20; echo rc=\\\$?\"; '$ZISH' -c \"echo hi 2>&1; echo rc=\\\$?\""
+
 expect "n<<< targets fd n without clobbering stdin; invalid n>&word fails (#222)" 'ORIGINAL
 rc=1
 rc=1' 0 \

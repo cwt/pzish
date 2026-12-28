@@ -773,7 +773,9 @@ pub const Lexer = struct {
                                 return self.makeTokenValue(.RedirectFd, ">|");
                             }
                             if (self.peek() == @as(u8, '&')) {
-                                if (self.peekN(1) == @as(u8, '2')) {
+                                if (self.peekN(1) == @as(u8, '2') and
+                                    !(self.peekN(2) != null and std.ascii.isDigit(self.peekN(2).?)))
+                                {
                                     _ = self.advance(); // &
                                     _ = self.advance(); // 2
                                     return self.makeTokenValue(.RedirectToStderr, ">&2");
@@ -832,7 +834,8 @@ pub const Lexer = struct {
                                 // keep existing token identities for the common stderr cases
                                 if (is_out) {
                                     if (single_digit and fd == '2' and self.peek() == @as(u8, '&') and
-                                        self.peekN(1) == @as(u8, '1'))
+                                        self.peekN(1) == @as(u8, '1') and
+                                        !(self.peekN(2) != null and std.ascii.isDigit(self.peekN(2).?)))
                                     {
                                         _ = self.advance();
                                         _ = self.advance();
