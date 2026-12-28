@@ -5587,16 +5587,19 @@ fn appendQuotedArrayFields(shell: *Shell, name: []const u8, out: *std.ArrayList(
     }
 }
 
-// Remove positional parameters $1..$99 (freeing their storage).
-fn clearPositionals(shell: *Shell) void {
+// Remove all positional parameters $1..$# (freeing their storage). Call before
+// `$#` is overwritten so stale parameters above the new count are cleared too
+// (#202); savePositionals captures the same 1..positionalCount range.
+pub fn clearPositionals(shell: *Shell) void {
+    const count = positionalCount(shell);
     var i: usize = 1;
-    while (i <= 99) : (i += 1) {
+    while (i <= count) : (i += 1) {
         var nb: [16]u8 = undefined;
         const ns = std.fmt.bufPrint(&nb, "{d}", .{i}) catch break;
         if (shell.variables.fetchRemove(ns)) |kv| {
             shell.allocator.free(kv.key);
             shell.allocator.free(kv.value);
-        } else break;
+        }
     }
 }
 

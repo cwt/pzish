@@ -2085,15 +2085,9 @@ fn shellOptionOn(shell: *Shell, name: []const u8) ?bool {
 }
 
 fn setPositionalsFrom(shell: *Shell, args: []const []const u8) !void {
-    var i: usize = 1;
-    while (i <= 99) : (i += 1) {
-        var num_buf: [16]u8 = undefined;
-        const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{i}) catch break;
-        if (shell.variables.fetchRemove(num_str)) |kv| {
-            shell.allocator.free(kv.key);
-            shell.allocator.free(kv.value);
-        } else break;
-    }
+    // Shared owner clears $1..$# using the previous count, avoiding stale
+    // ${100}+ left behind by `set --` shrinking the argument list (#202).
+    @import("eval.zig").clearPositionals(shell);
     for (args, 1..) |arg, idx| {
         var num_buf: [16]u8 = undefined;
         const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{idx}) catch continue;

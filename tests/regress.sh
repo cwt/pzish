@@ -1844,6 +1844,9 @@ expect "shopt login_shell on with -l --norc (#198)" "0 0 0" 0 \
 same_as_bash "array assignment brace/pathname expansion (#201)" \
     'mkdir -p d201; touch d201/a.txt d201/b.txt d201/c.txt; a=(d201/*); echo "glob=${#a[@]} first=${a[0]}"; a=(x); a+=(d201/*); echo "append=${#a[@]} all=${a[*]}"; a=({p,q}{1,2}); echo "brace=${#a[@]} all=${a[*]}"; x="d201/*.txt"; a=($x); echo "var=${#a[@]} all=${a[*]}"; shopt -s nullglob; a=(d201/zzz*); echo "null=${#a[@]}"; shopt -u nullglob; a=("d201/*"); echo "quoted=${#a[@]} all=${a[*]}"; a=([2]=d201/*); echo "indexed=${#a[@]} all=${a[*]}"; f(){ local a=(d201/*); echo "local=${#a[@]}"; }; f; declare b=(d201/*); echo "declare=${#b[@]}"; shopt -s failglob; a=(d201/zzz*); echo "after_fail=${#a[@]}"'
 
+same_as_bash "positional parameters above 99 cleared on shrink/function/source (#202)" \
+    'printf "echo src:\$#:\${100}:\${150}; set -- s1 s2\n" > pos202.sh; set -- $(seq 1 150); echo "n=$# 100=${100} 150=${150}"; set -- a b; echo "set: n=$# 100=[${100}] 150=[${150}]"; set -- $(seq 1 150); f(){ :; }; f $(seq 1 150); echo "after f: n=$# 150=[${150}]"; g(){ set -- x y; echo "in g: n=$# 100=[${100}] 150=[${150}]"; }; g $(seq 1 150); echo "after g: n=$# 150=[${150}]"; set -- $(seq 1 150); source pos202.sh; echo "after source: n=$# 100=[${100}] 150=[${150}]"'
+
 # Invocation: same argv to both shells. -c is a boolean flag and the command
 # is the first operand, so options may follow it. Claude Code runs
 # `$SHELL -c -l '<cmd>'`; pzish used to take `-l` as the command string.
