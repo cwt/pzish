@@ -212,11 +212,12 @@ fn specialLength(sh: *Shell, name: []const u8) ?usize {
         else => {},
     }
     var buf: [32]u8 = undefined;
+    var flag_buf: [16]u8 = undefined;
     const val: []const u8 = switch (name[0]) {
         '?' => std.fmt.bufPrint(&buf, "{d}", .{sh.last_exit_code}) catch return null,
         '$' => std.fmt.bufPrint(&buf, "{d}", .{sh.shell_pid}) catch return null,
         '!' => std.fmt.bufPrint(&buf, "{d}", .{sh.last_bg_pid}) catch return null,
-        '-' => "him",
+        '-' => sh.optionFlags(&flag_buf),
         else => return null,
     };
     return paramexp.utf8CharCount(val);
@@ -258,25 +259,19 @@ fn parseSubscriptArith(sh: *Shell, input: []const u8, i: *usize) arith.SourceErr
         if (depth == 0 and (c == ':' or c == '}')) break;
         i.* += 1;
     }
-    var raw = std.mem.trim(u8, input[start..i.*], " \t");
+    const raw = std.mem.trim(u8, input[start..i.*], " \t");
     if (raw.len == 0) return 0;
-    // Bash substring tilde negates the offset: `${x:~0}` is `${x: -1}` (#180).
-    var negated = false;
-    if (raw.len > 1 and raw[0] == '~') {
-        raw = raw[1..];
-        negated = true;
+    // Delegate to the arithmetic parser without destructive zero-trimming:
+    // it handles `0x2`, zero-padded digits and unary `~` with proper
+    // precedence (`~0` => -1, `~1+1` => -1) (#180, #235).
+    // Only saturate truly oversized digit runs; zero-padded literals like
+    // `00000000000000000001` are parsed by the wrapping arithmetic parser (#235).
+    if (raw.len > 19 and std.ascii.isDigit(raw[0])) blk: {
+        for (raw) |c| if (!std.ascii.isDigit(c)) break :blk;
+        const significant = std.mem.trimStart(u8, raw, "0");
+        if (significant.len > 19) return std.math.maxInt(i64);
     }
-    raw = std.mem.trimStart(u8, raw, "0"); // leading zeros do not overflow
-    if (raw.len == 0) return if (negated) -1 else 0;
-    const val: i64 = if (raw.len > 19 and std.ascii.isDigit(raw[0])) blk: {
-        var all_digits = true;
-        for (raw) |c| if (!std.ascii.isDigit(c)) {
-            all_digits = false;
-            break;
-        };
-        break :blk if (all_digits) std.math.maxInt(i64) else arith.evaluateArithSource(sh, raw) catch 0;
-    } else arith.evaluateArithSource(sh, raw) catch 0;
-    return if (negated) ~val else val;
+    return arith.evaluateArithSource(sh, raw) catch 0;
 }
 
 /// Find the end of a ${VAR<op>...} operand, respecting nested `${...}` and
@@ -330,11 +325,9 @@ fn appendPositionalSlice(sh: *Shell, result: *std.ArrayList(u8), offset: i64, le
     const count_i: i64 = @intCast(@min(count, std.math.maxInt(i64)));
     const start_i: i64 = if (offset < 0)
         count_i + offset + 1
-    else if (offset == 0)
-        1
     else
         offset;
-    if (start_i < 1) return;
+    if (start_i < 0) return;
     const start: usize = @intCast(start_i);
     const end: usize = if (length) |l| blk: {
         if (l <= 0) return;
@@ -345,7 +338,7 @@ fn appendPositionalSlice(sh: *Shell, result: *std.ArrayList(u8), offset: i64, le
     var emitted: usize = 0;
     while (idx < end and idx <= count) : (idx += 1) {
         var num_buf: [16]u8 = undefined;
-        const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{idx}) catch continue;
+        const num_str = if (idx == 0) "0" else std.fmt.bufPrint(&num_buf, "{d}", .{idx}) catch continue;
         if (sh.variables.get(num_str)) |val| {
             if (emitted > 0) try result.append(sh.allocator, ' ');
             try result.appendSlice(sh.allocator, val);
@@ -429,6 +422,54 @@ fn getVarValue(sh: *Shell, key: []const u8) ?[]const u8 {
 /// (bash expands bare `$arr`, `${arr}`, and `${#arr}` from `arr[0]`).
 fn scalarValue(sh: *Shell, key: []const u8) ?[]const u8 {
     return sh.variables.get(key) orelse sh.getArrayElement(key, 0) orelse sh.dynamicSpecial(key);
+}
+
+/// Apply a ${arr[@]<op>...} modifier to one array element (#235).
+fn applyArrayElementModifier(sh: *Shell, elem: []const u8, input: []const u8, start: usize) ![]u8 {
+    var i = start;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(sh.allocator);
+    if (i < input.len and input[i] == '#') {
+        i += 1;
+        const greedy = i < input.len and input[i] == '#';
+        if (greedy) i += 1;
+        const pe = findParamOperandEnd(input, i, false);
+        const pat = try operandWord(sh, input[i..pe], true);
+        defer sh.allocator.free(pat);
+        try out.appendSlice(sh.allocator, paramexp.stripPrefix(elem, pat, greedy));
+    } else if (i < input.len and input[i] == '%') {
+        i += 1;
+        const greedy = i < input.len and input[i] == '%';
+        if (greedy) i += 1;
+        const pe = findParamOperandEnd(input, i, false);
+        const pat = try operandWord(sh, input[i..pe], true);
+        defer sh.allocator.free(pat);
+        try out.appendSlice(sh.allocator, paramexp.stripSuffix(elem, pat, greedy));
+    } else if (i < input.len and input[i] == '/') {
+        i += 1;
+        const replace_all = i < input.len and input[i] == '/';
+        if (replace_all) i += 1;
+        var anchor: u8 = 0;
+        if (!replace_all and i < input.len and (input[i] == '#' or input[i] == '%')) {
+            anchor = input[i];
+            i += 1;
+        }
+        const pe = findParamOperandEnd(input, i, true);
+        const pat = try operandWord(sh, input[i..pe], true);
+        defer sh.allocator.free(pat);
+        var rep: []const u8 = "";
+        if (pe < input.len and input[pe] == '/') {
+            const re = findParamOperandEnd(input, pe + 1, false);
+            rep = try operandWord(sh, input[pe + 1 .. re], false);
+            defer sh.allocator.free(rep);
+        }
+        const replaced = try paramexp.patternReplaceAnchored(sh.allocator, elem, pat, rep, replace_all, anchor);
+        defer sh.allocator.free(replaced);
+        try out.appendSlice(sh.allocator, replaced);
+    } else {
+        try out.appendSlice(sh.allocator, elem);
+    }
+    return out.toOwnedSlice(sh.allocator);
 }
 
 /// Inherited environ lookup that honours `unset NAME`: expansion, child
@@ -796,30 +837,33 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
 
                 // check for array expansion: ${arr[@]} or ${arr[*]} or ${arr[n]}
                 if (std.mem.endsWith(u8, var_name, "[@]") or std.mem.endsWith(u8, var_name, "[*]")) {
-                    // expand all array elements
                     const is_star = std.mem.endsWith(u8, var_name, "[*]");
                     const arr_name = var_name[0 .. var_name.len - 3];
-                    if (sh.getArrayAll(arr_name)) |elements| {
-                        // Optional ${arr[@]:offset:length} / ${arr[*]:offset:length}.
-                        var slice_off: i64 = 0;
-                        var slice_len: ?i64 = null;
+                    // Optional ${arr[@]:offset:length} / ${arr[*]:offset:length}.
+                    var slice_off: i64 = 0;
+                    var slice_len: ?i64 = null;
+                    if (i < input.len and input[i] == ':') {
+                        i += 1;
+                        slice_off = parseSubscriptArith(sh, input, &i) catch 0;
                         if (i < input.len and input[i] == ':') {
                             i += 1;
-                            slice_off = parseSubscriptArith(sh, input, &i) catch 0;
-                            if (i < input.len and input[i] == ':') {
-                                i += 1;
-                                slice_len = parseSubscriptArith(sh, input, &i) catch 0;
-                            }
+                            slice_len = parseSubscriptArith(sh, input, &i) catch 0;
                         }
-                        while (i < input.len and input[i] != '}') i += 1;
-                        if (i < input.len and input[i] == '}') i += 1;
+                    }
+                    const mod_pos = i;
+                    const has_mod = i < input.len and
+                        (input[i] == '#' or input[i] == '%' or input[i] == '/');
+                    if (i < input.len and input[i] == '}') i += 1;
 
-                        const sep: []const u8 = if (!is_star)
-                            " "
-                        else if (sh.variables.get("IFS")) |ifs|
-                            (if (ifs.len > 0) ifs[0..glob.decodeUtf8At(ifs, 0).len] else "")
-                        else
-                            " ";
+                    const sep: []const u8 = if (!is_star)
+                        " "
+                    else if (sh.variables.get("IFS")) |ifs|
+                        (if (ifs.len > 0) ifs[0..glob.decodeUtf8At(ifs, 0).len] else "")
+                    else
+                        " ";
+                    var joined: std.ArrayList(u8) = .empty;
+                    errdefer joined.deinit(sh.allocator);
+                    if (sh.getArrayAll(arr_name)) |elements| {
                         const total: i64 = @intCast(elements.len);
                         const start: i64 = if (slice_off < 0) @max(0, total + slice_off) else @min(slice_off, total);
                         const end: i64 = if (slice_len) |l|
@@ -828,12 +872,40 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                             total;
                         if (end > start) {
                             for (elements[@intCast(start)..@intCast(end)], 0..) |elem, idx| {
-                                if (idx > 0 and sep.len > 0) try result.appendSlice(sh.allocator, sep);
-                                try result.appendSlice(sh.allocator, elem);
+                                if (idx > 0 and sep.len > 0) try joined.appendSlice(sh.allocator, sep);
+                                if (has_mod) {
+                                    const mapped = try applyArrayElementModifier(sh, elem, input, mod_pos);
+                                    defer sh.allocator.free(mapped);
+                                    try joined.appendSlice(sh.allocator, mapped);
+                                } else try joined.appendSlice(sh.allocator, elem);
                             }
                         }
-                        continue;
+                    } else if (scalarValue(sh, arr_name)) |v| {
+                        // A scalar is its own element 0 in bash (#235).
+                        if (slice_off <= 0 and (slice_len == null or slice_len.? > 0)) {
+                            if (has_mod) {
+                                const mapped = try applyArrayElementModifier(sh, v, input, mod_pos);
+                                defer sh.allocator.free(mapped);
+                                try joined.appendSlice(sh.allocator, mapped);
+                            } else try joined.appendSlice(sh.allocator, v);
+                        }
+                    } else if (sh.opt_nounset) {
+                        std.debug.print("pzish: {s}: unbound variable\n", .{arr_name});
+                        return error.UnboundVariable;
                     }
+                    if (has_mod) {
+                        // Consume the modifier operand up to the closing '}'.
+                        var k = mod_pos;
+                        while (k < input.len) {
+                            const next = findParamOperandEnd(input, k, input[k] == '/');
+                            k = if (next > k) next else k + 1;
+                            if (k >= input.len or input[k] == '}') break;
+                        }
+                        if (k < input.len and input[k] == '}') k += 1;
+                        i = k;
+                    }
+                    try result.appendSlice(sh.allocator, joined.items);
+                    continue;
                 } else if (splitSubscript(var_name)) |sub| {
                     // array element: ${arr[n]}
                     if (try subscriptIndex(sh, sub.name, sub.index)) |idx| {
@@ -844,6 +916,29 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                             var_value = sh.variables.get(sub.name);
                         }
                     }
+                } else if (std.mem.eql(u8, var_name, "*") or std.mem.eql(u8, var_name, "@")) {
+                    // `${*#pat}` and `${@#pat}` operate on the joined
+                    // positional parameters (#235).
+                    const sep: []const u8 = if (std.mem.eql(u8, var_name, "*"))
+                        (if (sh.variables.get("IFS")) |ifs|
+                            (if (ifs.len > 0) ifs[0..glob.decodeUtf8At(ifs, 0).len] else "")
+                        else
+                            " ")
+                    else
+                        " ";
+                    var joined: std.ArrayList(u8) = .empty;
+                    errdefer joined.deinit(sh.allocator);
+                    const count = std.fmt.parseInt(usize, sh.variables.get("#") orelse "0", 10) catch 0;
+                    var k: usize = 1;
+                    while (k <= count) : (k += 1) {
+                        if (k > 1 and sep.len > 0) try joined.appendSlice(sh.allocator, sep);
+                        var nb: [16]u8 = undefined;
+                        const ns = std.fmt.bufPrint(&nb, "{d}", .{k}) catch break;
+                        try joined.appendSlice(sh.allocator, sh.variables.get(ns) orelse "");
+                    }
+                    const s = try joined.toOwnedSlice(sh.allocator);
+                    owned_value = s;
+                    var_value = s;
                 } else {
                     // regular scalar variable (arrays use element 0)
                     if (scalarValue(sh, var_name)) |value| {
@@ -1015,12 +1110,44 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                     if (var_value) |v| {
                         switch (op) {
                             'Q' => {
-                                // Bash ${x@Q}: always shell-quote non-empty words (#180).
-                                try result.append(sh.allocator, '\'');
-                                for (v) |c| {
-                                    if (c == '\'') try result.appendSlice(sh.allocator, "'\\''") else try result.append(sh.allocator, c);
+                                // Bash ${x@Q}: single-quote printable words,
+                                // ANSI-C $'...' when control bytes appear (#235).
+                                var has_control = false;
+                                for (v) |c| if (c < 0x20 or c == 0x7f) {
+                                    has_control = true;
+                                    break;
+                                };
+                                if (has_control) {
+                                    try result.appendSlice(sh.allocator, "$'");
+                                    for (v) |c| {
+                                        switch (c) {
+                                            '\n' => try result.appendSlice(sh.allocator, "\\n"),
+                                            '\r' => try result.appendSlice(sh.allocator, "\\r"),
+                                            '\t' => try result.appendSlice(sh.allocator, "\\t"),
+                                            0x07 => try result.appendSlice(sh.allocator, "\\a"),
+                                            0x08 => try result.appendSlice(sh.allocator, "\\b"),
+                                            0x1b => try result.appendSlice(sh.allocator, "\\E"),
+                                            '\'' => try result.appendSlice(sh.allocator, "\\'"),
+                                            '\\' => try result.appendSlice(sh.allocator, "\\\\"),
+                                            else => {
+                                                if (c >= 0x20 and c < 0x7f) {
+                                                    try result.append(sh.allocator, c);
+                                                } else {
+                                                    var hb: [4]u8 = undefined;
+                                                    const hs = std.fmt.bufPrint(&hb, "\\x{x:0>2}", .{c}) catch "\\x00";
+                                                    try result.appendSlice(sh.allocator, hs);
+                                                }
+                                            },
+                                        }
+                                    }
+                                    try result.append(sh.allocator, '\'');
+                                } else {
+                                    try result.append(sh.allocator, '\'');
+                                    for (v) |c| {
+                                        if (c == '\'') try result.appendSlice(sh.allocator, "'\\''") else try result.append(sh.allocator, c);
+                                    }
+                                    try result.append(sh.allocator, '\'');
                                 }
-                                try result.append(sh.allocator, '\'');
                             },
                             'U' => try unicode_case.appendMapped(sh.allocator, &result, v, .upper),
                             'L' => try unicode_case.appendMapped(sh.allocator, &result, v, .lower),

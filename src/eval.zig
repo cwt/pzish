@@ -4009,6 +4009,13 @@ fn emitQuotedList(fb: *FieldBuilder, exp: []const u8) !bool {
     }
     if (quotedArrayAll(exp)) |name| {
         const len = fb.shell.getArrayLen(name) orelse 0;
+        // A scalar acts as its own element 0 for "${x[@]}" (#235).
+        if (len == 0) {
+            if (fb.shell.variables.get(name)) |scalar| {
+                try fb.lit(scalar, true);
+                return true;
+            }
+        }
         var k: usize = 0;
         while (k < len) : (k += 1) {
             if (k > 0) try fb.breakField();
@@ -4023,7 +4030,8 @@ fn emitQuotedList(fb: *FieldBuilder, exp: []const u8) !bool {
 /// to: such a region yields no field at all, unlike `""` or `"a$@b"`.
 fn quotedListIsEmpty(shell: *Shell, inner: []const u8) bool {
     if (isQuotedAtParam(inner)) return positionalCount(shell) == 0;
-    if (quotedArrayAll(inner)) |name| return (shell.getArrayLen(name) orelse 0) == 0;
+    if (quotedArrayAll(inner)) |name|
+        return (shell.getArrayLen(name) orelse 0) == 0 and shell.variables.get(name) == null;
     return false;
 }
 
