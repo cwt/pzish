@@ -2500,11 +2500,26 @@ fn sourceFileWithArgs(shell: *Shell, builtin_name: []const u8, filename: []const
     };
     defer file.close(compat.io());
 
-    const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), filename, shell.allocator, .limited(types.MAX_SCRIPT_LENGTH)) catch {
-        try shell.stderr().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
-        return 1;
-    };
-    defer shell.allocator.free(content);
+    // Read from the already-open handle: reopening the path consumed a FIFO's
+    // single writer and blocked forever, and raced if the path changed (#231).
+    var content: std.ArrayList(u8) = .empty;
+    defer content.deinit(shell.allocator);
+    var chunk: [8192]u8 = undefined;
+    while (true) {
+        const n = file.readStreaming(compat.io(), &.{chunk[0..]}) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => {
+                try shell.stderr().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
+                return 1;
+            },
+        };
+        if (n == 0) break;
+        if (content.items.len + n > types.MAX_SCRIPT_LENGTH) {
+            try shell.stderr().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
+            return 1;
+        }
+        try content.appendSlice(shell.allocator, chunk[0..n]);
+    }
 
     const eval_mod = @import("eval.zig");
 
@@ -2525,7 +2540,7 @@ fn sourceFileWithArgs(shell: *Shell, builtin_name: []const u8, filename: []const
     }
     defer if (have_args) eval_mod.restorePositionals(shell, saved.items);
 
-    var p = parser.Parser.init(content, shell.allocator) catch {
+    var p = parser.Parser.init(content.items, shell.allocator) catch {
         try shell.stderr().print("{s}: {s}: Parse error\n", .{ builtin_name, filename });
         return 2;
     };
