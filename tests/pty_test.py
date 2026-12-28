@@ -1331,6 +1331,29 @@ def _(sh):
         shutil.rmtree(d, ignore_errors=True)
 
 
+@test("completion menu sanitizes cluster buffers instead of reading stack (#208)")
+def _(sh):
+    d = tempfile.mkdtemp(prefix="zish-clean-")
+    try:
+        for name in ("zq208ab", "zq208a(c", "zq208a\x07c"):
+            with open(os.path.join(d, name), "w"):
+                pass
+        small = Shell()
+        try:
+            small.read()
+            small.send("echo " + d + "/zq208a\t\t")
+            out = small.read(quiet_for=0.4, timeout=3.0)
+            menu = next((l for l in out.splitlines() if "zq208a" in l), "")
+            assert "\x07" not in menu and "\ufffd" not in menu, f"raw control byte or garbage in completion menu: {menu!r}"
+            assert "zq208ac" in menu and "zq208a(c" in menu and "zq208ab" in menu, (
+                f"completion menu missing sanitized entries: {menu!r}"
+            )
+        finally:
+            small.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @test("mid-line directory completion does not slice past cmd (#159)")
 def _(sh):
     sh.send("ls src bar")

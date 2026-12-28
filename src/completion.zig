@@ -2304,11 +2304,10 @@ fn extractFlagDescription(text: []const u8, flag_end: usize) []const u8 {
     return text[desc_start..end];
 }
 
-/// Sanitize one cluster into a caller-local fixed buffer; returns the clean
+/// Sanitize one cluster into a caller-provided buffer; returns the clean
 /// bytes (possibly empty) with C0/DEL/C1/ESC/BiDi removed (#141).
-fn cleanCluster(s: []const u8) []const u8 {
-    var out: [64]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&out);
+fn cleanCluster(s: []const u8, out: []u8) []const u8 {
+    var w: std.Io.Writer = .fixed(out);
     sanitize.writeSanitized(&w, s) catch return "";
     return w.buffered();
 }
@@ -2316,6 +2315,7 @@ fn cleanCluster(s: []const u8) []const u8 {
 fn sanitizedDisplayWidth(s: []const u8) usize {
     var i: usize = 0;
     var cols: usize = 0;
+    var buf: [64]u8 = undefined;
     while (i < s.len) {
         if (s[i] < 0x20 or s[i] == 0x7f) {
             cols += 1;
@@ -2323,7 +2323,7 @@ fn sanitizedDisplayWidth(s: []const u8) usize {
             continue;
         }
         const cl = unicode.nextCluster(s, i);
-        cols += unicode.displayWidth(cleanCluster(s[i .. i + cl.byte_len]));
+        cols += unicode.displayWidth(cleanCluster(s[i .. i + cl.byte_len], &buf));
         i += cl.byte_len;
     }
     return cols;
@@ -2339,9 +2339,10 @@ fn writeSanitizedTruncated(writer: anytype, s: []const u8, max_cols: usize) !usi
     const limit = if (truncated) max_cols - 1 else max_cols;
     var i: usize = 0;
     var cols: usize = 0;
+    var buf: [64]u8 = undefined;
     while (i < s.len) {
         const cl = unicode.nextCluster(s, i);
-        const safe = cleanCluster(s[i .. i + cl.byte_len]);
+        const safe = cleanCluster(s[i .. i + cl.byte_len], &buf);
         const w = unicode.displayWidth(safe);
         if (safe.len == 0) {
             i += cl.byte_len;
