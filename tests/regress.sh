@@ -1855,6 +1855,10 @@ expect "source reads one open handle so FIFOs do not deadlock (#231)" 'sourced-o
 after' 0 \
     "rm -f sf231; mkfifo sf231; (sleep 0.2; printf 'echo sourced-ok\n' > sf231) & timeout 8 '$ZISH' --norc -c 'source sf231; echo after'; rm -f sf231"
 
+expect "arith readonly, nounset, sparse negative subscript (#239)" 'rc=1 x=5
+5' 127 \
+    'readonly x=5; (( x=7 )); echo "rc=$? x=$x"; a[1]=5; echo $((a[-1])); set -u; echo $((zz_unset+1))'
+
 same_as_bash "scalar/array conversion, a[0]+=, sparse and negative indices (#238)" \
     'a=old; a[0]=new; echo $a; a=hello; a[1]=world; echo "${a[@]}"; a=x; a+=(y); echo "${a[@]}"; a=(1 2); a=x; echo "n=${#a[@]} all=${a[*]}"; a=(x); a[0]+=y; echo "${a[0]}"; a=([2]=x [5]=y); printf "idx=<%s> " "${!a[@]}"; echo; printf "val=<%s> " "${a[@]}"; echo; a=(x); a[5]=y; echo "${a[-1]} ${!a[@]}"; unset "a[-1]"; echo "[${a[5]}]"'
 

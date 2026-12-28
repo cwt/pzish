@@ -24,7 +24,7 @@ const Shell = @import("Shell.zig");
 /// Callers that must NOT expand use `evaluateArithmetic` directly: a
 /// variable's own value (bash does not re-expand it) and the fuzzer, which
 /// stays free of process side effects.
-pub const SourceError = error{ ArithSyntax, DivideByZero, ArithRecursion, ExponentLessThanZero, OutOfMemory, UnboundVariable, ParameterNotSet };
+pub const SourceError = error{ ArithSyntax, DivideByZero, ArithRecursion, ExponentLessThanZero, OutOfMemory, UnboundVariable, ParameterNotSet, ReadonlyVariable };
 
 /// Bound recursive variable evaluation. A variable whose value names another
 /// variable is evaluated recursively — `a=b; b=a; $(( a ))` recurses forever —
@@ -74,7 +74,7 @@ fn report(sh: *Shell, expr: []const u8, e: SourceError) void {
         error.DivideByZero => "division by 0",
         error.ArithRecursion => "expression recursion level exceeded",
         error.ExponentLessThanZero => "exponent less than 0",
-        error.OutOfMemory, error.UnboundVariable, error.ParameterNotSet => return,
+        error.OutOfMemory, error.UnboundVariable, error.ParameterNotSet, error.ReadonlyVariable => return,
     };
     const w = sh.stderr();
     w.print("pzish: {s}: {s}\n", .{ std.mem.trim(u8, expr, " \t\n"), what }) catch return;
@@ -617,7 +617,7 @@ const ArithParser = struct {
     /// error, and unset is 0 in arithmetic.
     fn resolveIndex(self: *ArithParser, name: []const u8, idx: i64) ?usize {
         if (idx >= 0) return @intCast(idx);
-        const len = self.shell.getArrayLen(name) orelse return null;
+        const len = self.shell.arrayHighIndex(name) orelse return null;
         const from_end = @as(i64, @intCast(len)) + idx;
         if (from_end < 0) return null;
         return @intCast(from_end);
@@ -639,7 +639,15 @@ const ArithParser = struct {
                 first
             else
                 self.shell.variables.get(lv.name) orelse
-                    (compat.posix.getenv(lv.name) orelse return 0));
+                    (if (self.shell.unset_names.contains(lv.name)) null else compat.posix.getenv(lv.name)) orelse unset_blk: {
+                    if (self.shell.opt_nounset) {
+                        const w = self.shell.stderr();
+                        w.print("pzish: {s}: unbound variable\n", .{lv.name}) catch {};
+                        w.flush() catch {};
+                        return error.UnboundVariable;
+                    }
+                    break :unset_blk "0";
+                });
         };
         return self.shell.evaluateArithmetic(val);
     }
@@ -650,7 +658,7 @@ const ArithParser = struct {
             const w = self.shell.stderr();
             w.print("pzish: {s}: readonly variable\n", .{lv.name}) catch {};
             w.flush() catch {};
-            return;
+            return error.ReadonlyVariable;
         }
         var buf: [24]u8 = undefined;
         const str = std.fmt.bufPrint(&buf, "{d}", .{value}) catch return;
