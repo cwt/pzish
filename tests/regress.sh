@@ -1830,6 +1830,13 @@ same_as_bash "[ and test expand tilde, glob, brace, process-subst, and handle mi
 same_as_bash "return exits sourced scripts without unwinding callers (#197)" \
     'printf "echo s1; return 7; echo s_dead\n" > src_ret1.sh; printf "echo s2; false; return; echo s2_dead\n" > src_ret2.sh; printf "echo n1; source src_ret1.sh; echo n2:\$?; return 4; echo n_dead\n" > src_nested.sh; printf "echo e1; eval \"return 5\"; echo e_dead\n" > src_eval.sh; printf "(return 6); echo sub:\$?; return 3\n" > src_sub.sh; printf "inner() { return 9; }; inner; echo in:\$?; return 2\n" > src_fn.sh; source src_ret1.sh; echo "r1:$?"; source src_ret2.sh; echo "r2:$?"; source src_nested.sh; echo "r3:$?"; source src_eval.sh; echo "r4:$?"; source src_sub.sh; echo "r5:$?"; source src_fn.sh; echo "r6:$?"; outer() { source src_ret1.sh; echo "outer_after:$?"; return 8; }; outer; echo "r7:$?"; set -- orig1 orig2; source src_ret1.sh argA; echo "pos:$#:$1:$2"; return 1; echo "top:$?"'
 
+same_as_bash "shopt promptvars default on and toggleable (#198)" \
+    'shopt -q promptvars; echo "q1:$?"; shopt -u promptvars; echo "u:$?"; shopt -q promptvars; echo "q2:$?"; shopt -s promptvars; echo "s:$?"; shopt -q promptvars; echo "q3:$?"'
+expect "shopt histappend reflects always-append history (#198)" "q1:0 s:0 u:1 q2:0" 0 \
+    'shopt -q histappend; q1=$?; shopt -s histappend; s=$?; shopt -u histappend; u=$?; shopt -q histappend; q2=$?; echo "q1:$q1 s:$s u:$u q2:$q2"'
+expect "shopt login_shell detects leading-dash argv[0] (#198)" "0" 0 \
+    'exec -a -pzish "'"$ZISH"'" --norc -c "shopt -q login_shell; echo \$?"'
+
 # Invocation: same argv to both shells. -c is a boolean flag and the command
 # is the first operand, so options may follow it. Claude Code runs
 # `$SHELL -c -l '<cmd>'`; pzish used to take `-l` as the command string.
@@ -1859,6 +1866,8 @@ argv_same_as_bash "argv: -c -- CMD"              -c -- 'echo dd'
 argv_same_as_bash "argv: operand after CMD is \$0" -c 'echo $0' -l
 argv_same_as_bash "argv: -c without operand"     -c
 argv_same_as_bash "argv: --profile as a later argument passes through" -c 'printf "[%s]" "$@"' _ aws --profile prod
+argv_same_as_bash "argv: shopt login_shell off without -l (#198)" -c 'shopt -q login_shell; echo $?; shopt -s login_shell; echo $?; shopt -q login_shell; echo $?'
+argv_same_as_bash "argv: shopt login_shell on with -l (#198)" -l -c 'shopt -q login_shell; echo $?; shopt -u login_shell; echo $?; shopt -q login_shell; echo $?'
 
 # ---------------------------------------------------------------------------
 printf '\n'

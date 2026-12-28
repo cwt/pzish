@@ -273,6 +273,9 @@ function_depth: usize = 0, // active function calls (return outside them is an e
 source_depth: usize = 0, // active `source`/`.` scripts (allows `return` without affecting local/FUNCNEST/DEBUG)
 exit_trap_ran: bool = false, // EXIT trap runs at most once (guards re-entrancy too)
 opt_checkwinsize: bool = false, // shopt -s checkwinsize: sync COLUMNS/LINES after commands
+opt_login_shell: bool = false, // shopt login_shell (read-only: -l/--login or argv[0][0] == '-')
+opt_promptvars: bool = true, // shopt promptvars (default on in bash): expand $var/$(cmd)/$(( )) in PS1
+opt_histappend: bool = true, // shopt histappend (pzish's encrypted history log is always append-only)
 last_bg_pid: compat.posix.pid_t = 0, // PID of the most recent background command ($!)
 
 // local-variable scoping. Each active function call pushes a frame; `local x`
@@ -360,6 +363,7 @@ keybindings: input_mod.KeyBindings = .{},
 // search state
 search_mode: bool = false,
 in_prompt_command: bool = false, // re-entrancy guard for $PROMPT_COMMAND
+in_prompt_expand: bool = false, // re-entrancy guard for PS1 promptvars expansion
 search_buffer: []u8,
 search_len: usize = 0,
 drop_utf8_cont: u8 = 0, // trailing continuation bytes to drop after a rejected lead at buffer cap
@@ -407,14 +411,14 @@ path_cache: std.StringHashMap(PathCacheEntry),
 cached_path_env: ?[]u8 = null, // PATH value the cache was built from
 
 pub fn init(allocator: std.mem.Allocator) !*Shell {
-    return initWithOptions(allocator, true);
+    return initWithOptions(allocator, true, false);
 }
 
 pub fn initNonInteractive(allocator: std.mem.Allocator) !*Shell {
-    return initWithOptions(allocator, false);
+    return initWithOptions(allocator, false, false);
 }
 
-fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
+pub fn initWithOptions(allocator: std.mem.Allocator, load_config: bool, is_login: bool) !*Shell {
     const shell = try allocator.create(Shell);
     errdefer allocator.destroy(shell);
 
@@ -473,6 +477,7 @@ fn initWithOptions(allocator: std.mem.Allocator, load_config: bool) !*Shell {
         .stderr_writer = std.Io.File.Writer.initStreaming(std.Io.File.stderr(), compat.io(), &.{}),
         .path_cache = std.StringHashMap(PathCacheEntry).init(allocator),
         .job_table = jobs.JobTable.init(allocator),
+        .opt_login_shell = is_login,
     };
 
     // Every variable inherited from the environment is exported by definition —

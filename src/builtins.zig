@@ -2641,7 +2641,8 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
 /// accepted; anything else is an error rather than a silent no-op, so a
 /// script never believes it got behaviour it did not.
 fn shopt(shell: *Shell, args: []const []const u8) !u8 {
-    const Opt = struct { name: []const u8, ptr: ?*bool };
+    const Mutability = enum { mutable, readonly_silent, always_on };
+    const Opt = struct { name: []const u8, ptr: ?*bool, mut: Mutability = .mutable };
     const opts = [_]Opt{
         .{ .name = "checkwinsize", .ptr = &shell.opt_checkwinsize },
         .{ .name = "expand_aliases", .ptr = &shell.expand_aliases },
@@ -2651,6 +2652,9 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
         .{ .name = "globstar", .ptr = &shell.opt_globstar },
         .{ .name = "dotglob", .ptr = &shell.opt_dotglob },
         .{ .name = "nocaseglob", .ptr = &shell.opt_nocaseglob },
+        .{ .name = "login_shell", .ptr = &shell.opt_login_shell, .mut = .readonly_silent },
+        .{ .name = "promptvars", .ptr = &shell.opt_promptvars },
+        .{ .name = "histappend", .ptr = &shell.opt_histappend, .mut = .always_on },
     };
     var set_mode: ?bool = null;
     var quiet = false;
@@ -2718,11 +2722,22 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
                     try shell.stdout().print("shopt {s} {s}\n", .{ if (want) "-s" else "-u", o.name });
                 continue;
             }
-            if (o.ptr) |p| {
-                p.* = want;
-            } else if (want) {
-                try shell.stderr().print("shopt: {s}: not supported by pzish\n", .{o.name});
-                status = 1;
+            switch (o.mut) {
+                .mutable => {
+                    if (o.ptr) |p| {
+                        p.* = want;
+                    } else if (want) {
+                        try shell.stderr().print("shopt: {s}: not supported by pzish\n", .{o.name});
+                        status = 1;
+                    }
+                },
+                .readonly_silent => {}, // bash: shopt -s/-u login_shell is a no-op with status 0
+                .always_on => {
+                    if (!want) {
+                        try shell.stderr().print("shopt: {s}: cannot unset (pzish history is always append-only)\n", .{o.name});
+                        status = 1;
+                    }
+                },
             }
             continue;
         }

@@ -222,13 +222,11 @@ pub fn main(init: std.process.Init) void {
     const stderr_is_tty = compat.posix.isatty(compat.posix.STDERR_FILENO);
     const is_interactive = res.isSet("i") or
         (!command_mode and res.positionals.len == 0 and stdin_is_tty and stderr_is_tty);
-    const load_config = (is_interactive or res.isSet("login")) and !res.isSet("norc");
+    const is_login = res.isSet("login") or (argv.len > 0 and argv[0].len > 0 and argv[0][0] == '-');
+    const load_config = (is_interactive or is_login) and !res.isSet("norc");
 
     // initialize shell (load config for interactive or login mode)
-    const shell_instance = (if (load_config)
-        Shell.init(allocator)
-    else
-        Shell.initNonInteractive(allocator)) catch |err| {
+    const shell_instance = Shell.initWithOptions(allocator, load_config, is_login) catch |err| {
         std.debug.print("pzish: failed to initialize shell: {}\n", .{err});
         std.process.exit(1);
     };

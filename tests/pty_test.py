@@ -2134,6 +2134,19 @@ def _(sh):
         shutil.rmtree(rc_home, ignore_errors=True)
 
 
+@test("shopt promptvars expands variables in PS1 when on, literal when off (#198)")
+def _(sh):
+    sh.sendline("PV_TAG=hello; PS1='[$PV_TAG]> '")
+    out1 = sh.read()
+    assert "[hello]> " in out1, f"expected expanded PS1 with promptvars on: {out1!r}"
+    sh.sendline("shopt -u promptvars")
+    out2 = sh.read()
+    assert "[$PV_TAG]> " in out2, f"expected literal PS1 with promptvars off: {out2!r}"
+    sh.sendline("shopt -s promptvars")
+    out3 = sh.read()
+    assert "[hello]> " in out3, f"expected expanded PS1 after re-enabling promptvars: {out3!r}"
+
+
 # ---------------------------------------------------------------------------
 total = passed + failed
 print()
