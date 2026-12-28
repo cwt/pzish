@@ -2,6 +2,11 @@
 
 pzish keeps its own `pzish-v<semver>` release line (fork baseline: upstream `zish 0.26.4`). The `v0.26.x` entries below are upstream history.
 
+## pzish-v0.2.2
+
+### changed
+- ReleaseSafe builds on Zig 0.17+ select `smp_allocator` instead of `SafeAllocator` via a comptime version/mode check, recovering 2-2.5x on allocation-heavy loops; 0.16 builds and Debug builds keep their previous allocator (#203). Bounds, overflow and alignment checks are unchanged, but ReleaseSafe on 0.17+ no longer reports shell-allocation leaks or canary/UAF/double-free errors.
+
 ## pzish-v0.2.1
 
 ### fixed
