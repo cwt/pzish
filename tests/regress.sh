@@ -1851,6 +1851,10 @@ expect "redirect saves closed fds before opening target (#221)" 'first
 rc=1' 0 \
     'echo first 3>f221; echo second >&3; echo "rc=$?"; exec 1>&-; : > /tmp/out221; echo leak; grep -q leak /tmp/out221 && exit 9; rm -f f221 /tmp/out221'
 
+expect "shell PATH respected on exec, command -p, empty PATH component (#225)" 'miss=127
+cp=0
+ok' 0 \
+    'PATH=/nonexistent; ls >/dev/null 2>&1; echo "miss=$?"; command -p cat /dev/null; echo "cp=$?"; PATH=/usr/bin:/bin; mkdir -p d225; printf "#!/bin/sh\necho ok\n" > d225/cmd225; chmod +x d225/cmd225; (cd d225; PATH=:/bin cmd225); rm -rf d225'
 expect "process substitution wait does not deadlock and >16 slots leave no FIFO (#224)" 'hi
 done
 0' 0 \

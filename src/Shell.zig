@@ -256,6 +256,8 @@ alias_lines: std.StringHashMap(AliasOrigin), // where each alias was defined
 current_cmd_line: u32 = 0,
 current_cmd_seq: u32 = 0,
 command_skip: usize = 1, // how many leading args eval strips for `command`
+// `command -p` executes with the default PATH without mutating shell PATH (#225).
+command_path_override: ?[]const u8 = null,
 /// Exit status of the most recent $(...)/`...` command substitution, consumed
 /// by the enclosing assignment so `x=$(exit 5)` sets `$?` to 5 (#169).
 last_cmdsubst_status: ?u8 = null,
@@ -729,26 +731,28 @@ pub fn lookupCommand(self: *Shell, cmd_name: []const u8) ?[]const u8 {
         return null;
     }
 
-    self.syncPathCache();
-
-    // check cache first
-    if (self.path_cache.get(cmd_name)) |cached| {
-        const cached_path = cached.path;
-        // verify file still exists and is executable
-        const file = if (std.fs.path.isAbsolute(cached_path))
-            std.Io.Dir.openFileAbsolute(compat.io(), cached_path, .{})
-        else
-            std.Io.Dir.cwd().openFile(compat.io(), cached_path, .{});
-        if (file) |f| {
-            f.close(compat.io());
-            return cached_path;
-        } else |_| {
-            // file no longer exists, remove from cache
-            if (self.path_cache.fetchRemove(cmd_name)) |kv| {
-                self.allocator.free(kv.key);
-                self.allocator.free(kv.value.path);
+    // Check cache first only when using the shell's regular PATH; `command -p`
+    // must resolve with its override rather than a cached PATH hit (#225).
+    if (self.command_path_override == null) {
+        self.syncPathCache();
+        if (self.path_cache.get(cmd_name)) |cached| {
+            const cached_path = cached.path;
+            // verify file still exists and is executable
+            const file = if (std.fs.path.isAbsolute(cached_path))
+                std.Io.Dir.openFileAbsolute(compat.io(), cached_path, .{})
+            else
+                std.Io.Dir.cwd().openFile(compat.io(), cached_path, .{});
+            if (file) |f| {
+                f.close(compat.io());
+                return cached_path;
+            } else |_| {
+                // file no longer exists, remove from cache
+                if (self.path_cache.fetchRemove(cmd_name)) |kv| {
+                    self.allocator.free(kv.key);
+                    self.allocator.free(kv.value.path);
+                }
+                return self.searchPath(cmd_name);
             }
-            return self.searchPath(cmd_name);
         }
     }
 
@@ -789,15 +793,17 @@ pub fn resetCommandHit(self: *Shell, cmd_name: []const u8) void {
 
 fn searchPath(self: *Shell, cmd_name: []const u8) ?[]const u8 {
     // Check shell variables first (for exported PATH), then fall back to system env
-    const path_env = self.variables.get("PATH") orelse (posix.getenv("PATH") orelse return null);
+    const path_env = self.command_path_override orelse
+        self.variables.get("PATH") orelse (posix.getenv("PATH") orelse return null);
 
     var path_iter = std.mem.splitScalar(u8, path_env, ':');
     while (path_iter.next()) |dir| {
-        if (dir.len == 0) continue;
+        // POSIX: an empty PATH component means the current directory (#225).
+        const search_dir = if (dir.len == 0) "." else dir;
 
         // build full path on the stack: no allocation on a PATH lookup miss
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const full_path = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ dir, cmd_name }) catch continue;
+        const full_path = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ search_dir, cmd_name }) catch continue;
 
         // check if file exists and is executable
         const file = (if (std.fs.path.isAbsolute(full_path))

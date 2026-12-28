@@ -984,21 +984,33 @@ pub const posix = struct {
         argv_ptr: [*:null]const ?[*:0]const u8,
         envp: [*:null]const ?[*:0]const u8,
     ) ExecveError {
+        return execvpeWithPathZ(file, argv_ptr, envp, getenvZ("PATH") orelse "/usr/local/bin:/bin/:/usr/bin");
+    }
+
+    /// PATH-aware exec: `path` is the shell's PATH (not the process environ's),
+    /// empty components mean cwd (POSIX), and an overlong entry is skipped
+    /// rather than aborting the search (#225).
+    pub fn execvpeWithPathZ(
+        file: [*:0]const u8,
+        argv_ptr: [*:null]const ?[*:0]const u8,
+        envp: [*:null]const ?[*:0]const u8,
+        path: []const u8,
+    ) ExecveError {
         const file_slice = mem.sliceTo(file, 0);
         if (mem.indexOfScalar(u8, file_slice, '/') != null) return execveZ(file, argv_ptr, envp);
 
-        const PATH = getenvZ("PATH") orelse "/usr/local/bin:/bin/:/usr/bin";
         var path_buf: [PATH_MAX]u8 = undefined;
-        var it = mem.tokenizeScalar(u8, PATH, ':');
+        var it = mem.splitScalar(u8, path, ':');
         var seen_eacces = false;
         var err: ExecveError = error.FileNotFound;
 
         while (it.next()) |search_path| {
-            const path_len = search_path.len + file_slice.len + 1;
-            if (path_buf.len < path_len + 1) return error.NameTooLong;
-            @memcpy(path_buf[0..search_path.len], search_path);
-            path_buf[search_path.len] = '/';
-            @memcpy(path_buf[search_path.len + 1 ..][0..file_slice.len], file_slice);
+            const dir = if (search_path.len == 0) "." else search_path;
+            const path_len = dir.len + file_slice.len + 1;
+            if (path_buf.len < path_len + 1) continue;
+            @memcpy(path_buf[0..dir.len], dir);
+            path_buf[dir.len] = '/';
+            @memcpy(path_buf[dir.len + 1 ..][0..file_slice.len], file_slice);
             path_buf[path_len] = 0;
             const full_path = path_buf[0..path_len :0].ptr;
             err = execveZ(full_path, argv_ptr, envp);

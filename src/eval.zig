@@ -1121,6 +1121,7 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 
 pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (node.children.len == 0) return 1;
+    defer shell.command_path_override = null;
     shell.current_cmd_line = node.line;
     // A simple command resets PIPESTATUS to its own status slot (#171).
     // Forked children use an empty arena allocator, so they must not mutate
@@ -1991,9 +1992,13 @@ fn execOrReport(
     argv: [*:null]const ?[*:0]const u8,
     envp: [*:null]const ?[*:0]const u8,
 ) noreturn {
-    // execvpeZ returns an error *value* (it never returns on success):
-    // POSIX ENOEXEC means an executable file that is a shell script.
-    const err = compat.posix.execvpeZ(argv[0].?, argv, envp);
+    // Search the shell's PATH (or `command -p`'s override), never the parent
+    // process's PATH behind the shell's back (#225). exec returns an error
+    // *value*: POSIX ENOEXEC means an executable file that is a shell script.
+    const path = shell.command_path_override orelse
+        shell.variables.get("PATH") orelse
+        (compat.posix.getenv("PATH") orelse "/usr/local/bin:/bin/:/usr/bin");
+    const err = compat.posix.execvpeWithPathZ(argv[0].?, argv, envp, path);
     if (err == error.InvalidExe) runScriptFallback(shell, argv);
 
     const has_slash = std.mem.indexOfScalar(u8, name, '/') != null;

@@ -3491,25 +3491,14 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
 
     if (std.mem.eql(u8, opt, "-p")) {
         // -p executes NAME with the default PATH, ignoring shell functions.
-        const saved_path = shell.variables.get("PATH");
-        const saved_copy: ?[]u8 = if (saved_path) |p| shell.allocator.dupe(u8, p) catch null else null;
-        defer {
-            // Restore the original PATH (or remove the temporary one).
-            if (saved_copy) |p| {
-                setVar(shell, "PATH", p) catch {};
-                shell.allocator.free(p);
-            } else {
-                if (shell.variables.fetchRemove("PATH")) |kv| {
-                    shell.allocator.free(kv.key);
-                    shell.allocator.free(kv.value);
-                }
-            }
-        }
-        try setVar(shell, "PATH", "/usr/bin:/bin");
+        // Keep the PATH override on the shell until eval finishes executing
+        // the external command instead of mutating and restoring shell PATH
+        // before lookup (#225).
         const target = args[start];
         if (isBuiltin(target)) {
             return (try dispatch(shell, target, args[start..])) orelse 0;
         }
+        shell.command_path_override = "/usr/bin:/bin";
         // External command: eval should strip "command", any option, and "--",
         // leaving the target command at expanded_args[0] (#174).
         shell.command_skip = start;
