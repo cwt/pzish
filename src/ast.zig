@@ -273,16 +273,27 @@ pub const AstBuilder = struct {
         return self.createnode(.function_def, name, &children, line, column);
     }
 
-    // secure ast traversal with stack overflow protection
-    pub fn traverse(node: *const AstNode, visitor: *const astvisitor, depth: u8) !void {
-        if (depth >= 64) {
-            return error.traversaltooDeep;
-        }
-
-        try visitor.visit(node);
-
-        for (node.children) |child| {
-            try traverse(child, visitor, depth + 1);
+    // Iterative AST traversal with bounded stack: long `&&`/`||` and redirect
+    // chains are ordinary scripts, not deep nesting (#241).
+    pub fn traverse(root: *const AstNode, visitor: *const astvisitor, _: u8) !void {
+        // Store one frame per *depth* level (with the next child index), so
+        // wide nodes like a 20,000-command list do not exhaust the stack.
+        const Frame = struct { node: *const AstNode, next: usize = 0 };
+        var stack: [1024]Frame = undefined;
+        stack[0] = .{ .node = root };
+        var len: usize = 1;
+        while (len > 0) {
+            const top = &stack[len - 1];
+            if (top.next == 0) try visitor.visit(top.node);
+            if (top.next < top.node.children.len) {
+                if (len >= stack.len) return error.traversaltooDeep;
+                const child = top.node.children[top.next];
+                top.next += 1;
+                stack[len] = .{ .node = child };
+                len += 1;
+            } else {
+                len -= 1;
+            }
         }
     }
 };
