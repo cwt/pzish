@@ -1824,6 +1824,9 @@ same_as_bash_utf8 "read -N counts UTF-8 characters (#114)" \
 same_as_bash "printf saturates out-of-range integers (#113)" \
     'printf "%d\n" 999999999999999999999; printf "%d\n" 0x10000000000000000; printf "%d\n" -999999999999999999999; printf "%u\n" 18446744073709551615'
 
+same_as_bash "[ and test expand tilde, glob, brace, process-subst, and handle missing ] (#196)" \
+    'HOME="$PWD/tf_home"; mkdir -p "$HOME/tdir" tf_sub; touch tf_sub/match1; [ -d ~ ]; echo "t1:$?"; test -d ~/tdir; echo "t2:$?"; [ -d "~" ]; echo "t3:$?"; [ -d ~+ ]; echo "t4:$?"; [ -e tf_sub/match? ]; echo "g1:$?"; [ -e "tf_sub/match?" ]; echo "g2:$?"; [ -n {a,b} ]; echo "b1:$?"; [ -n "{a,b}" ]; echo "b2:$?"; [ -e <(echo hi) ]; echo "p1:$?"; c="]"; [ -n a "$c"; echo "c1:$?"; [ -n a; echo "m1:$?"; [; echo "m2:$?"'
+
 # Invocation: same argv to both shells. -c is a boolean flag and the command
 # is the first operand, so options may follow it. Claude Code runs
 # `$SHELL -c -l '<cmd>'`; pzish used to take `-l` as the command string.
@@ -1831,9 +1834,10 @@ argv_same_as_bash() {
     local name="$1"; shift
     selected "$name" || { SKIP=$((SKIP + 1)); return; }
     if [ ! -x "$BASH_BIN" ]; then SKIP=$((SKIP + 1)); return; fi
-    local got want gs ws
-    got=$(cd "$WORK" && timeout 10 "$ZISH" "$@" 2>/dev/null); gs=$?
-    want=$(cd "$WORK" && timeout 10 "$BASH_BIN" "$@" 2>/dev/null); ws=$?
+    local got want gs ws rc_home="$WORK/.argv_home"
+    mkdir -p "$rc_home"
+    got=$(cd "$WORK" && HOME="$rc_home" timeout 10 "$ZISH" "$@" 2>/dev/null); gs=$?
+    want=$(cd "$WORK" && HOME="$rc_home" timeout 10 "$BASH_BIN" "$@" 2>/dev/null); ws=$?
     # bash prints a root-account warning to stdout for login shells, which is
     # an artefact of running the CI VM as root, not shell behaviour to match.
     if [ "${want%%$'\n'*}" = "We recommend that you create a non-root account and use su(1) for root access." ]; then

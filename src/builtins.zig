@@ -1798,13 +1798,16 @@ fn stripIfsWs(s: []const u8, ifs: []const u8) []const u8 {
 // ============ test builtin ============
 
 fn testCmd(shell: *Shell, args: []const []const u8) !u8 {
-    if (args.len < 2) return 1;
+    if (args.len == 0) return 1;
 
     var test_args = args[1..];
 
     // handle [ ... ] syntax - require and remove trailing ] (#177)
     if (args[0].len == 1 and args[0][0] == '[') {
-        if (test_args.len == 0 or !std.mem.eql(u8, test_args[test_args.len - 1], "]")) return 2;
+        if (test_args.len == 0 or !std.mem.eql(u8, test_args[test_args.len - 1], "]")) {
+            try shell.stderr().writeAll("[: missing ]\n");
+            return 2;
+        }
         test_args = test_args[0 .. test_args.len - 1];
     }
 

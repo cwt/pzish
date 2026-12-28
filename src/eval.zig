@@ -477,34 +477,52 @@ fn evaluateTestBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
     const start_idx: usize = 1;
     var end_idx = node.children.len;
 
-    // For [ command, check for closing ]
-    if (is_bracket and end_idx > start_idx) {
-        const last = node.children[end_idx - 1].value;
-        if (last.len == 1 and last[0] == ']') {
-            end_idx -= 1;
-        } else {
-            try shell.stdout().writeAll("[: missing ]\n");
-            return 2;
+    // For [ command, require an unquoted literal closing ]. Bare `[`, a
+    // missing `]`, or a closing bracket that needs expansion (e.g.
+    // `c="]"; [ -n a "$c"`) falls through to the full expansion path and
+    // builtins.testCmd.
+    if (is_bracket) {
+        if (end_idx <= start_idx) return error.BufferTooSmall;
+        const last_node = node.children[end_idx - 1];
+        const last = last_node.value;
+        if (last_node.node_type == .string or last_node.node_type == .double_quoted or
+            !(last.len == 1 and last[0] == ']'))
+        {
+            return error.BufferTooSmall;
         }
+        end_idx -= 1;
     }
+
+    const ifs_custom = if (shell.variables.get("IFS")) |ifs|
+        !std.mem.eql(u8, ifs, " \t\n")
+    else
+        false;
 
     // Expand arguments into stack buffers
     for (node.children[start_idx..end_idx]) |arg_node| {
         if (arg_count >= 8) return error.BufferTooSmall; // fall back; don't drop args
 
         const arg = arg_node.value;
+        const unquoted = arg_node.node_type != .string and arg_node.node_type != .double_quoted;
 
         // expandVariableFast only handles bare `$name`. Anything needing the
         // real expander — `${...}` (braced params; note the parser normalizes a
         // double-quoted "$x" to ${x}, so EVERY quoted variable lands here),
-        // command substitution `$(...)`, or a single-quoted literal — must fall
-        // through to the full path, or the operand keeps stray bytes and the
-        // comparison is wrong (`[ "$x" = ok ]` was reporting not-equal).
+        // command substitution `$(...)`, a single-quoted literal, or unquoted
+        // tilde/glob/brace/process-substitution — must fall through to the full
+        // path, or the operand keeps stray bytes and the comparison is wrong
+        // (`[ "$x" = ok ]` was reporting not-equal; `[ -d ~/.bashrc.d ]`
+        // checked literal "~/.bashrc.d").
         if (shell.opt_nounset or arg_node.node_type == .string or
             std.mem.indexOfScalar(u8, arg, QB) != null or // mixed quoting: needs the walker
             std.mem.indexOf(u8, arg, "${") != null or
             std.mem.indexOf(u8, arg, "$(") != null or
-            std.mem.indexOf(u8, arg, "`") != null)
+            std.mem.indexOf(u8, arg, "`") != null or
+            (unquoted and ((arg.len > 0 and arg[0] == '~') or
+                (!shell.opt_noglob and glob.hasGlobChars(arg)) or
+                brace.hasBracePattern(arg) or
+                std.mem.startsWith(u8, arg, "<(") or
+                std.mem.startsWith(u8, arg, ">("))))
         {
             return error.BufferTooSmall; // fall through to the full expansion path
         }
@@ -513,6 +531,17 @@ fn evaluateTestBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 
         // Fast variable expansion into stack buffer
         const expanded_len = try expandVariableFast(shell, arg, dest);
+        // Unquoted expansions are subject to field splitting, empty-field
+        // elision, and pathname expansion — hand those to the full path.
+        if (unquoted and std.mem.indexOfScalar(u8, arg, '$') != null) {
+            const result = dest[0..expanded_len];
+            if (ifs_custom or expanded_len == 0 or
+                std.mem.indexOfAny(u8, result, " \t\n") != null or
+                (!shell.opt_noglob and glob.hasGlobChars(result)))
+            {
+                return error.BufferTooSmall;
+            }
+        }
         arg_slices[arg_count] = dest[0..expanded_len];
         arg_count += 1;
     }
