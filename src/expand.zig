@@ -831,6 +831,22 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     }
                 }
 
+                // A modifier operand can run arithmetic/assignments in the
+                // parent shell (e.g. `${x#$((x=5))}` or `${x:(x=2)}`), freeing
+                // and replacing the variable whose value `var_value` borrows.
+                // Own the value before any such evaluation (#204).
+                if (i < input.len and (input[i] == '#' or input[i] == '%' or
+                    input[i] == '/' or input[i] == ':' or input[i] == '@'))
+                {
+                    if (var_value) |v| {
+                        if (owned_value == null) {
+                            const copy = try sh.allocator.dupe(u8, v);
+                            owned_value = copy;
+                            var_value = copy;
+                        }
+                    }
+                }
+
                 // Handle different modifiers
                 if (i < input.len and input[i] == '#') {
                     // ${VAR#pattern} or ${VAR##pattern} - remove prefix
