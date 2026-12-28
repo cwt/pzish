@@ -65,6 +65,32 @@ const HOST_ARCH: []const u8 = switch (builtin.target.cpu.arch) {
     else => "unknown",
 };
 
+// This host's OS, matched against an index entry's optional `os` field so a
+// multi-OS index hands out the right binary (an entry with no `os` is
+// OS-independent — e.g. a source package built locally).
+const HOST_OS: []const u8 = switch (builtin.target.os.tag) {
+    .linux => "linux",
+    .macos => "macos",
+    .freebsd => "freebsd",
+    .openbsd => "openbsd",
+    .netbsd => "netbsd",
+    .dragonfly => "dragonfly",
+    else => "unknown",
+};
+
+/// Does an index entry apply to this host? Entries naming `arch` and/or `os`
+/// must match HOST_ARCH / HOST_OS; omitting either marks the entry
+/// independent along that axis (e.g. a source package).
+fn entryMatchesHost(val: std.json.Value) bool {
+    if (objStr2(val, "arch")) |a| {
+        if (!std.mem.eql(u8, a, HOST_ARCH)) return false;
+    }
+    if (objStr2(val, "os")) |o| {
+        if (!std.mem.eql(u8, o, HOST_OS)) return false;
+    }
+    return true;
+}
+
 /// The feat index to use: the caller's `ZISH_FEAT_INDEX` if set, else the
 /// built-in default. `is_default` is the trust signal — only the built-in
 /// default (cwt/pzish's release channel) earns a standard-tier install; a
@@ -1259,12 +1285,10 @@ fn resolveIndex(init: std.process.Init, idx_url: []const u8, name: []const u8) ?
         defer parsed.deinit();
         const nm = objStr2(parsed.value, "name") orelse continue;
         if (!std.mem.eql(u8, nm, name)) continue;
-        // arch gate: an entry that names an `arch` must match this host (a
-        // multi-arch index carries one tarball line per arch); an entry with no
-        // `arch` is arch-independent (e.g. a source package built locally).
-        if (objStr2(parsed.value, "arch")) |a| {
-            if (!std.mem.eql(u8, a, HOST_ARCH)) continue;
-        }
+        // arch/os gate: an entry naming `arch` and/or `os` must match this host
+        // (a multi-OS/arch index carries one tarball line per target); omitting
+        // either marks the entry independent along that axis.
+        if (!entryMatchesHost(parsed.value)) continue;
         // build the candidate; on success, free any prior match and keep this one
         const cand: ?Resolved = blk: {
             // git entry (user-repo) takes precedence; it MUST pin a ref.
@@ -1559,9 +1583,7 @@ fn cmdSetup(init: std.process.Init) u8 {
         const parsed = std.json.parseFromSlice(std.json.Value, alloc, line, .{}) catch continue;
         defer parsed.deinit();
         const nm = objStr2(parsed.value, "name") orelse continue;
-        if (objStr2(parsed.value, "arch")) |a| {
-            if (!std.mem.eql(u8, a, HOST_ARCH)) continue;
-        }
+        if (!entryMatchesHost(parsed.value)) continue;
         if (seen.contains(nm)) continue;
         seen.put(alloc, alloc.dupe(u8, nm) catch nm, {}) catch {};
         var sb: [4096]u8 = undefined;
@@ -1704,9 +1726,7 @@ fn cmdSearch(init: std.process.Init, query: []const u8) u8 {
         defer parsed.deinit();
         const nm = objStr2(parsed.value, "name") orelse continue;
         if (query.len != 0 and std.mem.indexOf(u8, nm, query) == null) continue;
-        if (objStr2(parsed.value, "arch")) |a| {
-            if (!std.mem.eql(u8, a, HOST_ARCH)) continue;
-        }
+        if (!entryMatchesHost(parsed.value)) continue;
         if (seen.contains(nm)) continue;
         seen.put(alloc, alloc.dupe(u8, nm) catch nm, {}) catch {};
         const ver = objStr2(parsed.value, "version") orelse objStr2(parsed.value, "ref") orelse "";

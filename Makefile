@@ -130,7 +130,18 @@ REL_REPO ?= cwt/pzish
 # pzish uses its own `pzish-v<semver>` tag line, independent of upstream zish.
 REL_TAG  ?= pzish-v$(shell sed -n 's/^ *\.version *= *"\([^"]*\)",/\1/p' build.zig.zon)
 REL_BASE  = https://github.com/$(REL_REPO)/releases/download/$(REL_TAG)
-DIST_ARCHES ?= x86_64 aarch64
+# Every Zig-cross-compilable release target (mirrors .github/workflows/release.yaml).
+# DragonFly BSD has no Zig cross-libc target; its native VM job packs its own
+# tarballs and passes its index fragment via EXTRA_INDEX_FRAGMENTS.
+DIST_TARGETS ?= \
+	x86_64-linux-musl \
+	aarch64-linux-musl \
+	x86_64-macos \
+	aarch64-macos \
+	x86_64-freebsd \
+	x86_64-openbsd \
+	x86_64-netbsd
+EXTRA_INDEX_FRAGMENTS ?=
 
 # ---- the jevx mirror ---------------------------------------------------------
 # Publish feats/jevx (at HEAD) to the standalone mirror checkout, ../jevex by
@@ -144,30 +155,26 @@ mirror-jevx:
 dist-all:
 	@rm -rf dist && mkdir -p dist
 	@: > dist/index.jsonl
-	@for a in $(DIST_ARCHES); do \
-		stage=dist/.musl-$$a; \
-		echo "dist: building all feats for $$a-linux-musl"; \
-		if ! zig build install-feats --release=safe -Dfeats=all -Dfeat-layout=registry \
-			-Dtarget=$$a-linux-musl --prefix $$stage; then \
-			echo "dist: SKIP arch $$a (musl build failed)" >&2; rm -rf $$stage; continue; \
-		fi; \
-		for d in $$stage/standard/*/; do \
-			f=$$(basename $$d); \
-			v=$$(sed -n 's/^version = "\(.*\)"/\1/p' $$d/feat.toml); v=$${v:-0.0.0}; \
-			help=$$(sed -n 's/^help = "\(.*\)"/\1/p' $$d/feat.toml | tr -d '"\\'); \
-			file=$$f-$$v-$$a-linux-musl.tar.gz; \
-			tar -czf dist/$$file -C $$d feat.toml bin; \
-			sha=$$(sha256sum dist/$$file | cut -d' ' -f1); \
-			printf '{"name":"%s","version":"%s","arch":"%s","tier":"standard","url":"%s/%s","sha256":"%s","desc":"%s"}\n' \
-				"$$f" "$$v" "$$a" "$(REL_BASE)" "$$file" "$$sha" "$$help" >> dist/index.jsonl; \
-			echo "dist: $$file"; \
-		done; \
-		rm -rf $$stage; \
+	@for t in $(DIST_TARGETS); do \
+		arch=$${t%%-*}; rest=$${t#*-}; os=$${rest%%-*}; \
+		stage=dist/.stage-$$t; \
+		echo "dist: building all feats for $$t (os=$$os arch=$$arch)"; \
+		zig build install-feats --release=safe -Dstrip=true -Dlto=false \
+			-Dfeats=all -Dfeat-layout=registry \
+			-Dtarget=$$t --prefix $$stage || exit 1; \
+		sh scripts/pack-feats.sh "$$stage" dist dist/index.jsonl "$$os" "$$arch" "$$t" "$(REL_BASE)"; \
+		rm -rf "$$stage"; \
+	done
+	@for frag in $(EXTRA_INDEX_FRAGMENTS); do \
+		[ -f "$$frag" ] || { echo "dist: missing index fragment $$frag" >&2; exit 1; }; \
+		sh scripts/check-index-extra.sh --allow-shadow "$$frag"; \
+		grep -v '^$$' "$$frag" >> dist/index.jsonl || true; \
 	done
 	@# Feats from other repos (rotko-feats …): validated pins, appended as-is.
 	@# Checked against what this build produced, so an outside feat can never
 	@# shadow one of ours.
-	@scripts/check-index-extra.sh feats/index-extra.jsonl $$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p' dist/index.jsonl | sort -u)
+	@sh scripts/check-index-extra.sh feats/index-extra.jsonl $$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p' dist/index.jsonl | sort -u)
 	@grep -v '^$$' feats/index-extra.jsonl >> dist/index.jsonl || true
+	@sh scripts/check-index-extra.sh --allow-shadow dist/index.jsonl
 	@echo "wrote dist/index.jsonl ($$(grep -c . dist/index.jsonl) entries, $$(grep -c . feats/index-extra.jsonl) from index-extra) → publish with:"
 	@echo "  gh release create $(REL_TAG) dist/*.tar.gz dist/index.jsonl --repo $(REL_REPO)"

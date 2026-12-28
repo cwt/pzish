@@ -410,6 +410,53 @@ if IGF "$T/index-arch.jsonl" install idxdemo >"$T/oa2" 2>&1 && [ -x "$T/feats/ex
 else
     bad "matching-arch install failed: $(cat "$T/oa2")"
 fi
+IGF "$T/index-arch.jsonl" remove idxdemo >/dev/null 2>&1 || true
+
+# ---- os gate: an index entry naming an os must match this host --------------
+case "$(uname -s)" in
+    Linux)     HOS=linux;     WOS=macos ;;
+    Darwin)    HOS=macos;     WOS=linux ;;
+    FreeBSD)   HOS=freebsd;   WOS=linux ;;
+    OpenBSD)   HOS=openbsd;   WOS=linux ;;
+    NetBSD)    HOS=netbsd;    WOS=linux ;;
+    DragonFly) HOS=dragonfly; WOS=linux ;;
+    *)         HOS=unknown;   WOS=linux ;;
+esac
+
+# a wrong-os-only entry is filtered out -> install misses and list/search hide it
+printf '{"name":"idxdemo","os":"%s","arch":"%s","url":"file://%s/idxdemo.tar.gz","sha256":"%s","version":"0.1.0"}\n' "$WOS" "$HARCH" "$T" "$IDX_SHA" > "$T/index-wrongos.jsonl"
+if IGF "$T/index-wrongos.jsonl" install idxdemo >"$T/oo1" 2>&1; then
+    bad "wrong-os entry was installed"
+else
+    grep -q "not found in the feat index" "$T/oo1" && ok "wrong-os entry is filtered (os gate)" || bad "wrong-os wrong error: $(cat "$T/oo1")"
+fi
+if IGF "$T/index-wrongos.jsonl" list >"$T/oo1l" 2>&1 && grep -q "idxdemo" "$T/oo1l"; then
+    bad "wrong-os entry appeared in gf list"
+else
+    ok "wrong-os entry hidden from gf list (os gate)"
+fi
+
+# a matching-os entry installs
+printf '{"name":"idxdemo","os":"%s","arch":"%s","url":"file://%s/idxdemo.tar.gz","sha256":"%s","version":"0.1.0"}\n' "$HOS" "$HARCH" "$T" "$IDX_SHA" > "$T/index-os.jsonl"
+if IGF "$T/index-os.jsonl" install idxdemo >"$T/oo2" 2>&1 && [ -x "$T/feats/extra/idxdemo/bin/idxdemo" ]; then
+    ok "matching-os entry installs (os gate)"
+else
+    bad "matching-os install failed: $(cat "$T/oo2")"
+fi
+IGF "$T/index-os.jsonl" remove idxdemo >/dev/null 2>&1 || true
+
+# multi-os index: matching-os entry followed by trailing wrong-os entry (bad sha)
+# must still select the matching-os entry (not last-match-wins wrong OS)
+{
+    printf '{"name":"idxdemo","os":"%s","arch":"%s","url":"file://%s/idxdemo.tar.gz","sha256":"%s","version":"0.1.0"}\n' "$HOS" "$HARCH" "$T" "$IDX_SHA"
+    printf '{"name":"idxdemo","os":"%s","arch":"%s","url":"file://%s/nonexistent.tar.gz","sha256":"0000000000000000000000000000000000000000000000000000000000000000","version":"0.1.0"}\n' "$WOS" "$HARCH" "$T"
+} > "$T/index-multios.jsonl"
+if IGF "$T/index-multios.jsonl" install idxdemo >"$T/oo3" 2>&1 && [ -x "$T/feats/extra/idxdemo/bin/idxdemo" ]; then
+    ok "multi-os index selects matching-os entry over trailing wrong-os entry"
+else
+    bad "multi-os install failed: $(cat "$T/oo3")"
+fi
+IGF "$T/index-multios.jsonl" remove idxdemo >/dev/null 2>&1 || true
 
 # ---- gf list folds the index into a readable catalog -----------------------
 if IGF "$T/index.jsonl" list >"$T/ol1" 2>&1 && grep -q "idxdemo" "$T/ol1"; then

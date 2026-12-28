@@ -65,7 +65,7 @@ jobs:
             - macOS: `x86_64-macos`, `aarch64-macos` (cross-compiled with Zig, ad-hoc signed — no GitHub-hosted Apple Silicon runner required)
             - BSD: `x86_64-freebsd`, `x86_64-openbsd`, `x86_64-netbsd`, `x86_64-dragonfly` (DragonFly built natively in the 6.4.2 VM)
             - Debian/Ubuntu: `pzish_${{ steps.ver.outputs.version }}-1_amd64.deb`, `pzish_${{ steps.ver.outputs.version }}-1_arm64.deb` (static musl, install-tested natively)
-            - Feat catalog: `index.jsonl` + per-arch static-musl tarballs for `gf`
+            - Feat catalog: `index.jsonl` + multi-OS/arch tarballs for `gf` (Linux static musl, macOS, FreeBSD, OpenBSD, NetBSD, DragonFly)
 
             Install with `sh install.sh` (or `sh install.sh ${{ github.ref_name }}`).
           prerelease: false
@@ -138,9 +138,14 @@ jobs:
           copyback: true
           prepare: pkg install -y bash coreutils curl python312 ca_root_nss zig
           run: |
-            zig build --release=safe -Dstrip=true -Dlto=false
+            zig build --release=safe -Dstrip=true -Dlto=false -Dfeats=all
             cp zig-out/bin/pzish pzish-x86_64-dragonfly
             gsha256sum pzish-x86_64-dragonfly > SHA256SUMS-x86_64-dragonfly
+            mkdir -p dist
+            zig build install-feats --release=safe -Dstrip=true -Dlto=false -Dfeats=all -Dfeat-layout=registry --prefix dist/.stage-x86_64-dragonfly
+            : > dist/index-x86_64-dragonfly.jsonl
+            sh scripts/pack-feats.sh dist/.stage-x86_64-dragonfly dist dist/index-x86_64-dragonfly.jsonl dragonfly x86_64 x86_64-dragonfly "https://github.com/cwt/pzish/releases/download/${{ github.ref_name }}"
+            rm -rf dist/.stage-x86_64-dragonfly
 
       - name: attach to release
         uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
@@ -148,7 +153,15 @@ jobs:
           files: |
             pzish-x86_64-dragonfly
             SHA256SUMS-x86_64-dragonfly
+            dist/*-x86_64-dragonfly.tar.gz
           fail_on_unmatched_files: true
+
+      - name: upload DragonFly feat index fragment
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dragonfly-feat-index
+          path: dist/index-x86_64-dragonfly.jsonl
+          if-no-files-found: error
 
   # ── Debian/Ubuntu/Proxmox .deb (static musl), install-tested natively ─────
   # One static binary per arch, so one .deb covers every Debian derivative.
@@ -196,7 +209,7 @@ jobs:
   # `make dist-all` cross-compiles every feat to static musl for both arches and
   # emits the index, using REL_TAG=${{ github.ref_name }} (pzish-v<version>).
   feats:
-    needs: create
+    needs: [create, dragonfly]
     runs-on: ubuntu-latest
     steps:
       - name: checkout
@@ -207,8 +220,14 @@ jobs:
         with:
           version: 0.17.1
 
+      - name: download DragonFly feat index fragment
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dragonfly-feat-index
+          path: /tmp/dragonfly-feat-index
+
       - name: build feat tarballs + index.jsonl
-        run: make dist-all REL_TAG=${{ github.ref_name }}
+        run: make dist-all REL_TAG=${{ github.ref_name }} EXTRA_INDEX_FRAGMENTS=/tmp/dragonfly-feat-index/index-x86_64-dragonfly.jsonl
 
       - name: attach to release
         uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
