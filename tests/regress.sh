@@ -1847,6 +1847,9 @@ same_as_bash "array assignment brace/pathname expansion (#201)" \
 expect "deeply nested extglob does not overflow the stack (#207)" 'rc=1' 0 \
     'p=$(python3 -c "print(\"@(\"*4000+\"a\"+\")\"*4000)"); [[ "" == $p ]]; echo "rc=$?"'
 
+same_as_bash "repeated unset and unset -f free keys (#215)" \
+    'unset x; unset x; echo "x=[${x-unset}]"; f(){ echo f; }; unset -f f; f; echo "rc=$?"; for ((i=0;i<2000;i++)); do unset x; unset -f f; done; echo done'
+
 same_as_bash "prefix assignment error and fast paths restore state (#213)" \
     'set -u; (A=1 B=$MISSING true); echo "after_unbound=$A:${B-unset}"; x=1 true; echo "after_true=[${x-unset}]"; x=1 false; echo "rc=$? after_false=[${x-unset}]"; for ((i=0;i<1000;i++)); do x=abcdefghijklmnop true; done; echo "after_loop=[${x-unset}]"'
 

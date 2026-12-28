@@ -1784,6 +1784,7 @@ pub fn runExitTrap(self: *Shell) void {
 
 /// Record that `name` was explicitly unset so inherited environ cannot resurrect it.
 pub fn markUnset(self: *Shell, name: []const u8) !void {
+    if (self.unset_names.contains(name)) return;
     const key = try self.allocator.dupe(u8, name);
     errdefer self.allocator.free(key);
     try self.unset_names.put(key, {});

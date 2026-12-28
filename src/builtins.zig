@@ -1881,6 +1881,7 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
         if (functions_only) {
             if (shell.functions.fetchRemove(arg)) |kv| {
                 kv.value.destroy(shell.allocator);
+                shell.allocator.free(kv.key);
             }
             continue;
         }
