@@ -191,7 +191,7 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
     // Untrusted (extra-tier) session feats cross a trust boundary: no shell
     // environment leaks into them. Standard-tier feats get the full built
     // environment (including exported shell variables), like featExec (#184).
-    var stripped: ?eval.Envp = if (untrusted) strippedEnvOwned(alloc) catch return error.ForkFailed else null;
+    var stripped: ?eval.Envp = if (untrusted) eval.strippedEnv(shell, null) catch return error.ForkFailed else null;
     defer if (stripped) |*e| e.deinit();
     var built: ?eval.Envp = if (!untrusted) eval.buildEnvironmentOwned(shell) catch null else null;
     defer if (built) |*e| e.deinit();
@@ -224,35 +224,6 @@ fn spawn(shell: *Shell, bin_path: []const u8, args: []const []const u8, untruste
     have_to_feat = false;
     have_from_feat = false;
     return .{ .pid = pid, .r = from_feat[0], .w = to_feat[1] };
-}
-
-/// Minimal envp for untrusted `extra` session feats: HOME + a shrunk PATH,
-/// nothing else crosses the boundary. Owned so the parent reclaims it after
-/// fork; the child only uses the pointers up to exec (#148).
-fn strippedEnvOwned(alloc: std.mem.Allocator) !eval.Envp {
-    var env = eval.Envp{ .ptrs = &.{}, .owned = .empty, .alloc = alloc };
-    errdefer env.deinit();
-    var ptrs: std.ArrayList(?[*:0]const u8) = .empty;
-    errdefer ptrs.deinit(alloc);
-
-    const add = struct {
-        fn f(a: std.mem.Allocator, o: *std.ArrayList([]u8), p: *std.ArrayList(?[*:0]const u8), kv: []const u8) !void {
-            const tmp = try std.fmt.allocPrint(a, "{s}", .{kv});
-            defer a.free(tmp);
-            const dz = try a.dupeSentinel(u8, tmp, 0);
-            errdefer a.free(dz);
-            try o.append(a, dz.ptr[0 .. dz.len + 1]);
-            try p.append(a, dz.ptr);
-        }
-    }.f;
-
-    const home = compat.getEnvVarOwned(alloc, "HOME") catch null;
-    defer if (home) |h| alloc.free(h);
-    if (home) |h| try add(alloc, &env.owned, &ptrs, try std.fmt.allocPrint(alloc, "HOME={s}", .{h}));
-    try add(alloc, &env.owned, &ptrs, "PATH=/usr/local/bin:/usr/bin:/bin");
-    try ptrs.append(alloc, null);
-    env.ptrs = try ptrs.toOwnedSlice(alloc);
-    return env;
 }
 
 /// Frame-protocol revision announced in `hello`. Bumped only when the wire

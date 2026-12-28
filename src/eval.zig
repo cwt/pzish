@@ -6259,34 +6259,47 @@ fn featDepsPrint(shell: *Shell, content: []const u8) !u8 {
 }
 
 /// Minimal stripped envp for untrusted `extra` feats: HOME (when set), a
-/// shrunk PATH including the feat's own bin dir, and locale variables. No
-/// other variables leak across the trust boundary. Fails closed on OOM — the
-/// caller must refuse to exec rather than falling back to `environ()` (#137).
-fn featStrippedEnv(shell: *Shell, bin_dir: []const u8) !Envp {
+/// shrunk PATH optionally prefixed with `bin_dir`, and clean locale variables.
+/// No other variables leak across the trust boundary. One shared owner for
+/// both featExec and session hosts, copying each `K=V` directly into owned
+/// storage so no allocPrint buffer is leaked or double-freed on OOM (#212).
+/// Fails closed on OOM — callers must refuse to exec rather than falling back
+/// to `environ()` (#137).
+pub fn strippedEnv(shell: *Shell, bin_dir: ?[]const u8) !Envp {
     const alloc = shell.allocator;
-    var owned: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (owned.items) |o| alloc.free(o);
-        owned.deinit(alloc);
-    }
+    var env = Envp{ .ptrs = &.{}, .owned = .empty, .alloc = alloc };
+    errdefer env.deinit();
     var ptrs: std.ArrayList(?[*:0]const u8) = .empty;
     errdefer ptrs.deinit(alloc);
 
     const add = struct {
-        fn f(a: std.mem.Allocator, o: *std.ArrayList([]u8), p: *std.ArrayList(?[*:0]const u8), kv: []const u8) !void {
-            const dz = try a.dupeSentinel(u8, kv, 0);
-            errdefer a.free(dz);
-            try o.append(a, dz.ptr[0 .. dz.len + 1]);
-            try p.append(a, dz.ptr);
+        fn f(a: std.mem.Allocator, e: *Envp, p: *std.ArrayList(?[*:0]const u8), key: []const u8, val: []const u8) !void {
+            const buf = try a.alloc(u8, key.len + 1 + val.len + 1);
+            errdefer a.free(buf);
+            @memcpy(buf[0..key.len], key);
+            buf[key.len] = '=';
+            @memcpy(buf[key.len + 1 ..][0..val.len], val);
+            buf[buf.len - 1] = 0;
+            try e.owned.append(a, buf);
+            // Ownership moved to e.owned; remove it before the inner errdefer
+            // frees buf so the outer errdefer cannot double-free it.
+            errdefer e.owned.items.len -= 1;
+            try p.append(a, @ptrCast(buf.ptr));
         }
     }.f;
 
     const env_home = compat.getEnvVarOwned(alloc, "HOME") catch null;
     defer if (env_home) |h| alloc.free(h);
     if (shell.variables.get("HOME") orelse env_home) |home| {
-        try add(alloc, &owned, &ptrs, try std.fmt.allocPrint(alloc, "HOME={s}", .{home}));
+        try add(alloc, &env, &ptrs, "HOME", home);
     }
-    try add(alloc, &owned, &ptrs, try std.fmt.allocPrint(alloc, "PATH={s}:/usr/local/bin:/usr/bin:/bin", .{bin_dir}));
+    if (bin_dir) |bd| {
+        const path_val = try std.fmt.allocPrint(alloc, "{s}:/usr/local/bin:/usr/bin:/bin", .{bd});
+        defer alloc.free(path_val);
+        try add(alloc, &env, &ptrs, "PATH", path_val);
+    } else {
+        try add(alloc, &env, &ptrs, "PATH", "/usr/local/bin:/usr/bin:/bin");
+    }
     for ([_][]const u8{ "LANG", "LC_ALL", "LC_CTYPE" }) |key| {
         if (compat.getEnvVarOwned(alloc, key)) |val| {
             defer alloc.free(val);
@@ -6296,11 +6309,12 @@ fn featStrippedEnv(shell: *Shell, bin_dir: []const u8) !Envp {
                 clean = false;
                 break;
             };
-            if (clean) try add(alloc, &owned, &ptrs, try std.fmt.allocPrint(alloc, "{s}={s}", .{ key, val }));
+            if (clean) try add(alloc, &env, &ptrs, key, val);
         } else |_| {}
     }
     try ptrs.append(alloc, null);
-    return .{ .ptrs = try ptrs.toOwnedSlice(alloc), .owned = owned, .alloc = alloc };
+    env.ptrs = try ptrs.toOwnedSlice(alloc);
+    return env;
 }
 
 fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []const []const u8) !u8 {
@@ -6324,7 +6338,7 @@ fn featExec(shell: *Shell, tier: FeatTier, bin_path: []const u8, sub_args: []con
             // Fail closed: never leak the host environment to an untrusted
             // extra feat when the stripped env cannot be built (#137).
             const bin_dir = std.fs.path.dirname(bin_path) orelse return 126;
-            env = featStrippedEnv(shell, bin_dir) catch return 126;
+            env = strippedEnv(shell, bin_dir) catch return 126;
             break :blk env.?.ptr();
         }
         if (buildEnvironmentOwned(shell)) |e| {
