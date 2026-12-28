@@ -2518,11 +2518,15 @@ fn heredocTempMode(path: []const u8) ?bool {
 /// Feed `content` to stdin via an anonymous unlinked O_RDWR temp file. No path
 /// is ever left on disk, even on write/dup2 failure (#150).
 fn feedCaptureInput(content: []const u8) !void {
+    return feedCaptureInputToFd(compat.posix.STDIN_FILENO, content);
+}
+
+fn feedCaptureInputToFd(target_fd: i32, content: []const u8) !void {
     const fd = try expand_mod.createCaptureFile();
     defer compat.posix.close(fd);
     try compat.writeAll(std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } }, content);
     _ = compat.posix.lseek(fd, 0, 0) catch return error.SeekFailed;
-    try compat.posix.dup2(fd, compat.posix.STDIN_FILENO);
+    try compat.posix.dup2(fd, target_fd);
 }
 
 fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
@@ -2816,10 +2820,8 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
         const content_with_newline = try std.fmt.allocPrint(shell.allocator, "{s}\n", .{target});
         defer shell.allocator.free(content_with_newline);
         saver.save(fd);
-        try feedCaptureInput(content_with_newline);
-        if (fd != compat.posix.STDIN_FILENO) {
-            try compat.posix.dup2(compat.posix.STDIN_FILENO, fd);
-        }
+        // Feed fd directly; only fd 0 may touch stdin (#222).
+        try feedCaptureInputToFd(fd, content_with_newline);
     } else if (std.mem.eql(u8, rest, ">&") or std.mem.eql(u8, rest, "<&")) {
         if (target.len == 1 and target[0] == '-') {
             // n>&- / n<&- : close fd n for the command's duration. save()
@@ -2832,6 +2834,8 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
             const src = try checkedRedirectSourceFd(target);
             saver.save(fd);
             try compat.posix.dup2(src, fd);
+        } else {
+            return error.InvalidArgument;
         }
     }
 }

@@ -1851,6 +1851,11 @@ expect "redirect saves closed fds before opening target (#221)" 'first
 rc=1' 0 \
     'echo first 3>f221; echo second >&3; echo "rc=$?"; exec 1>&-; : > /tmp/out221; echo leak; grep -q leak /tmp/out221 && exit 9; rm -f f221 /tmp/out221'
 
+expect "n<<< targets fd n without clobbering stdin; invalid n>&word fails (#222)" 'ORIGINAL
+rc=1
+rc=1' 0 \
+    'printf "ORIGINAL\n" | '"'$ZISH'"' -c "cat 3<<<HERESTR"; printf "ORIGINAL\n" | '"'$ZISH'"' -c "cat 3<<<HERESTR >/dev/null; cat"; '"'$ZISH'"' -c "echo hi 4>&foo; echo rc=\$?"; '"'$ZISH'"' -c "echo hi 4<&foo; echo rc=\$?"'
+
 same_as_bash "force redirect >| truncates existing files even with noclobber (#220)" \
     'printf abcdefghij > f220; printf XY >| f220; echo "$(cat f220) $(wc -c < f220)"; set -C; printf Z >| f220; echo "$(cat f220) $(wc -c < f220)"; rm -f f220'
 
