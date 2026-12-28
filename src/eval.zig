@@ -1187,16 +1187,10 @@ pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
         const raw_val = assign.children[1].value;
 
         // expand variables in the value
-        const expanded = if (shell.expandVariables(raw_val)) |v|
-            v
-        else |err| switch (err) {
-            error.UnboundVariable, error.ParameterNotSet => return err,
-            else => shell.allocator.dupe(u8, raw_val) catch blk: {
-                // fall back to AST-owned memory; mark non-owned so cleanup skips freeing
-                prefix[i].tmp_owned = false;
-                break :blk raw_val;
-            },
-        };
+        // Propagate every expansion error (arithmetic divide-by-zero, syntax,
+        // unbound variable, OOM) instead of silently falling back to raw AST
+        // text and running the command (#226).
+        const expanded = try shell.expandVariables(raw_val);
         prefix[i].tmp_owned = true;
 
         if (shell.isReadonly(name)) {

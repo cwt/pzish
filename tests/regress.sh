@@ -1851,6 +1851,9 @@ expect "redirect saves closed fds before opening target (#221)" 'first
 rc=1' 0 \
     'echo first 3>f221; echo second >&3; echo "rc=$?"; exec 1>&-; : > /tmp/out221; echo leak; grep -q leak /tmp/out221 && exit 9; rm -f f221 /tmp/out221'
 
+expect "prefix assignment expansion errors abort the command (#226)" '' 1 \
+    'A=$((1/0)) true; echo not_reached'
+
 expect "shell PATH respected on exec, command -p, empty PATH component (#225)" 'miss=127
 cp=0
 ok' 0 \
