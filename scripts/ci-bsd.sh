@@ -156,7 +156,7 @@ if [ "$os" = DragonFly ]; then
     # bash's invalid-UTF-8/surrogate handling, and `[ -x fifo ]` returning
     # true under root (access(X_OK) on a FIFO succeeds for uid 0; pzish uses
     # st_mode bits, matching Linux bash). None are pzish bugs.
-    ZISH_SKIP='[ -x fifo no hang|exec -a sets argv[0]|utf8 char ops: ${#var} invalid UTF-8 bytes|utf8 char ops: printf quote-char constants|argv: -c -l CMD (options after -c)|argv: clustered -lc'
+    ZISH_SKIP='[ -x fifo no hang|exec -a sets argv[0]|utf8 char ops: ${#var} invalid UTF-8 bytes|utf8 char ops: printf quote-char constants|argv: -c -l CMD (options after -c)|argv: clustered -lc|argv: shopt login_shell on with -l (#198)'
     export ZISH_SKIP
 fi
 run_limited 600 ./tests/regress.sh

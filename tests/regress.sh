@@ -1836,6 +1836,8 @@ expect "shopt histappend reflects always-append history (#198)" "q1:0 s:0 u:1 q2
     'shopt -q histappend; q1=$?; shopt -s histappend; s=$?; shopt -u histappend; u=$?; shopt -q histappend; q2=$?; echo "q1:$q1 s:$s u:$u q2:$q2"'
 expect "shopt login_shell detects leading-dash argv[0] (#198)" "0" 0 \
     'exec -a -pzish "'"$ZISH"'" --norc -c "shopt -q login_shell; echo \$?"'
+expect "shopt login_shell on with -l --norc (#198)" "0 0 0" 0 \
+    '"'"$ZISH"'" -l --norc -c "shopt -q login_shell; q1=\$?; shopt -u login_shell; u=\$?; shopt -q login_shell; q2=\$?; echo \"\$q1 \$u \$q2\""'
 
 # Invocation: same argv to both shells. -c is a boolean flag and the command
 # is the first operand, so options may follow it. Claude Code runs
