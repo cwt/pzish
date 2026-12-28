@@ -867,7 +867,7 @@ fn expandVariableFast(shell: *Shell, input: []const u8, dest: *[256]u8) !usize {
 
             // Handle $? (exit code)
             if (input[i] == '?') {
-                const exit_str = std.fmt.bufPrint(dest[out_pos..], "{d}", .{shell.last_exit_code}) catch break;
+                const exit_str = std.fmt.bufPrint(dest[out_pos..], "{d}", .{shell.last_exit_code}) catch return error.BufferTooSmall;
                 out_pos += exit_str.len;
                 i += 1;
                 continue;
@@ -875,7 +875,7 @@ fn expandVariableFast(shell: *Shell, input: []const u8, dest: *[256]u8) !usize {
 
             // Handle $$ (shell PID — /tmp/foo.$$ temp files)
             if (input[i] == '$') {
-                const s = std.fmt.bufPrint(dest[out_pos..], "{d}", .{shell.shell_pid}) catch break;
+                const s = std.fmt.bufPrint(dest[out_pos..], "{d}", .{shell.shell_pid}) catch return error.BufferTooSmall;
                 out_pos += s.len;
                 i += 1;
                 continue;
@@ -884,12 +884,16 @@ fn expandVariableFast(shell: *Shell, input: []const u8, dest: *[256]u8) !usize {
             // Handle $! (PID of the most recent background command)
             if (input[i] == '!') {
                 if (shell.last_bg_pid != 0) {
-                    const s = std.fmt.bufPrint(dest[out_pos..], "{d}", .{shell.last_bg_pid}) catch break;
+                    const s = std.fmt.bufPrint(dest[out_pos..], "{d}", .{shell.last_bg_pid}) catch return error.BufferTooSmall;
                     out_pos += s.len;
                 }
                 i += 1;
                 continue;
             }
+
+            // $- (option flags) and dynamic specials ($RANDOM, $SECONDS, ...)
+            // are evaluated by the full expander, not this static fast path (#211).
+            if (input[i] == '-') return error.BufferTooSmall;
 
             // Handle $# (positional parameter count)
             if (input[i] == '#') {
@@ -934,7 +938,7 @@ fn expandVariableFast(shell: *Shell, input: []const u8, dest: *[256]u8) !usize {
                     // guard above guarantees that), so this costs nothing and
                     // keeps the diagnostic in one place.
                     const arith_result = try arith.evaluateArithSource(shell, expr);
-                    const result_str = std.fmt.bufPrint(dest[out_pos..], "{d}", .{arith_result}) catch break;
+                    const result_str = std.fmt.bufPrint(dest[out_pos..], "{d}", .{arith_result}) catch return error.BufferTooSmall;
                     out_pos += result_str.len;
                     continue;
                 }
@@ -948,6 +952,9 @@ fn expandVariableFast(shell: *Shell, input: []const u8, dest: *[256]u8) !usize {
 
             if (i > name_start) {
                 const var_name = input[name_start..i];
+                // Dynamic specials come from Shell.dynamicSpecial(); defer to
+                // the full expander so they are fresh on every expansion (#211).
+                if (shell.dynamicSpecial(var_name) != null) return error.BufferTooSmall;
                 // Look up in shell variables first, then env
                 if (shell.variables.get(var_name)) |value| {
                     if (value.len > 256 - out_pos) return error.BufferTooSmall;

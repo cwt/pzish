@@ -916,14 +916,21 @@ pub fn isExported(self: *Shell, name: []const u8) bool {
     return self.exported.contains(name);
 }
 
-/// `$-`: the single-letter shell options currently set, one letter each, in a
-/// fixed order matching bash: `e`, `u`, `x`, `f`, `C`.
+/// `$-`: the single-letter shell options currently set, one letter each, in
+/// bash's order: `e`, `f`, `h`, `u`, `x`, `B`, `C`, `c` (h/B/c are bash's
+/// always-on hashall/braceexpand/command flags).
 pub fn optionFlags(self: *Shell, buf: *[16]u8) []const u8 {
     var n: usize = 0;
     if (self.opt_errexit) {
         buf[n] = 'e';
         n += 1;
     }
+    if (self.opt_noglob) {
+        buf[n] = 'f';
+        n += 1;
+    }
+    buf[n] = 'h';
+    n += 1;
     if (self.opt_nounset) {
         buf[n] = 'u';
         n += 1;
@@ -932,14 +939,14 @@ pub fn optionFlags(self: *Shell, buf: *[16]u8) []const u8 {
         buf[n] = 'x';
         n += 1;
     }
-    if (self.opt_noglob) {
-        buf[n] = 'f';
-        n += 1;
-    }
+    buf[n] = 'B';
+    n += 1;
     if (self.opt_noclobber) {
         buf[n] = 'C';
         n += 1;
     }
+    buf[n] = 'c';
+    n += 1;
     return buf[0..n];
 }
 

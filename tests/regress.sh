@@ -1847,6 +1847,8 @@ same_as_bash "array assignment brace/pathname expansion (#201)" \
 expect "deeply nested extglob does not overflow the stack (#207)" 'rc=1' 0 \
     'p=$(python3 -c "print(\"@(\"*4000+\"a\"+\")\"*4000)"); [[ "" == $p ]]; echo "rc=$?"'
 
+same_as_bash "echo fast path expands dynamic specials and long arith (#211)" \
+    'echo HELLO $((123456789)) | cat; set -eu; echo "flags=[$-]" | cat; A=$(printf "a%.0s" $(seq 1 250)); echo X $A$((123456789)) | cat | wc -c; r=$RANDOM; [[ $r =~ ^[0-9]+$ ]] && echo random_ok || echo random_bad'
 expect "read -t inf/nan/huge rejects cleanly without panic (#210)" 'read: invalid timeout specification
 rc=1
 read: invalid timeout specification
