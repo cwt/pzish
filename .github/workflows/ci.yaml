@@ -56,6 +56,7 @@ jobs:
       # the tab-completion RCE, so a red case here is a regression rather than a
       # curiosity. It diffs against bash, which ubuntu-latest already has.
       - name: regression suite
+        timeout-minutes: 10
         run: ./tests/regress.sh
 
       - name: gf feat manager suite (arch + os gates)

@@ -152,19 +152,28 @@ pub fn forkChildArena() std.heap.ArenaAllocator {
     return std.heap.ArenaAllocator.init(std.heap.page_allocator);
 }
 
+fn pipeClosed(fd: compat.posix.fd_t, timeout_ms: i32) bool {
+    var pfd = [_]compat.posix.pollfd{.{
+        .fd = fd,
+        .events = compat.posix.POLL.IN,
+        .revents = 0,
+    }};
+    const prc = compat.posix.pollRaw(&pfd, timeout_ms);
+    return prc > 0 and (pfd[0].revents & (compat.posix.POLL.IN | compat.posix.POLL.HUP | compat.posix.POLL.ERR | compat.posix.POLL.NVAL)) != 0;
+}
+
 // Clean up process substitution children - close fds, unlink FIFO paths, reap
 pub fn cleanupProcessSubst(shell: *Shell) void {
     for (0..shell.proc_subst_count) |i| {
-        if (shell.proc_subst_fds[i] >= 0) {
-            compat.posix.close(shell.proc_subst_fds[i]);
-            shell.proc_subst_fds[i] = -1;
-        }
+        const fd = shell.proc_subst_fds[i];
+        shell.proc_subst_fds[i] = -1;
         const pid = shell.proc_subst_pids[i];
         const is_input = shell.proc_subst_is_input[i];
         shell.proc_subst_pids[i] = 0;
         shell.proc_subst_is_input[i] = false;
 
         if (shell.proc_subst_paths[i]) |path| {
+            defer if (fd >= 0) compat.posix.close(fd);
             // FIFO fallback (FreeBSD without fdescfs, or ZISH_NO_DEV_FD=1):
             // a command that only stat'd the path (e.g. `[ -e <(echo hi) ]`)
             // never opened the FIFO, leaving the child blocked in open().
@@ -176,22 +185,58 @@ pub fn cleanupProcessSubst(shell: *Shell) void {
                     compat.posix.kill(pid, compat.posix.SIG.KILL) catch {};
                     _ = compat.posix.waitpid(pid, 0);
                 } else {
-                    // For >(cmd), a non-blocking open+close delivers EOF to
-                    // a reader stuck in open(O_RDONLY) without killing a
-                    // consumer still draining buffered data.
-                    if (compat.posix.openZ(path.ptr, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true }, 0)) |wfd| {
-                        compat.posix.close(wfd);
-                    } else |_| {}
+                    // For >(cmd), wait until the child has either exited
+                    // open(O_RDONLY) (readiness pipe closes -> POLLHUP) or been
+                    // woken by a non-blocking O_WRONLY open+close before
+                    // unlinking the FIFO. Unlinking after an early ENXIO left
+                    // the child stuck in wait_for_partner holding stdout (#200).
+                    var woken = false;
+                    var attempt: usize = 0;
+                    while (attempt < 500) : (attempt += 1) {
+                        if (fd >= 0 and pipeClosed(fd, 0)) {
+                            woken = true;
+                            break;
+                        }
+                        if (compat.posix.waitpid(pid, compat.posix.W.NOHANG).pid != 0) {
+                            woken = true;
+                            break;
+                        }
+                        if (compat.posix.openZ(path.ptr, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true }, 0)) |wfd| {
+                            compat.posix.close(wfd);
+                            woken = true;
+                            break;
+                        } else |err| switch (err) {
+                            error.NoDevice => {}, // ENXIO: child has not reached open(O_RDONLY) yet
+                            else => break,
+                        }
+                        if (fd >= 0) {
+                            if (pipeClosed(fd, 1)) {
+                                woken = true;
+                                break;
+                            }
+                        } else {
+                            var empty: [0]compat.posix.pollfd = .{};
+                            _ = compat.posix.pollRaw(&empty, 1);
+                        }
+                    }
                     std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
-                    _ = compat.posix.waitpid(pid, compat.posix.W.NOHANG);
+                    if (!woken) {
+                        compat.posix.kill(pid, compat.posix.SIG.KILL) catch {};
+                        _ = compat.posix.waitpid(pid, 0);
+                    } else {
+                        _ = compat.posix.waitpid(pid, compat.posix.W.NOHANG);
+                    }
                 }
             } else {
                 std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
             }
             shell.allocator.free(path);
             shell.proc_subst_paths[i] = null;
-        } else if (pid != 0) {
-            _ = compat.posix.waitpid(pid, compat.posix.W.NOHANG);
+        } else {
+            if (fd >= 0) compat.posix.close(fd);
+            if (pid != 0) {
+                _ = compat.posix.waitpid(pid, compat.posix.W.NOHANG);
+            }
         }
     }
     shell.proc_subst_count = 0;
@@ -255,25 +300,49 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
 
     const use_dev_fd = devFdAvailable();
     var pipe_fds: [2]compat.posix.fd_t = undefined;
+    var ready_fds: [2]compat.posix.fd_t = .{ -1, -1 };
     var fifo_path: ?[:0]u8 = null;
     if (use_dev_fd) {
         pipe_fds = compat.posix.pipe() catch return null;
     } else {
         fifo_path = createProcSubstFifo(shell) catch return null;
+        if (!is_input) {
+            const raw_ready = compat.posix.pipe() catch {
+                if (fifo_path) |path| {
+                    std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+                    shell.allocator.free(path);
+                }
+                return null;
+            };
+            inline for (0..2) |k| {
+                if (compat.posix.dupHighCloexec(raw_ready[k])) |high| {
+                    compat.posix.close(raw_ready[k]);
+                    ready_fds[k] = high;
+                } else |_| {
+                    compat.posix.setCloexec(raw_ready[k]) catch {};
+                    ready_fds[k] = raw_ready[k];
+                }
+            }
+        }
     }
 
     const pid = compat.posix.fork() catch {
         if (use_dev_fd) {
             compat.posix.close(pipe_fds[0]);
             compat.posix.close(pipe_fds[1]);
-        } else if (fifo_path) |path| {
-            std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
-            shell.allocator.free(path);
+        } else {
+            if (ready_fds[0] >= 0) compat.posix.close(ready_fds[0]);
+            if (ready_fds[1] >= 0) compat.posix.close(ready_fds[1]);
+            if (fifo_path) |path| {
+                std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+                shell.allocator.free(path);
+            }
         }
         return null;
     };
 
     if (pid == 0) {
+        if (ready_fds[0] >= 0) compat.posix.close(ready_fds[0]);
         // child process - run command
         //
         // A process-substitution child is a background-ish helper, not a
@@ -301,12 +370,12 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
             if (is_input) {
                 if (compat.posix.openZ("/dev/null", .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0)) |dn| {
                     compat.posix.dup2(dn, compat.posix.STDOUT_FILENO) catch {};
-                    compat.posix.close(dn);
+                    if (dn != compat.posix.STDOUT_FILENO) compat.posix.close(dn);
                 } else |_| {}
             } else {
                 if (compat.posix.openZ("/dev/null", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0)) |dn| {
                     compat.posix.dup2(dn, compat.posix.STDIN_FILENO) catch {};
-                    compat.posix.close(dn);
+                    if (dn != compat.posix.STDIN_FILENO) compat.posix.close(dn);
                 } else |_| {}
             }
             const flags: compat.posix.O = if (is_input)
@@ -314,12 +383,15 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
             else
                 .{ .ACCMODE = .RDONLY, .CLOEXEC = true };
             const f = compat.posix.openZ(path.ptr, flags, 0) catch compat.posix.exit(1);
-            if (is_input) {
-                compat.posix.dup2(f, compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
-            } else {
-                compat.posix.dup2(f, compat.posix.STDIN_FILENO) catch compat.posix.exit(1);
+            // Close the readiness pipe's write end immediately after openZ
+            // returns (no write(), so zero SIGPIPE risk) to signal POLLHUP.
+            if (ready_fds[1] >= 0) {
+                compat.posix.close(ready_fds[1]);
+                ready_fds[1] = -1;
             }
-            compat.posix.close(f);
+            const target_fd: compat.posix.fd_t = if (is_input) compat.posix.STDOUT_FILENO else compat.posix.STDIN_FILENO;
+            compat.posix.dup2(f, target_fd) catch compat.posix.exit(1);
+            if (f != target_fd) compat.posix.close(f);
         }
 
         // Expand shell variables in the child's command text and pass the
@@ -337,8 +409,9 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
         compat.posix.exit(127);
     }
 
+    if (ready_fds[1] >= 0) compat.posix.close(ready_fds[1]);
     // parent - close unused end (fd mode) or leave the FIFO for the consumer
-    var fd: compat.posix.fd_t = -1;
+    var fd: compat.posix.fd_t = ready_fds[0];
     if (use_dev_fd) {
         fd = if (is_input) blk: {
             compat.posix.close(pipe_fds[1]); // close write end
@@ -362,8 +435,9 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
         shell.proc_subst_paths[slot] = fifo_path;
         shell.proc_subst_is_input[slot] = is_input;
         shell.proc_subst_count += 1;
-    } else if (fifo_path) |owned| {
-        shell.allocator.free(owned);
+    } else {
+        if (fifo_path) |owned| shell.allocator.free(owned);
+        if (ready_fds[0] >= 0) compat.posix.close(ready_fds[0]);
     }
 
     if (ret_fifo) |path| return path;
