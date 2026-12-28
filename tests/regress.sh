@@ -1827,6 +1827,9 @@ same_as_bash "printf saturates out-of-range integers (#113)" \
 same_as_bash "[ and test expand tilde, glob, brace, process-subst, and handle missing ] (#196)" \
     'HOME="$PWD/tf_home"; mkdir -p "$HOME/tdir" tf_sub; touch tf_sub/match1; [ -d ~ ]; echo "t1:$?"; test -d ~/tdir; echo "t2:$?"; [ -d "~" ]; echo "t3:$?"; [ -d ~+ ]; echo "t4:$?"; [ -e tf_sub/match? ]; echo "g1:$?"; [ -e "tf_sub/match?" ]; echo "g2:$?"; [ -n {a,b} ]; echo "b1:$?"; [ -n "{a,b}" ]; echo "b2:$?"; [ -e <(echo hi) ]; echo "p1:$?"; c="]"; [ -n a "$c"; echo "c1:$?"; [ -n a; echo "m1:$?"; [; echo "m2:$?"'
 
+same_as_bash "return exits sourced scripts without unwinding callers (#197)" \
+    'printf "echo s1; return 7; echo s_dead\n" > src_ret1.sh; printf "echo s2; false; return; echo s2_dead\n" > src_ret2.sh; printf "echo n1; source src_ret1.sh; echo n2:\$?; return 4; echo n_dead\n" > src_nested.sh; printf "echo e1; eval \"return 5\"; echo e_dead\n" > src_eval.sh; printf "(return 6); echo sub:\$?; return 3\n" > src_sub.sh; printf "inner() { return 9; }; inner; echo in:\$?; return 2\n" > src_fn.sh; source src_ret1.sh; echo "r1:$?"; source src_ret2.sh; echo "r2:$?"; source src_nested.sh; echo "r3:$?"; source src_eval.sh; echo "r4:$?"; source src_sub.sh; echo "r5:$?"; source src_fn.sh; echo "r6:$?"; outer() { source src_ret1.sh; echo "outer_after:$?"; return 8; }; outer; echo "r7:$?"; set -- orig1 orig2; source src_ret1.sh argA; echo "pos:$#:$1:$2"; return 1; echo "top:$?"'
+
 # Invocation: same argv to both shells. -c is a boolean flag and the command
 # is the first operand, so options may follow it. Claude Code runs
 # `$SHELL -c -l '<cmd>'`; pzish used to take `-l` as the command string.

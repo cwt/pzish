@@ -2455,7 +2455,13 @@ fn sourceFileWithArgs(shell: *Shell, builtin_name: []const u8, filename: []const
         return 2;
     };
 
-    return try eval_mod.evaluateAst(shell, tree);
+    shell.source_depth += 1;
+    defer shell.source_depth -= 1;
+
+    return eval_mod.evaluateAst(shell, tree) catch |err| switch (err) {
+        error.FunctionReturn => shell.return_code,
+        else => return err,
+    };
 }
 
 fn eval(shell: *Shell, args: []const []const u8) !u8 {
@@ -3413,9 +3419,9 @@ fn parseExitStatus(s: []const u8) ?u8 {
 }
 
 fn returnCmd(shell: *Shell, args: []const []const u8) !u8 {
-    if (shell.function_depth == 0) {
+    if (shell.function_depth == 0 and shell.source_depth == 0) {
         try shell.stderr().writeAll("pzish: return: can only `return' from a function or sourced script\n");
-        return 1;
+        return 2;
     }
     const code: u8 = if (args.len > 1)
         parseExitStatus(args[1]) orelse blk: {

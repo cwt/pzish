@@ -270,6 +270,7 @@ last_exit_code: u8 = 0,
 exit_code: u8 = 0, // status carried by error.ShellExit
 return_code: u8 = 0, // status carried by error.FunctionReturn
 function_depth: usize = 0, // active function calls (return outside them is an error)
+source_depth: usize = 0, // active `source`/`.` scripts (allows `return` without affecting local/FUNCNEST/DEBUG)
 exit_trap_ran: bool = false, // EXIT trap runs at most once (guards re-entrancy too)
 opt_checkwinsize: bool = false, // shopt -s checkwinsize: sync COLUMNS/LINES after commands
 last_bg_pid: compat.posix.pid_t = 0, // PID of the most recent background command ($!)
