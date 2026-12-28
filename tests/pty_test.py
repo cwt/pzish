@@ -1676,10 +1676,11 @@ def _(sh):
         expect_soon(small, "started")
         # 1. liveness: the prompt is usable while the session runs
         small.sendline("echo alive_$((3 + 4))")
-        expect_soon(small, "alive_7")
-        # 2. prompt frame parks as a pending question (this also syncs us past
-        #    the say frame, which may arrive in the same burst)
-        expect_soon(small, "asks: proceed?")
+        out_alive = expect_soon(small, "alive_7")
+        # 2. prompt frame parks as a pending question (on a slower CI runner
+        #    it can already arrive inside the `alive_7` read burst)
+        if "asks: proceed?" not in out_alive and "asks: proceed?" not in clean(small.buf):
+            expect_soon(small, "asks: proceed?")
         # 3. hostile say: sanitized text arrived, raw SGR never reached the tty
         assert "hello-red" in clean(small.buf), f"sanitized say missing: {clean(small.buf)[-400:]!r}"
         assert "\x1b[31mred" not in small.buf, "raw SGR from feat reached the terminal"
