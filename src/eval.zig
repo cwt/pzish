@@ -2857,18 +2857,14 @@ fn isArraySpace(c: u8) bool {
 }
 
 // Find the end of one raw array element starting at `start`. Element boundaries
-// are unquoted whitespace; single/double quotes, backtick and $(...) groups, and
-// backslash escapes are skipped so a space inside them does not split the element.
+// are unquoted whitespace; quotes, escapes and nested expansions ($(...), ${...},
+// backticks) are skipped as opaque units so inner quotes or spaces (e.g.
+// `a=("$(echo "a b")")`) never split or close the enclosing element (#218).
 fn scanArrayElementEnd(content: []const u8, start: usize) usize {
     var i = start;
-    var paren: u32 = 0;
     while (i < content.len) {
-        const c = content[i];
-        switch (c) {
-            ' ', '\t', '\n', '\r' => {
-                if (paren == 0) break;
-                i += 1;
-            },
+        switch (content[i]) {
+            ' ', '\t', '\n', '\r' => break,
             '\'' => {
                 i += 1;
                 while (i < content.len and content[i] != '\'') i += 1;
@@ -2885,33 +2881,39 @@ fn scanArrayElementEnd(content: []const u8, start: usize) usize {
                         i += 2;
                         continue;
                     }
+                    if (content[i] == '$' or content[i] == '`') {
+                        const end = expansionEnd(content, i);
+                        if (end > i + 1) {
+                            i = end;
+                            continue;
+                        }
+                    }
                     i += 1;
+                }
+            },
+            '\\' => i += if (i + 1 < content.len) @as(usize, 2) else 1,
+            '$' => {
+                if (i + 1 < content.len and content[i + 1] == '\'') {
+                    i += 2;
+                    while (i < content.len) {
+                        if (content[i] == '\\' and i + 1 < content.len) {
+                            i += 2;
+                            continue;
+                        }
+                        if (content[i] == '\'') {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else {
+                    const end = expansionEnd(content, i);
+                    i = if (end > i + 1) end else i + 1;
                 }
             },
             '`' => {
-                i += 1;
-                while (i < content.len) {
-                    if (content[i] == '`') {
-                        i += 1;
-                        break;
-                    }
-                    if (content[i] == '\\' and i + 1 < content.len) {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                }
-            },
-            '\\' => {
-                i += if (i + 1 < content.len) @as(usize, 2) else 1;
-            },
-            '(' => {
-                paren += 1;
-                i += 1;
-            },
-            ')' => {
-                if (paren > 0) paren -= 1;
-                i += 1;
+                const end = expansionEnd(content, i);
+                i = if (end > i + 1) end else i + 1;
             },
             else => i += 1,
         }
@@ -2946,6 +2948,18 @@ fn arrayElementToLexerForm(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
     errdefer out.deinit(alloc);
     var i: usize = 0;
     while (i < raw.len) {
+        // Copy command/parameter substitutions and backticks verbatim: their
+        // bodies belong to the nested parser, so injecting lexer sentinels
+        // into quoted regions inside them breaks with error.ControlCharacter
+        // (#218).
+        if (raw[i] == '$' or raw[i] == '`') {
+            const end = expansionEnd(raw, i);
+            if (end > i + 1) {
+                try out.appendSlice(alloc, raw[i..end]);
+                i = end;
+                continue;
+            }
+        }
         switch (raw[i]) {
             '\'' => {
                 try out.append(alloc, QB);
@@ -2968,6 +2982,14 @@ fn arrayElementToLexerForm(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
                 try out.append(alloc, QB);
                 i += 1;
                 while (i < raw.len and raw[i] != '"') {
+                    if (raw[i] == '$' or raw[i] == '`') {
+                        const end = expansionEnd(raw, i);
+                        if (end > i + 1) {
+                            try out.appendSlice(alloc, raw[i..end]);
+                            i = end;
+                            continue;
+                        }
+                    }
                     if (raw[i] == '\\' and i + 1 < raw.len) {
                         const e = raw[i + 1];
                         switch (e) {
