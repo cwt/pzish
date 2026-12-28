@@ -586,13 +586,13 @@ test "readAllStrict fails closed on wrong password key (#144)" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    // tmpDir.sub_path is relative to cwd; build an absolute path portably
-    // (Dir.realPath is unsupported on NetBSD/OpenBSD).
+    // tmpDir lives under .zig-cache/tmp/<sub_path> relative to cwd; build an
+    // absolute path portably (Dir.realPath is unsupported on NetBSD/OpenBSD).
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const cwd = posix.getcwd(&cwd_buf) catch "?";
-    const log_dir = try std.fmt.allocPrint(allocator, "{s}/{s}/history.d", .{ cwd, tmp.sub_path });
+    const cwd = try posix.getcwd(&cwd_buf);
+    const log_dir = try std.fmt.allocPrint(allocator, "{s}/.zig-cache/tmp/{s}/history.d", .{ cwd, tmp.sub_path[0..] });
     defer allocator.free(log_dir);
-    try fs.cwd().createDirPath(compat.io(), log_dir);
+    try tmp.dir.createDirPath(compat.io(), "history.d");
 
     var key_a: [32]u8 = undefined;
     var key_b: [32]u8 = undefined;
@@ -624,6 +624,7 @@ test "readAllStrict fails closed on wrong password key (#144)" {
     const header_bytes = header.toBytes();
     try compat.writeAll(file, &header_bytes);
     try compat.writeAll(file, encrypted);
+    try tmp.dir.access(compat.io(), "history.d/current.log.enc", .{});
     _ = pathz;
 
     // Read with a wrong key through an isolated LogReader: strict mode must
