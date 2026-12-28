@@ -1,5 +1,25 @@
 # changelog
 
+pzish keeps its own `pzish-v<semver>` release line (fork baseline: upstream `zish 0.26.4`). The `v0.26.x` entries below are upstream history.
+
+## pzish-v0.2.0
+
+### added
+- Multi-OS feat catalog: release tarballs and `index.jsonl` now cover Linux, macOS, FreeBSD, OpenBSD, NetBSD and DragonFly, each entry carrying `os` and `arch`. `gf` filters the index by both, so non-Linux hosts no longer match Linux ELF entries (#199).
+- `shopt` options `login_shell` (reflects `-l`/`--login` or a leading-dash `argv[0]`), `promptvars` (expands `$var`, `$(cmd)` and `$(( ))` in `PS1`), and `histappend` (#198).
+
+### fixed
+- `return` works inside sourced scripts and exits with status 2 at top level, as in bash, so `/etc/bashrc` and `/etc/profile.d/*` guards no longer error out (#197).
+- `[` / `test` expand unquoted `~`, globs, braces and process substitutions, and a missing `]` reports `[: missing ]` on stderr with status 2 (#196).
+- Builtin output from `~/.pzishrc` is flushed before the first prompt (#195).
+- Process substitution cleanup runs after every top-level command, and FIFO-mode `<(cmd)` / `>(cmd)` no longer leave a child blocked holding stdout (#200).
+- `zig build test` no longer leaves orphaned `history.d` directories in the repo root (#194).
+
+## pzish-v0.1.0
+
+- First release of the independent pzish line: static-musl Linux, macOS, FreeBSD, OpenBSD, NetBSD and DragonFly binaries with checksums, `.deb` packages, and the `gf` feat catalog.
+- macOS arm64 foreground job handover and `$(...)` job-control fixes (#190, #191, #193); `install.sh` smoke-test fix (#192).
+
 ## v0.26.4
 
 ### fixed
