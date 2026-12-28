@@ -2365,7 +2365,9 @@ fn alias(shell: *Shell, args: []const []const u8) !u8 {
             errdefer shell.allocator.free(value_copy);
 
             if (try shell.aliases.fetchPut(name_copy, value_copy)) |old| {
-                shell.allocator.free(old.key);
+                // fetchPut updates in place and keeps the existing key in the
+                // map; free the unused duplicate and only the old value (#206).
+                shell.allocator.free(name_copy);
                 shell.allocator.free(old.value);
             }
             shell.recordAliasLine(name, shell.current_cmd_line);

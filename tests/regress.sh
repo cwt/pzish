@@ -1844,6 +1844,9 @@ expect "shopt login_shell on with -l --norc (#198)" "0 0 0" 0 \
 same_as_bash "array assignment brace/pathname expansion (#201)" \
     'mkdir -p d201; touch d201/a.txt d201/b.txt d201/c.txt; a=(d201/*); echo "glob=${#a[@]} first=${a[0]}"; a=(x); a+=(d201/*); echo "append=${#a[@]} all=${a[*]}"; a=({p,q}{1,2}); echo "brace=${#a[@]} all=${a[*]}"; x="d201/*.txt"; a=($x); echo "var=${#a[@]} all=${a[*]}"; shopt -s nullglob; a=(d201/zzz*); echo "null=${#a[@]}"; shopt -u nullglob; a=("d201/*"); echo "quoted=${#a[@]} all=${a[*]}"; a=([2]=d201/*); echo "indexed=${#a[@]} all=${a[*]}"; f(){ local a=(d201/*); echo "local=${#a[@]}"; }; f; declare b=(d201/*); echo "declare=${#b[@]}"; shopt -s failglob; a=(d201/zzz*); echo "after_fail=${#a[@]}"'
 
+same_as_bash "alias redefinition keeps the live map key (#206)" \
+    'alias a="echo first"; alias a="echo second"; alias a; unalias a; alias a; echo "rc=$?"'
+
 same_as_bash "duplicate prefix assignments restore state once (#205)" \
     'A=oldA; B=oldB; A=1 A=2 B=3 B=4 echo ok; echo "$A|$B"; unset B; B=1 B=2 true; echo "[${B-unset}]"; A=old; A=1 A=2 A=3 echo ok; echo "$A"; A=1 A=2 A=3 env | grep "^A="'
 
