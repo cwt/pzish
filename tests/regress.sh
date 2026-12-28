@@ -1851,6 +1851,9 @@ expect "redirect saves closed fds before opening target (#221)" 'first
 rc=1' 0 \
     'echo first 3>f221; echo second >&3; echo "rc=$?"; exec 1>&-; : > /tmp/out221; echo leak; grep -q leak /tmp/out221 && exit 9; rm -f f221 /tmp/out221'
 
+same_as_bash "errexit does not leak into command substitutions (#229)" \
+    'set -e; echo "$(false; echo ok)"; echo "$(false; echo ok)" | cat'
+
 same_as_bash "forked child error statuses match bash (#228)" \
     '(set -e; false); echo $?; (set -e; (exit 42)); echo $?; (echo "${x:?boom}"); echo $?'
 
