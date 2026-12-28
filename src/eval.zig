@@ -165,15 +165,15 @@ fn pipeClosed(fd: compat.posix.fd_t, timeout_ms: i32) bool {
 
 // Clean up process substitution children - close fds, unlink FIFO paths, reap
 pub fn cleanupProcessSubst(shell: *Shell) void {
-    for (0..shell.proc_subst_count) |i| {
-        const fd = shell.proc_subst_fds[i];
-        shell.proc_subst_fds[i] = -1;
-        const pid = shell.proc_subst_pids[i];
-        const is_input = shell.proc_subst_is_input[i];
-        shell.proc_subst_pids[i] = 0;
-        shell.proc_subst_is_input[i] = false;
+    for (shell.proc_substs.items) |*ps| {
+        const fd = ps.fd;
+        ps.fd = -1;
+        const pid = ps.pid;
+        const is_input = ps.is_input;
+        ps.pid = 0;
+        ps.is_input = false;
 
-        if (shell.proc_subst_paths[i]) |path| {
+        if (ps.path) |path| {
             defer if (fd >= 0) compat.posix.close(fd);
             // FIFO fallback (FreeBSD without fdescfs, or ZISH_NO_DEV_FD=1):
             // a command that only stat'd the path (e.g. `[ -e <(echo hi) ]`)
@@ -232,7 +232,7 @@ pub fn cleanupProcessSubst(shell: *Shell) void {
                 std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
             }
             shell.allocator.free(path);
-            shell.proc_subst_paths[i] = null;
+            ps.path = null;
         } else {
             if (fd >= 0) compat.posix.close(fd);
             if (pid != 0) {
@@ -240,7 +240,7 @@ pub fn cleanupProcessSubst(shell: *Shell) void {
             }
         }
     }
-    shell.proc_subst_count = 0;
+    shell.proc_substs.clearRetainingCapacity();
 }
 
 /// True when /dev/fd/N refers to open descriptors (procfs symlink on Linux,
@@ -423,23 +423,29 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
         };
     }
 
-    // track child/path for later cleanup (best effort)
+    // Track child/path for later cleanup with dynamic storage, failing closed
+    // on error so neither FIFO, fd nor child is leaked (#224).
     const ret_fifo: ?[:0]u8 = if (fifo_path) |owned|
         try shell.allocator.dupeSentinel(u8, owned, 0)
     else
         null;
-
-    if (shell.proc_subst_count < shell.proc_subst_pids.len) {
-        const slot = shell.proc_subst_count;
-        shell.proc_subst_pids[slot] = pid;
-        shell.proc_subst_fds[slot] = fd;
-        shell.proc_subst_paths[slot] = fifo_path;
-        shell.proc_subst_is_input[slot] = is_input;
-        shell.proc_subst_count += 1;
-    } else {
-        if (fifo_path) |owned| shell.allocator.free(owned);
-        if (ready_fds[0] >= 0) compat.posix.close(ready_fds[0]);
+    errdefer {
+        if (ret_fifo) |p| shell.allocator.free(p);
+        if (fifo_path) |path| {
+            std.Io.Dir.deleteFileAbsolute(compat.io(), path) catch {};
+            shell.allocator.free(path);
+        }
+        if (ready_fds[0] >= 0 and ready_fds[0] != fd) compat.posix.close(ready_fds[0]);
+        if (fd >= 0) compat.posix.close(fd);
+        compat.posix.kill(pid, compat.posix.SIG.KILL) catch {};
+        _ = compat.posix.waitpid(pid, 0);
     }
+    try shell.proc_substs.append(shell.allocator, .{
+        .pid = pid,
+        .fd = fd,
+        .path = fifo_path,
+        .is_input = is_input,
+    });
 
     if (ret_fifo) |path| return path;
 
@@ -2523,10 +2529,16 @@ fn feedCaptureInput(content: []const u8) !void {
 
 fn feedCaptureInputToFd(target_fd: i32, content: []const u8) !void {
     const fd = try expand_mod.createCaptureFile();
-    defer compat.posix.close(fd);
+    var close_capture = true;
+    defer if (close_capture) compat.posix.close(fd);
     try compat.writeAll(std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } }, content);
     _ = compat.posix.lseek(fd, 0, 0) catch return error.SeekFailed;
-    try compat.posix.dup2(fd, target_fd);
+    if (fd != target_fd) {
+        try compat.posix.dup2(fd, target_fd);
+    } else {
+        // `exec 3<<<word` needs fd 3 to survive; keep it open (#175).
+        close_capture = false;
+    }
 }
 
 fn applyHeredocInput(shell: *Shell, path: []const u8, expand: bool) !void {
@@ -2867,6 +2879,10 @@ pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
         }
         shell.errexit_exempt_last = false;
         last_status = try evaluateAst(shell, child);
+        // Close process-substitution fds as soon as the top-level command that
+        // created them finishes; otherwise `echo hi > >(cat); wait` deadlocks
+        // because the parent still holds the pipe's write end (#224).
+        if (shell.function_depth == 0) cleanupProcessSubst(shell);
         shell.last_exit_code = last_status;
         shell.consumePendingTrap();
         // ERR trap (unless suppressed like errexit).

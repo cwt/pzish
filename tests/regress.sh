@@ -1851,6 +1851,11 @@ expect "redirect saves closed fds before opening target (#221)" 'first
 rc=1' 0 \
     'echo first 3>f221; echo second >&3; echo "rc=$?"; exec 1>&-; : > /tmp/out221; echo leak; grep -q leak /tmp/out221 && exit 9; rm -f f221 /tmp/out221'
 
+expect "process substitution wait does not deadlock and >16 slots leave no FIFO (#224)" 'hi
+done
+0' 0 \
+    "timeout 10 '$ZISH' --norc -c \"echo hi > >(cat); wait; echo done\"; rm -f /tmp/pzish-psub-*; ZISH_NO_DEV_FD=1 timeout 10 '$ZISH' --norc -c \"cat <(echo 1) <(echo 2) <(echo 3) <(echo 4) <(echo 5) <(echo 6) <(echo 7) <(echo 8) <(echo 9) <(echo 10) <(echo 11) <(echo 12) <(echo 13) <(echo 14) <(echo 15) <(echo 16) <(echo 17) >/dev/null\"; ls /tmp/pzish-psub-* 2>/dev/null | wc -l"
+
 expect "multi-digit fd redirects are not truncated (#223)" 'rc=1
 rc=1
 hi

@@ -30,6 +30,14 @@ const expand = @import("expand.zig");
 const line_editor = @import("line_editor.zig");
 const session_mod = @import("session.zig");
 
+/// One tracked process substitution child/pipe/FIFO (#224).
+pub const ProcSubst = struct {
+    pid: posix.pid_t = 0,
+    fd: posix.fd_t = -1,
+    path: ?[:0]u8 = null,
+    is_input: bool = false,
+};
+
 // Re-export from input module (for compatibility)
 const VimMode = input_mod.VimMode;
 const WordBoundary = input_mod.WordBoundary;
@@ -342,12 +350,8 @@ exec_in_place_node: ?*const ast.AstNode = null,
 loop_break: u32 = 0,
 loop_continue: u32 = 0,
 loop_depth: usize = 0, // active enclosing loops (bounds break/continue counts)
-// process substitution tracking
-proc_subst_pids: [16]posix.pid_t = @splat(0),
-proc_subst_fds: [16]posix.fd_t = @splat(-1),
-proc_subst_paths: [16]?[:0]u8 = @splat(null),
-proc_subst_is_input: [16]bool = @splat(false),
-proc_subst_count: usize = 0,
+// process substitution tracking (dynamic: no fixed 16-slot cap)
+proc_substs: std.ArrayListUnmanaged(ProcSubst) = .empty,
 // job control
 job_table: jobs.JobTable,
 
@@ -655,6 +659,7 @@ pub fn deinit(self: *Shell) void {
     for (self.dir_stack.items) |p| self.allocator.free(p);
     self.dir_stack.deinit(self.allocator);
     eval.cleanupProcessSubst(self);
+    self.proc_substs.deinit(self.allocator);
     if (self.log_file) |file| file.close(compat.io());
 
     // Null out global pointer BEFORE freeing — prevents signal handler
