@@ -2108,6 +2108,32 @@ def _(sh):
         shutil.rmtree(featroot, ignore_errors=True)
 
 
+@test("startup rc: ~/.pzishrc builtin output flushes before first prompt (#195)")
+def _(sh):
+    rc_home = tempfile.mkdtemp(prefix="zish-pty-rc-")
+    rc_sh = None
+    try:
+        with open(os.path.join(rc_home, ".pzishrc"), "w") as f:
+            f.write('echo "rc_alpha"\necho "rc_beta"\necho "rc_gamma"\n')
+        rc_sh = Shell(env_extra={"HOME": rc_home})
+        startup = rc_sh.read()
+        for marker in ("rc_alpha", "rc_beta", "rc_gamma", "READY>"):
+            assert marker in startup, f"missing {marker!r} in startup output: {startup!r}"
+        assert (
+            startup.index("rc_alpha")
+            < startup.index("rc_beta")
+            < startup.index("rc_gamma")
+            < startup.index("READY>")
+        ), f"rc output did not precede initial prompt: {startup!r}"
+        rc_sh.send("a")
+        after_key = rc_sh.read()
+        assert "rc_alpha" not in after_key, f"rc output leaked on first keystroke: {after_key!r}"
+    finally:
+        if rc_sh is not None:
+            rc_sh.close()
+        shutil.rmtree(rc_home, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 total = passed + failed
 print()

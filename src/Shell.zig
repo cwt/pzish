@@ -848,6 +848,7 @@ pub fn run(self: *Shell) !void {
 
     self.notifyBackgroundJobs();
     self.runPromptCommand();
+    self.stdout().flush() catch {};
     try self.renderLine();
 
     var last_action: Action = .none;
@@ -1607,6 +1608,10 @@ fn loadConfig(self: *Shell) !void {
     defer self.exec_depth -= 1;
 
     _ = builtins.sourceFile(self, config_path) catch {};
+    // Flush buffered builtin output (e.g. echo/printf in ~/.pzishrc) while
+    // the terminal is still in cooked mode, before run() enables raw mode
+    // and draws the first prompt to stderr.
+    self.stdout().flush() catch {};
 }
 
 pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
