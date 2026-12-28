@@ -1542,24 +1542,29 @@ fn echoCompleteLines(shell: *Shell, s: *Session) void {
     // A hostile guest can stream without '\n' forever; flush once the buffer
     // hits a bounded cap so s.echo never grows without limit (#138).
     const force = s.echo.items.len >= 4096;
-    const last_nl = std.mem.lastIndexOfScalar(u8, s.echo.items, '\n') orelse if (force)
-        s.echo.items.len
-    else
-        return;
+    const nl = std.mem.lastIndexOfScalar(u8, s.echo.items, '\n');
+    if (nl == null and !force) return;
+    // When forcing a flush without a trailing '\n', end at the buffer length
+    // rather than last_nl + 1 (which would slice past the end, #209).
+    const end = if (nl) |n| n + 1 else s.echo.items.len;
     if (!shell.running) { // no live prompt (exit path): plain writes
-        shell.stdout().writeAll(s.echo.items[0 .. last_nl + 1]) catch {};
+        shell.stdout().writeAll(s.echo.items[0..end]) catch {};
         shell.stdout().flush() catch {};
     } else {
         const writer = beginAbovePrompt(shell);
-        var rest = s.echo.items[0 .. last_nl + 1];
-        while (std.mem.indexOfScalar(u8, rest, '\n')) |nl| {
+        var rest = s.echo.items[0..end];
+        while (std.mem.indexOfScalar(u8, rest, '\n')) |at| {
             writer.print("\x1b[2m[sess {d}:{s}]\x1b[0m ", .{ s.id, s.name }) catch {};
-            writer.writeAll(rest[0 .. nl + 1]) catch {};
-            rest = rest[nl + 1 ..];
+            writer.writeAll(rest[0 .. at + 1]) catch {};
+            rest = rest[at + 1 ..];
+        }
+        if (rest.len > 0) {
+            writer.print("\x1b[2m[sess {d}:{s}]\x1b[0m ", .{ s.id, s.name }) catch {};
+            writer.writeAll(rest) catch {};
         }
         endAbovePrompt(shell);
     }
-    const keep = s.echo.items[last_nl + 1 ..];
+    const keep = s.echo.items[end..];
     std.mem.copyForwards(u8, s.echo.items, keep);
     s.echo.items.len = keep.len;
 }

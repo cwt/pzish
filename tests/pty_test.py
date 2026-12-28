@@ -1661,6 +1661,27 @@ def _(sh):
         shutil.rmtree(d, ignore_errors=True)
 
 
+@test("session forced stream flush without newline does not panic (#209)")
+def _(sh):
+    script = """#!/bin/sh
+read hello_frame
+python3 -c 'import json; print(json.dumps({"t":"stream","text":"x"*5000}))'
+printf '%s\\n' '{"t":"done"}'
+"""
+    featroot = make_session_featroot("bigstream", script)
+    small = Shell(env_extra={"ZISH_FEAT_PATH": featroot})
+    try:
+        small.read()
+        small.sendline("bigstream")
+        expect_soon(small, "READY> ", timeout=10)
+        small.sendline("echo alive_after_bigstream")
+        expect_soon(small, "alive_after_bigstream", timeout=5)
+        assert "panic" not in small.buf, f"bounds panic on forced echo flush: {small.buf[-300:]!r}"
+    finally:
+        small.close()
+        shutil.rmtree(featroot, ignore_errors=True)
+
+
 @test("session guest and tool stderr never paint raw escapes (#138)")
 def _(sh):
     script = """#!/bin/sh
