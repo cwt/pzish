@@ -1855,6 +1855,9 @@ expect "source reads one open handle so FIFOs do not deadlock (#231)" 'sourced-o
 after' 0 \
     "rm -f sf231; mkfifo sf231; (sleep 0.2; printf 'echo sourced-ok\n' > sf231) & timeout 8 '$ZISH' --norc -c 'source sf231; echo after'; rm -f sf231"
 
+same_as_bash "local saves/restores arrays and attrs; declare -g (#232)" \
+    'a=(1 2); f(){ local -a a=(9); }; f; echo "${a[*]}"; f(){ local -r x=1; }; f; x=2; echo "$? $x"; x=abc; f(){ local -i x=5; }; f; x=7+8; echo "$x"; x=1; f(){ local x; echo "[$x]"; }; f; f(){ declare -g x=1; }; f; echo "[$x]"'
+
 same_as_bash "read -a, -N partial/delimiter, escaped splitting, -u validation (#230)" \
     'read -a arr <<< "x y z"; echo "${#arr[@]}:${arr[1]}"; printf abc | { read -N 5 x; echo "rc=$? x=[$x]"; }; printf "a:b" | { read -N 3 -d : x; printf "%s" "$x" | od -An -tx1; }; printf "a\\ b c\\n" | { read x y; echo "[$x][$y]"; }; read -u abc x </dev/null; echo "rc=$?"'
 

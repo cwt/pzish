@@ -2034,6 +2034,7 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
     var export_attr = false;
     var readonly_attr = false;
     var array_attr = false;
+    var global_attr = false;
     var idx: usize = 1;
     while (idx < args.len) : (idx += 1) {
         const arg = args[idx];
@@ -2052,6 +2053,11 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
                     },
                     'x' => export_attr = true,
                     'r' => readonly_attr = true,
+                    'g' => global_attr = true,
+                    'n' => {
+                        try shell.stderr().writeAll("pzish: declare: namerefs (-n) are not supported\n");
+                        return 1;
+                    },
                     else => {},
                 }
             }
@@ -2070,7 +2076,8 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
         // Register the variable as local to the current function call so its
         // prior (global) value is restored on return. Outside a function this
         // returns false and `local` degrades to a plain assignment.
-        _ = try eval_mod.declareLocal(shell, name);
+        // `declare -g` bypasses function-local scoping (#232).
+        if (!global_attr) _ = try eval_mod.declareLocal(shell, name);
         if (array_attr) {
             try shell.setVarAttrs(name, attrs);
             if (eq_pos) |pos| {

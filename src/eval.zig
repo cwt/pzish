@@ -5608,38 +5608,68 @@ pub fn popLocalScope(shell: *Shell) void {
     var i = frame.items.len;
     while (i > 0) {
         i -= 1;
-        const sv = frame.items[i];
-        if (sv.existed) {
-            setShellVar(shell, sv.name, sv.value) catch {};
-        } else if (shell.variables.fetchRemove(sv.name)) |kv| {
-            shell.allocator.free(kv.key);
-            shell.allocator.free(kv.value);
+        var sv = frame.items[i];
+        shell.clearVarState(sv.name);
+        if (sv.scalar) |value| {
+            const key = shell.allocator.dupe(u8, sv.name) catch continue;
+            shell.variables.put(key, value) catch shell.allocator.free(key);
+            sv.scalar = null; // ownership moved to the map
         }
+        if (sv.array) |*arr| {
+            const key = shell.allocator.dupe(u8, sv.name) catch continue;
+            shell.arrays.put(key, arr.*) catch shell.allocator.free(key);
+            arr.* = .{ .alloc = shell.allocator }; // ownership moved; avoid double free
+        }
+        if (sv.attrs) |attrs| shell.setVarAttrs(sv.name, attrs) catch {};
+        if (sv.exported) shell.markExported(sv.name) catch {};
+        if (sv.readonly) _ = shell.markReadonly(sv.name) catch {};
+        if (sv.was_unset) shell.markUnset(sv.name) catch {};
         shell.allocator.free(sv.name);
-        shell.allocator.free(sv.value);
+        if (sv.scalar) |v| shell.allocator.free(v);
+        if (sv.array) |*arr| arr.deinit();
     }
     frame.deinit(shell.allocator);
 }
 
-// Mark `name` as local to the current function call, saving its prior state so
-// popLocalScope can restore it. No-op (returns false) outside any function.
+// Mark `name` as local to the current function call, saving its full prior
+// state (scalar, array, attributes, export/readonly/unset) and clearing it so
+// attributes applied inside the function affect only the local shadow (#232).
+// No-op (returns false) outside any function.
 pub fn declareLocal(shell: *Shell, name: []const u8) !bool {
     if (shell.local_scopes.items.len == 0) return false;
     const frame = &shell.local_scopes.items[shell.local_scopes.items.len - 1];
-    // Only the first `local x` in a frame records the caller's value.
+    // Only the first `local x` in a frame records the caller's state.
     for (frame.items) |sv| {
         if (std.mem.eql(u8, sv.name, name)) return true;
     }
-    const existed = shell.variables.get(name);
     const name_copy = try shell.allocator.dupe(u8, name);
-    errdefer shell.allocator.free(name_copy);
-    const value_copy = try shell.allocator.dupe(u8, existed orelse "");
-    errdefer shell.allocator.free(value_copy);
-    try frame.append(shell.allocator, .{
-        .name = name_copy,
-        .existed = existed != null,
-        .value = value_copy,
-    });
+    var saved = Shell.SavedLocal{ .name = name_copy };
+    errdefer {
+        shell.allocator.free(saved.name);
+        if (saved.scalar) |v| shell.allocator.free(v);
+        if (saved.array) |*arr| arr.deinit();
+    }
+    if (shell.variables.fetchRemove(name)) |kv| {
+        shell.allocator.free(kv.key);
+        saved.scalar = kv.value;
+    }
+    if (shell.arrays.get(name)) |arr| {
+        var copy = Shell.Array{ .alloc = shell.allocator };
+        var owned = true;
+        errdefer if (owned) copy.deinit();
+        for (arr.slots.items) |slot| {
+            const dup = if (slot) |v| try shell.allocator.dupe(u8, v) else null;
+            try copy.slots.append(shell.allocator, dup);
+        }
+        saved.array = copy;
+        owned = false;
+    }
+    if (shell.var_attrs.get(name)) |a| saved.attrs = a;
+    saved.exported = shell.exported.contains(name);
+    saved.readonly = shell.readonly_names.contains(name);
+    saved.was_unset = shell.unset_names.contains(name);
+    shell.clearVarState(name);
+    try frame.append(shell.allocator, saved);
     return true;
 }
 

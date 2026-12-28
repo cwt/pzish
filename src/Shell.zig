@@ -216,7 +216,15 @@ pub const TrapTable = struct {
 };
 
 // One shadowed variable saved by `local` (see local_scopes field below).
-pub const SavedLocal = struct { name: []u8, existed: bool, value: []u8 };
+pub const SavedLocal = struct {
+    name: []u8,
+    scalar: ?[]const u8 = null,
+    array: ?Array = null,
+    attrs: ?VarAttrs = null,
+    exported: bool = false,
+    readonly: bool = false,
+    was_unset: bool = false,
+};
 
 pub const AliasOrigin = struct { seq: u32, line: u32 };
 
@@ -649,9 +657,10 @@ pub fn deinit(self: *Shell) void {
 
     // cleanup local variable scopes, heredoc temp paths, process substitutions
     for (self.local_scopes.items) |*scope| {
-        for (scope.items) |saved| {
+        for (scope.items) |*saved| {
             self.allocator.free(saved.name);
-            self.allocator.free(saved.value);
+            if (saved.scalar) |v| self.allocator.free(v);
+            if (saved.array) |*arr| arr.deinit();
         }
         scope.deinit(self.allocator);
     }
@@ -1790,6 +1799,24 @@ pub fn runExitTrap(self: *Shell) void {
     // An EXIT trap sees the shell's exit status in `$?` (#172).
     if (self.exit_code != 0) self.last_exit_code = self.exit_code;
     self.executeTrap(TrapTable.Signal.EXIT);
+}
+
+/// Remove every piece of shell state for `name` (scalar, array and all
+/// attributes). Used by `local` to isolate a shadowed variable (#232).
+pub fn clearVarState(self: *Shell, name: []const u8) void {
+    if (self.variables.fetchRemove(name)) |kv| {
+        self.allocator.free(kv.key);
+        self.allocator.free(kv.value);
+    }
+    if (self.arrays.fetchRemove(name)) |kv| {
+        self.allocator.free(kv.key);
+        var arr = kv.value;
+        arr.deinit();
+    }
+    if (self.var_attrs.fetchRemove(name)) |kv| self.allocator.free(kv.key);
+    if (self.exported.fetchRemove(name)) |kv| self.allocator.free(kv.key);
+    if (self.readonly_names.fetchRemove(name)) |kv| self.allocator.free(kv.key);
+    if (self.unset_names.fetchRemove(name)) |kv| self.allocator.free(kv.key);
 }
 
 /// Record that `name` was explicitly unset so inherited environ cannot resurrect it.
