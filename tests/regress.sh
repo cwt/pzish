@@ -1855,6 +1855,9 @@ expect "source reads one open handle so FIFOs do not deadlock (#231)" 'sourced-o
 after' 0 \
     "rm -f sf231; mkfifo sf231; (sleep 0.2; printf 'echo sourced-ok\n' > sf231) & timeout 8 '$ZISH' --norc -c 'source sf231; echo after'; rm -f sf231"
 
+same_as_bash "quoted tilde stays literal in command names, redirects, [[ ]], case (#240)" \
+    '"~" 2>&1 | sed -E "s/^[^:]*: (line [0-9]+: )?//"; HOME=/tmp/d240; echo data > "~/redir" 2>&1 | sed -E "s/^[^:]*: (line [0-9]+: )?//"; [[ "~" == "~" ]]; echo $?; case "~" in "~") echo y;; *) echo n;; esac; rm -rf /tmp/d240'
+
 expect "arith readonly, nounset, sparse negative subscript (#239)" 'rc=1 x=5
 5' 127 \
     'readonly x=5; (( x=7 )); echo "rc=$? x=$x"; a[1]=5; echo $((a[-1])); set -u; echo $((zz_unset+1))'

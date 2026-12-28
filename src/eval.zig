@@ -1392,8 +1392,12 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
     const name_from_expansion = cmd_children[0].node_type == .word and
         std.mem.indexOfAny(u8, raw_cmd, "$`") != null;
 
-    // expand command name (for ~/path/to/cmd)
-    const cmd_name_result = try shell.expandVariablesZ(if (name_from_expansion) "" else raw_cmd);
+    // expand command name (for ~/path/to/cmd), but never tilde-expand a
+    // quoted command word like `"~"` (#240).
+    const cmd_name_result = if (cmd_children[0].node_type == .word)
+        try shell.expandVariablesZ(if (name_from_expansion) "" else raw_cmd)
+    else
+        try shell.expandVariablesNoTildeZ(raw_cmd);
     defer cmd_name_result.deinit(shell.allocator);
     var cmd_name = cmd_name_result.slice;
     // set when `command NAME ...` strips its prefix: NAME then resolves as an
@@ -2691,6 +2695,8 @@ fn applyRedirect(shell: *Shell, node: *const ast.AstNode, saver: *FdSaver) !void
         break :blk try shell.allocator.dupe(u8, ps);
     } else if (target.node_type == .string)
         try shell.allocator.dupe(u8, target.value)
+    else if (target.node_type == .double_quoted or target.node_type == .string)
+        try expandVariablesNoTilde(shell, target.value)
     else
         try shell.expandVariables(target.value);
     defer shell.allocator.free(expanded_target);
@@ -4650,12 +4656,21 @@ pub fn evaluateBackground(shell: *Shell, node: *const ast.AstNode) !u8 {
     return 0;
 }
 
-pub fn evaluateCase(shell: *Shell, node: *const ast.AstNode) !u8 {
+pub fn expandVariablesNoTilde(shell: *Shell, s: []const u8) ![]const u8 {
+    const r = try shell.expandVariablesNoTildeZ(s);
+    if (r.owned) return r.slice;
+    return try shell.allocator.dupe(u8, r.slice);
+}
+
+fn evaluateCase(shell: *Shell, node: *const ast.AstNode) !u8 {
     // case structure: children[0] = expr, children[1..] = case_items
     if (node.children.len < 1) return 1;
 
-    // expand the expression being matched
-    const expr_value = try shell.expandVariables(node.children[0].value);
+    // expand the expression being matched (quoted `~` stays literal, #240)
+    const expr_value = if (node.children[0].node_type == .double_quoted or node.children[0].node_type == .string)
+        try expandVariablesNoTilde(shell, node.children[0].value)
+    else
+        try shell.expandVariables(node.children[0].value);
     defer shell.allocator.free(expr_value);
 
     // iterate through case items (children[1..]); ';&' falls through without
@@ -4738,7 +4753,11 @@ fn evaluateTestPrimaryNode(shell: *Shell, operands: []const *const ast.AstNode) 
         args.deinit(shell.allocator);
     }
     for (operands) |child| {
-        const expanded = try shell.expandVariables(child.value);
+        // Quoted `~` is literal inside `[[ ]]` (#240).
+        const expanded = if (child.node_type == .double_quoted or child.node_type == .string)
+            try expandVariablesNoTilde(shell, child.value)
+        else
+            try shell.expandVariables(child.value);
         try args.append(shell.allocator, expanded);
     }
 
