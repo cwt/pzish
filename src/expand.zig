@@ -431,6 +431,13 @@ fn scalarValue(sh: *Shell, key: []const u8) ?[]const u8 {
     return sh.variables.get(key) orelse sh.getArrayElement(key, 0) orelse sh.dynamicSpecial(key);
 }
 
+/// Inherited environ lookup that honours `unset NAME`: expansion, child
+/// environment and builtins must agree on what was unset (#233).
+fn getEnvVarUnlessUnset(sh: *Shell, name: []const u8) ?[]u8 {
+    if (sh.unset_names.contains(name)) return null;
+    return compat.getEnvVarOwned(sh.allocator, name) catch null;
+}
+
 /// Expand every `$`/backtick construct in `input`, allocating the result.
 /// `expand_tilde` controls whether a leading `~` is treated as a home prefix
 /// (false inside double quotes, where bash leaves `~` literal).
@@ -615,6 +622,19 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                                 if (std.mem.indexOfScalar(u8, k.*, '[') != null) continue;
                                 try names.append(sh.allocator, k.*);
                             }
+                            // Inherited environ names are also parameter names
+                            // (minus anything `unset`), deduplicated against
+                            // shell variables (#233).
+                            const environ_ptr = compat.posix.environ();
+                            var ei: usize = 0;
+                            while (environ_ptr[ei]) |entry| : (ei += 1) {
+                                const entry_slice = std.mem.sliceTo(entry, 0);
+                                const eq = std.mem.indexOfScalar(u8, entry_slice, '=') orelse continue;
+                                const k = entry_slice[0..eq];
+                                if (prefix.len > 0 and !std.mem.startsWith(u8, k, prefix)) continue;
+                                if (sh.variables.contains(k) or sh.unset_names.contains(k)) continue;
+                                try names.append(sh.allocator, k);
+                            }
                             const less = struct {
                                 fn f(_: void, a: []const u8, b: []const u8) bool {
                                     return std.mem.order(u8, a, b) == .lt;
@@ -632,10 +652,10 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         if (indirect.len > 0) {
                             if (sh.variables.get(indirect)) |v| {
                                 try result.appendSlice(sh.allocator, v);
-                            } else if (compat.getEnvVarOwned(sh.allocator, indirect)) |val| {
+                            } else if (getEnvVarUnlessUnset(sh, indirect)) |val| {
                                 try result.appendSlice(sh.allocator, val);
                                 sh.allocator.free(val);
-                            } else |_| {}
+                            }
                         }
                         continue;
                     }
@@ -693,10 +713,10 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         // regular variable length (arrays use element 0)
                         if (scalarValue(sh, var_name)) |value| {
                             var_len = paramexp.utf8CharCount(value);
-                        } else if (compat.getEnvVarOwned(sh.allocator, var_name)) |val| {
+                        } else if (getEnvVarUnlessUnset(sh, var_name)) |val| {
                             var_len = paramexp.utf8CharCount(val);
                             sh.allocator.free(val);
-                        } else |_| {}
+                        }
                     }
 
                     var len_buf: [20]u8 = undefined;
@@ -823,7 +843,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                     if (scalarValue(sh, var_name)) |value| {
                         var_value = value;
                     } else {
-                        const env_value = compat.getEnvVarOwned(sh.allocator, var_name) catch null;
+                        const env_value = getEnvVarUnlessUnset(sh, var_name);
                         if (env_value) |val| {
                             owned_value = val;
                             var_value = val;
@@ -1176,7 +1196,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         try result.appendSlice(sh.allocator, value);
                     } else {
                         // Try environment variable
-                        const env_value = compat.getEnvVarOwned(sh.allocator, var_name) catch null;
+                        const env_value = getEnvVarUnlessUnset(sh, var_name);
                         if (env_value) |val| {
                             defer sh.allocator.free(val);
                             try result.appendSlice(sh.allocator, val);

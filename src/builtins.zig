@@ -1908,6 +1908,10 @@ fn exportVar(shell: *Shell, args: []const []const u8) !u8 {
         if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--")) continue;
         if (std.mem.indexOfScalar(u8, arg, '=')) |eq_pos| {
             const name = arg[0..eq_pos];
+            if (!isValidName(name)) {
+                try shell.stderr().print("export: `{s}': not a valid identifier\n", .{name});
+                return 1;
+            }
             try setVar(shell, name, arg[eq_pos + 1 ..]);
             try shell.markExported(name);
         } else {
@@ -1957,6 +1961,10 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
             continue;
         }
         const base_name = if (std.mem.indexOfScalar(u8, arg, '[')) |lb| arg[0..lb] else arg;
+        if (!isValidName(base_name)) {
+            try shell.stderr().print("pzish: unset: `{s}': not a valid identifier\n", .{base_name});
+            return 1;
+        }
         if (shell.isReadonly(base_name)) {
             try shell.stderr().print("pzish: {s}: readonly variable\n", .{base_name});
             return 1;
@@ -1976,8 +1984,8 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
                 const len = shell.getArrayLen(name) orelse 0;
                 const back = @as(usize, @intCast(@abs(idx)));
                 if (back > len) {
-                    shell.unsetArrayElement(name, std.math.maxInt(usize));
-                    break :blk 0;
+                    try shell.stderr().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
+                    return 1;
                 }
                 break :blk len - back;
             } else @intCast(idx);
@@ -1996,6 +2004,7 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
         // Drop the export mark too, so a later same-name assignment stays local,
         // and remember the unset so inherited environ cannot resurrect it (#173).
         if (shell.exported.fetchRemove(arg)) |kv| shell.allocator.free(kv.key);
+        if (shell.var_attrs.fetchRemove(arg)) |kv| shell.allocator.free(kv.key);
         shell.markUnset(arg) catch {};
     }
     return 0;
