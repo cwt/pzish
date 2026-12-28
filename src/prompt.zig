@@ -221,7 +221,7 @@ fn flushPromptStage(
             shell.in_prompt_expand = false;
             shell.last_exit_code = saved_exit;
         }
-        if (expand.allocOpt(shell, stage.items, false)) |expanded| {
+        if (expand.allocOpt(shell, stage.items, false, false)) |expanded| {
             defer shell.allocator.free(expanded);
             putPromptBytes(buf, len, visible, nonprint, truncated, expanded);
             return;

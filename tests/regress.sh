@@ -1855,6 +1855,11 @@ expect "source reads one open handle so FIFOs do not deadlock (#231)" 'sourced-o
 after' 0 \
     "rm -f sf231; mkfifo sf231; (sleep 0.2; printf 'echo sourced-ok\n' > sf231) & timeout 8 '$ZISH' --norc -c 'source sf231; echo after'; rm -f sf231"
 
+same_as_bash "quoted defaults and nounset in all param forms (#234)" \
+    'unset y; echo "[${y:-'"'"'c d'"'"'}]"; set -u; echo "${x:-def}"; echo "${#x}"'
+expect "paramexp := honours readonly and nounset covers all forms (#234)" '' 1 \
+    'readonly x; echo "${x:=1}"'
+
 same_as_bash "unset/export validate names, bad negative subscript, env unset (#233)" \
     'set -- a b; unset 1; echo "$# [$1] [$2]"; export "a-b=1"; echo "rc=$?"; a=(x y); unset "a[-5]"; echo "0=[${a[0]}] 1=[${a[1]}]"; declare -i x=1; unset x; x=1+2; echo "$x"'
 expect "unset inherited env hides it from expansion (#233)" '[] 0' 0 \

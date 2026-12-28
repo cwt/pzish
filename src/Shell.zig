@@ -2092,7 +2092,7 @@ const expansion_char_table: [256]bool = blk: {
 };
 
 /// Expand variables without allocation when possible
-fn expandVars(self: *Shell, input: []const u8, tilde: bool) !ExpandResult {
+fn expandVars(self: *Shell, input: []const u8, tilde: bool, quoted: bool) !ExpandResult {
     if (tilde and input.len > 0 and input[0] == '~') {
         // Tilde needs expansion.
     } else {
@@ -2105,7 +2105,7 @@ fn expandVars(self: *Shell, input: []const u8, tilde: bool) !ExpandResult {
         }
         if (!needs_expansion) return .{ .slice = input, .owned = false };
     }
-    const expanded = try expand.allocOpt(self, input, tilde);
+    const expanded = try expand.allocOpt(self, input, tilde, quoted);
     return .{ .slice = expanded, .owned = true };
 }
 
@@ -2147,17 +2147,18 @@ pub fn dynamicSpecial(self: *Shell, key: []const u8) ?[]const u8 {
 }
 
 pub fn expandVariablesZ(self: *Shell, input: []const u8) !ExpandResult {
-    return self.expandVars(input, true);
+    return self.expandVars(input, true, false);
 }
 
-/// Like expandVariablesZ but never performs tilde expansion (for content
-/// inside double quotes, where bash leaves '~' literal).
+/// Like expandVariablesZ but never performs tilde expansion and treats single
+/// quotes literally (for content inside double quotes, where bash leaves '~'
+/// and `'` literal).
 pub fn expandVariablesNoTildeZ(self: *Shell, input: []const u8) !ExpandResult {
-    return self.expandVars(input, false);
+    return self.expandVars(input, false, true);
 }
 
 pub fn expandVariables(self: *Shell, input: []const u8) ![]const u8 {
-    const r = try self.expandVars(input, true);
+    const r = try self.expandVars(input, true, false);
     if (r.owned) return r.slice;
     return try self.allocator.dupe(u8, r.slice);
 }
@@ -2182,13 +2183,17 @@ pub fn executeCommandInternal(self: *Shell, command: []const u8) !u8 {
     self.current_cmd_seq +%= 1;
     self.current_cmd_line = 0; // aliases from prior invocations are visible
 
-    return eval.evaluateAst(self, ast_root) catch |err| switch (err) {
-        error.GlobNoMatch => 1,
-        error.InvalidLoopCount, error.LoopBreak, error.LoopContinue => 1,
-        error.InvalidLoopArg => 2,
-        error.InvalidSubscript => 1,
-        error.ErrExit => self.exit_code,
-        error.ShellExit => self.exit_code,
-        else => err,
+    return eval.evaluateAst(self, ast_root) catch |err| {
+        // Flush pending stdout before a fatal error exits the shell (#234).
+        self.stdout().flush() catch {};
+        return switch (err) {
+            error.GlobNoMatch, error.ReadonlyVariable => 1,
+            error.InvalidLoopCount, error.LoopBreak, error.LoopContinue => 1,
+            error.InvalidLoopArg => 2,
+            error.InvalidSubscript => 1,
+            error.ErrExit => self.exit_code,
+            error.ShellExit => self.exit_code,
+            else => err,
+        };
     };
 }

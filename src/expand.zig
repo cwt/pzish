@@ -181,7 +181,7 @@ fn operandWord(sh: *Shell, raw: []const u8, as_pattern: bool) anyerror![]u8 {
                     k += 1;
                 }
             }
-            const v = try allocOpt(sh, body.items, false);
+            const v = try allocOpt(sh, body.items, false, false);
             defer sh.allocator.free(v);
             try appendLit(sh, &out, v, as_pattern);
             i = @min(k + 1, raw.len);
@@ -191,7 +191,7 @@ fn operandWord(sh: *Shell, raw: []const u8, as_pattern: bool) anyerror![]u8 {
             i += 2;
         } else if (c == '$' or c == '`') {
             const e = expansionEnd(raw, i);
-            const v = try allocOpt(sh, raw[i..e], false);
+            const v = try allocOpt(sh, raw[i..e], false, false);
             defer sh.allocator.free(v);
             try out.appendSlice(sh.allocator, v);
             i = e;
@@ -441,7 +441,7 @@ fn getEnvVarUnlessUnset(sh: *Shell, name: []const u8) ?[]u8 {
 /// Expand every `$`/backtick construct in `input`, allocating the result.
 /// `expand_tilde` controls whether a leading `~` is treated as a home prefix
 /// (false inside double quotes, where bash leaves `~` literal).
-pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
+pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool) ![]const u8 {
 
     // Simple variable expansion - replace $VAR with variable value
     var result = try std.ArrayList(u8).initCapacity(sh.allocator, input.len);
@@ -697,6 +697,9 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             var_len = len;
                         } else if (sh.variables.get(arr_name) != null) {
                             var_len = 1; // scalar acts as a 1-element array
+                        } else if (sh.opt_nounset) {
+                            std.debug.print("pzish: {s}: unbound variable\n", .{arr_name});
+                            return error.UnboundVariable;
                         }
                     } else if (splitSubscript(var_name)) |sub| {
                         // ${#arr[n]} - length of element (scalar acts as [0]).
@@ -716,6 +719,9 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         } else if (getEnvVarUnlessUnset(sh, var_name)) |val| {
                             var_len = paramexp.utf8CharCount(val);
                             sh.allocator.free(val);
+                        } else if (sh.opt_nounset) {
+                            std.debug.print("pzish: {s}: unbound variable\n", .{var_name});
+                            return error.UnboundVariable;
                         }
                     }
 
@@ -864,6 +870,18 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             owned_value = copy;
                             var_value = copy;
                         }
+                    }
+                }
+
+                // nounset applies to every parameter form, not just `$VAR` (#234).
+                if (i < input.len and sh.opt_nounset and var_value == null) {
+                    const c = input[i];
+                    const is_substr = c == ':' and (i + 1 >= input.len or
+                        input[i + 1] == ':' or
+                        std.mem.indexOfScalar(u8, "0123456789:( ~", input[i + 1]) != null);
+                    if (c == '#' or c == '%' or c == '/' or is_substr) {
+                        std.debug.print("pzish: {s}: unbound variable\n", .{var_name});
+                        return error.UnboundVariable;
                     }
                 }
 
@@ -1099,9 +1117,10 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         default_value = input[val_start..i];
                         // Strip one layer of surrounding quotes from the word
                         // (`${UNSET:-"hello"}` -> hello, not "hello") (#180).
+                        // Inside double quotes single quotes are literal (#234).
                         if (default_value.len >= 2) {
                             const q = default_value[0];
-                            if ((q == '"' or q == '\'') and default_value[default_value.len - 1] == q) {
+                            if ((q == '"' or (!quoted and q == '\'')) and default_value[default_value.len - 1] == q) {
                                 default_value = default_value[1 .. default_value.len - 1];
                             }
                         }
@@ -1120,7 +1139,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                             // ${VAR:-default} or ${VAR-default}
                             if (use_default) {
                                 // Recursively expand the default value
-                                const expanded_default = try allocOpt(sh, default_value, false);
+                                const expanded_default = try allocOpt(sh, default_value, false, quoted);
                                 defer sh.allocator.free(expanded_default);
                                 try result.appendSlice(sh.allocator, expanded_default);
                             } else if (var_value) |v| {
@@ -1130,7 +1149,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         '+' => {
                             // ${VAR:+alternate} or ${VAR+alternate}
                             if (!use_default) {
-                                const expanded_alt = try allocOpt(sh, default_value, false);
+                                const expanded_alt = try allocOpt(sh, default_value, false, quoted);
                                 defer sh.allocator.free(expanded_alt);
                                 try result.appendSlice(sh.allocator, expanded_alt);
                             }
@@ -1138,19 +1157,19 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool) ![]const u8 {
                         '=' => {
                             // ${VAR:=word} or ${VAR=word} - assign default if unset (or empty w/ colon)
                             if (use_default) {
-                                const expanded_default = try allocOpt(sh, default_value, expand_tilde);
-                                errdefer sh.allocator.free(expanded_default);
+                                const expanded_default = try allocOpt(sh, default_value, expand_tilde, quoted);
+                                defer sh.allocator.free(expanded_default);
                                 // Copy into the result before transferring ownership
                                 // to the variable map; put() failure must not leave a
                                 // dangling slice here.
                                 try result.appendSlice(sh.allocator, expanded_default);
-                                const name_copy = try sh.allocator.dupe(u8, var_name);
-                                errdefer sh.allocator.free(name_copy);
-                                if (sh.variables.fetchRemove(name_copy)) |old| {
-                                    sh.allocator.free(old.key);
-                                    sh.allocator.free(old.value);
+                                if (sh.isReadonly(var_name)) {
+                                    std.debug.print("pzish: {s}: readonly variable\n", .{var_name});
+                                    return error.ReadonlyVariable;
                                 }
-                                try sh.variables.put(name_copy, expanded_default);
+                                const assigned = try sh.applyVarAttrs(var_name, expanded_default);
+                                defer sh.allocator.free(assigned);
+                                try @import("eval.zig").setShellVar(sh, var_name, assigned);
                             } else if (var_value) |v| {
                                 try result.appendSlice(sh.allocator, v);
                             }

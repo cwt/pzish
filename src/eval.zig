@@ -554,7 +554,7 @@ pub fn childStatus(shell: *const Shell, err: anyerror) u8 {
     return switch (err) {
         error.ShellExit, error.ErrExit => shell.exit_code,
         error.FunctionReturn => shell.return_code,
-        error.UnboundVariable, error.ParameterNotSet, error.GlobNoMatch, error.InvalidLoopCount, error.LoopBreak, error.LoopContinue, error.InvalidSubscript => 1,
+        error.UnboundVariable, error.ParameterNotSet, error.GlobNoMatch, error.InvalidLoopCount, error.LoopBreak, error.LoopContinue, error.InvalidSubscript, error.ReadonlyVariable => 1,
         else => if (arith.reported(err)) 1 else 127,
     };
 }

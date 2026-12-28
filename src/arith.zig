@@ -49,7 +49,7 @@ fn evalSource(sh: *Shell, expr: []const u8) SourceError!i64 {
     // Explicit error set, not an inferred one: expand.allocOpt evaluates
     // nested `$(( ))` through this function, and two inferred sets referring
     // to each other is a dependency loop.
-    const expanded = expand.allocOpt(sh, expr, false) catch |e| switch (e) {
+    const expanded = expand.allocOpt(sh, expr, false, false) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.UnboundVariable => return error.UnboundVariable,
         error.ParameterNotSet => return error.ParameterNotSet,
