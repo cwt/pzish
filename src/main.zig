@@ -1,6 +1,7 @@
 // main.zig - pzish shell implementation
 
 const std = @import("std");
+const builtin = @import("builtin");
 const build = @import("build.zig.zon");
 const cli = @import("cli.zig");
 const sandbox = @import("sandbox.zig");
@@ -16,14 +17,21 @@ pub fn main(init: std.process.Init) void {
     compat.setIo(init.io);
     if (init.environ_map.get("ZISH_CODEPOINT_WIDTHS")) |spec| unicode.setWidthOverrides(spec);
     trace.init();
-    const allocator = init.gpa;
+    // Zig 0.17+ enables SafeAllocator in ReleaseSafe even with link_libc,
+    // costing 2-3x on allocation-heavy loops; 0.16 already uses c_allocator
+    // here. An ordered comparison keeps this working when Zig reaches 1.0,
+    // and the mode check keeps Debug builds on the checked allocator.
+    const use_smp = builtin.zig_version.order(.{ .major = 0, .minor = 17, .patch = 0 }) != .lt and
+        std.mem.eql(u8, @tagName(builtin.mode), "safe");
+    const allocator = if (use_smp) std.heap.smp_allocator else init.gpa;
 
     const argv = init.minimal.args.toSlice(allocator) catch {
         std.debug.print("pzish: cannot read arguments\n", .{});
         std.process.exit(1);
     };
-    // Paths that return from main (--help, --version) reach the allocator's
-    // leak check, which reports anything still held.
+    // Free argv on every return path (--help, --version). 0.16.0 and 0.17.x
+    // Debug reach the checked allocator's exit leak report; 0.17.x ReleaseSafe
+    // uses smp_allocator and has no leak check.
     defer allocator.free(argv);
 
     var bad_arg: ?[]const u8 = null;

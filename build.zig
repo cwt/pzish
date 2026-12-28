@@ -15,13 +15,17 @@ pub fn build(b: *std.Build) void {
     // exploitable primitive.
     //
     // Releases build with `--release=safe`. Measured against bash 5.3 on
-    // x86_64-linux across bench.sh: static musl release builds
-    // (`-Dtarget=x86_64-linux-musl`) are 1.38-4.12x faster than bash (typical
-    // ~2.0-2.4x, essentially tied with `--release=fast` on short commands);
-    // dynamically-linked native glibc builds (`.link_libc = true`) are
-    // 1.03-2.13x faster than bash versus 1.08-2.47x unchecked. The largest
-    // safety-check penalty (~1.51x vs `--release=fast`) shows up only in a
-    // tight pure arithmetic loop, where ReleaseSafe still beats bash (~1.5x).
+    // x86_64-linux across bench.sh (short, startup-dominated commands):
+    // static musl release builds (`-Dtarget=x86_64-linux-musl`) are
+    // 1.38-4.12x faster than bash (typical ~2.0-2.4x); dynamically-linked
+    // native glibc builds (`.link_libc = true`) are 1.03-2.13x faster than
+    // bash versus 1.08-2.47x unchecked. That benchmark does not reflect
+    // steady-state loops: on Zig 0.17+, ReleaseSafe's default SafeAllocator
+    // costs 1.6-2.5x on allocation-heavy loops (`[ ... ]`, function calls,
+    // global globs) relative to `--release=fast`. src/main.zig selects
+    // smp_allocator for ReleaseSafe on Zig 0.17+ to recover most of that gap
+    // while keeping the runtime checks; 0.16 with link_libc already uses
+    // c_allocator.
     const optimize = b.standardOptimizeOption(.{});
 
     // Zig 0.16 spells the optimize tags with capitals (`.Debug`); 0.17 uses
