@@ -1847,6 +1847,10 @@ same_as_bash "array assignment brace/pathname expansion (#201)" \
 expect "deeply nested extglob does not overflow the stack (#207)" 'rc=1' 0 \
     'p=$(python3 -c "print(\"@(\"*4000+\"a\"+\")\"*4000)"); [[ "" == $p ]]; echo "rc=$?"'
 
+expect "redirect saves closed fds before opening target (#221)" 'first
+rc=1' 0 \
+    'echo first 3>f221; echo second >&3; echo "rc=$?"; exec 1>&-; : > /tmp/out221; echo leak; grep -q leak /tmp/out221 && exit 9; rm -f f221 /tmp/out221'
+
 same_as_bash "force redirect >| truncates existing files even with noclobber (#220)" \
     'printf abcdefghij > f220; printf XY >| f220; echo "$(cat f220) $(wc -c < f220)"; set -C; printf Z >| f220; echo "$(cat f220) $(wc -c < f220)"; rm -f f220'
 

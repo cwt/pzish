@@ -2639,10 +2639,12 @@ fn openRedirectTarget(target: []const u8, mode: RedirectOpenMode) !std.Io.File {
 /// interleaved writes in append mode.
 fn redirectFdTo(shell: *Shell, fd: i32, target: []const u8, mode: RedirectOpenMode, saver: *FdSaver) !void {
     _ = shell;
+    // Save BEFORE opening: if fd was closed, open() may return fd itself and
+    // saver would then back up the new target as the "original" state (#221).
+    saver.save(fd);
     const file = try openRedirectTarget(target, mode);
     var close_file = true;
     defer if (close_file) file.close(compat.io());
-    saver.save(fd);
     if (file.handle == fd) {
         // The open() landed on the target fd itself; keep it open so a later
         // redirect in the same chain (`3>/dev/null >&3`) can see it (#166).
@@ -2762,10 +2764,10 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
             saver.save(STDOUT);
             try compat.posix.dup2(src, STDOUT);
         } else {
-            const file = try openRedirectTarget(target, .trunc);
-            defer file.close(compat.io());
             saver.save(STDOUT);
             saver.save(STDERR);
+            const file = try openRedirectTarget(target, .trunc);
+            defer file.close(compat.io());
             try compat.posix.dup2(file.handle, STDOUT);
             try compat.posix.dup2(file.handle, STDERR);
         }
@@ -2806,9 +2808,9 @@ fn applyFdRedirect(shell: *Shell, op: []const u8, target: []const u8, saver: *Fd
     } else if (std.mem.eql(u8, rest, "<")) {
         try redirectFdTo(shell, fd, target, .read, saver);
     } else if (std.mem.eql(u8, rest, "<>")) {
+        saver.save(fd);
         const file = try openRedirectTarget(target, .read_write);
         defer file.close(compat.io());
-        saver.save(fd);
         try compat.posix.dup2(file.handle, fd);
     } else if (std.mem.eql(u8, rest, "<<<")) {
         const content_with_newline = try std.fmt.allocPrint(shell.allocator, "{s}\n", .{target});
