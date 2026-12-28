@@ -19,7 +19,8 @@ const DEFAULT_CAPACITY = 1000; // Default size
 const STRING_POOL_SIZE = 256 * 1024; // 256KB string pool for cache efficiency
 
 const HistoryEntry = struct {
-    command_hash: u64, // For fast deduplication
+    command_hash: u64, // Hash of command text (on-disk identity)
+    map_key: u64, // Resolved unique hash_map key (may differ on collision)
     command_offset: u32, // Offset into string pool (cache-friendly)
     command_len: u16, // Command length
     frequency: u16, // Usage count for ranking
@@ -191,7 +192,7 @@ pub const History = struct {
                 self.entries.items[last_index] = entry;
 
                 // update hash_map for swapped entry
-                try self.hash_map.put(last_entry.command_hash, existing_index);
+                try self.hash_map.put(last_entry.map_key, existing_index);
                 try self.hash_map.put(key, last_index);
             } else {
                 // already at end, just update in place
@@ -219,6 +220,7 @@ pub const History = struct {
 
         const entry = HistoryEntry{
             .command_hash = command_hash,
+            .map_key = key,
             .command_offset = command_offset,
             .command_len = @intCast(command.len),
             .frequency = 1,
@@ -327,7 +329,7 @@ pub const History = struct {
 
         // Remove from hash map and entries
         const removed_entry = self.entries.orderedRemove(oldest_index);
-        _ = self.hash_map.remove(removed_entry.command_hash);
+        _ = self.hash_map.remove(removed_entry.map_key);
 
         // Update indices in hash map (they shifted after removal)
         var iterator = self.hash_map.iterator();
@@ -483,7 +485,7 @@ pub const History = struct {
         try self.hash_map.ensureTotalCapacity(@intCast(self.entries.items.len));
         self.hash_map.clearRetainingCapacity();
         for (self.entries.items, 0..) |entry, i| {
-            self.hash_map.putAssumeCapacity(entry.command_hash, @intCast(i));
+            self.hash_map.putAssumeCapacity(entry.map_key, @intCast(i));
         }
     }
 
@@ -517,8 +519,9 @@ pub const History = struct {
             .exclusive = true,
             .permissions = .fromMode(0o600),
         });
+        var file_closed = false;
         errdefer {
-            file.close(compat.io());
+            if (!file_closed) file.close(compat.io());
             std.Io.Dir.deleteFileAbsolute(compat.io(), tmp_path) catch {};
         }
 
@@ -554,9 +557,12 @@ pub const History = struct {
 
         if (self.getLogFileSize() != before_size) return error.CompactionConflict;
 
-        // one fsync, then atomic rename
+        // one fsync, close once (clearing the errdefer guard), recheck the
+        // source log immediately before the atomic rename, then rename.
         try file.sync(compat.io());
         file.close(compat.io());
+        file_closed = true;
+        if (self.getLogFileSize() != before_size) return error.CompactionConflict;
 
         try std.Io.Dir.renameAbsolute(tmp_path, log_path, compat.io());
 
@@ -579,34 +585,12 @@ pub const History = struct {
         return stat.size;
     }
 
-    /// re-encrypt all history with a new key
+    /// re-encrypt all history with a new key via atomic temp-file rewrite, so
+    /// a failure never deletes the existing log (#216).
     pub fn reEncryptWithKey(self: *Self, new_key: [32]u8) !void {
-        const fs = std.Io.Dir;
-
-        // update crypto context with new key
         self.crypto.key = new_key;
-
-        // get log file path
-        const log_path = try std.fmt.allocPrint(
-            self.allocator,
-            "{s}/current.log.enc",
-            .{self.log_writer.log_dir},
-        );
-        defer self.allocator.free(log_path);
-
-        // delete old encrypted log
-        fs.deleteFileAbsolute(compat.io(), log_path) catch |err| {
-            if (err != error.FileNotFound) return err;
-        };
-
-        // reset sequence counter
         self.log_writer.sequence = 0;
-
-        // re-save all entries with new key
-        for (self.entries.items) |entry| {
-            try self.saveEntry(entry);
-        }
-        self.log_offset = self.getLogFileSize();
+        try self.compact();
     }
 
     /// merge single entry from disk into memory
@@ -619,8 +603,9 @@ pub const History = struct {
         else
             nowU32();
 
+        const key = self.resolveHash(disk_entry.command, disk_entry.command_hash);
         // check if exists in memory
-        if (self.hash_map.get(disk_entry.command_hash)) |existing_index| {
+        if (self.hash_map.get(key)) |existing_index| {
             // merge: keep highest frequency, newest timestamp, update in place
             var memory_entry = &self.entries.items[existing_index];
 
@@ -643,6 +628,7 @@ pub const History = struct {
 
             const entry = HistoryEntry{
                 .command_hash = disk_entry.command_hash,
+                .map_key = key,
                 .command_offset = command_offset,
                 .command_len = @intCast(disk_entry.command.len),
                 .frequency = disk_entry.frequency,
@@ -653,7 +639,7 @@ pub const History = struct {
 
             const entry_index: u32 = @intCast(self.entries.items.len);
             try self.entries.append(self.allocator, entry);
-            try self.hash_map.put(disk_entry.command_hash, entry_index);
+            try self.hash_map.put(key, entry_index);
         }
     }
 };
