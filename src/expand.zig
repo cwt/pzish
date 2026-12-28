@@ -1318,10 +1318,8 @@ fn captureForked(sh: *Shell, command: []const u8) !struct { output: []const u8, 
         @import("jobs.zig").resetChildSignals();
         compat.posix.dup2(capfd, compat.posix.STDOUT_FILENO) catch compat.posix.exit(1);
         if (capfd != compat.posix.STDOUT_FILENO) compat.posix.close(capfd);
-        const status: u8 = sh.executeCommand(command) catch |err| blk: {
-            if (err == error.ParameterNotSet or err == error.UnboundVariable) break :blk @as(u8, 127);
-            break :blk @as(u8, 1);
-        };
+        const status: u8 = sh.executeCommand(command) catch |err|
+            @import("eval.zig").childStatus(sh, err);
         sh.stdout().flush() catch {};
         compat.posix.exit(status);
     }

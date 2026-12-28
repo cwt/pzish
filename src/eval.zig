@@ -546,13 +546,15 @@ fn isSoleArithExpansion(value: []const u8) bool {
 }
 
 /// Exit status for a forked child whose body failed with a Zig error.
-/// Control-flow errors carry the requested status; an arithmetic failure is 1
-/// (bash: fatal to the non-interactive child, status 1); anything else keeps
-/// the old "could not run it" 127.
-fn childStatus(shell: *const Shell, err: anyerror) u8 {
+/// Shared by subshells, pipelines and command substitution (#228). Control-flow
+/// errors carry the requested status; errexit, expansion and arithmetic
+/// failures are 1 (bash: fatal to the non-interactive child); anything else
+/// keeps the "could not run it" 127.
+pub fn childStatus(shell: *const Shell, err: anyerror) u8 {
     return switch (err) {
-        error.ShellExit => shell.exit_code,
+        error.ShellExit, error.ErrExit => shell.exit_code,
         error.FunctionReturn => shell.return_code,
+        error.UnboundVariable, error.ParameterNotSet, error.GlobNoMatch, error.InvalidLoopCount, error.LoopBreak, error.LoopContinue, error.InvalidSubscript => 1,
         else => if (arith.reported(err)) 1 else 127,
     };
 }
