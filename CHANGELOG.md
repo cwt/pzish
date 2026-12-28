@@ -2,6 +2,12 @@
 
 pzish keeps its own `pzish-v<semver>` release line (fork baseline: upstream `zish 0.26.4`). The `v0.26.x` entries below are upstream history.
 
+## pzish-v0.2.1
+
+### fixed
+- Array assignment elements now run the full brace, variable, IFS and pathname expansion pipeline, honouring `nullglob`/`failglob`/`dotglob`/`nocaseglob`/`globstar` and keeping quoted glob characters literal; `declare`/`local` with a `name=(...)` RHS also creates an array (#201).
+- Positional parameters above `$99` are cleared when the argument list shrinks via `set --`, function returns, or `source`, leaving no stale `${100}+` values (#202).
+
 ## pzish-v0.2.0
 
 ### added
