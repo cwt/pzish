@@ -14,7 +14,6 @@ const unicode = @import("unicode.zig");
 const eval_mod = @import("eval.zig");
 
 pub fn main(init: std.process.Init) void {
-    eval_mod.ensureUtf8Locale();
     compat.setIo(init.io);
     if (init.environ_map.get("ZISH_CODEPOINT_WIDTHS")) |spec| unicode.setWidthOverrides(spec);
     trace.init();

@@ -9,6 +9,7 @@ const lexer = @import("lexer.zig");
 const ast = @import("ast.zig");
 const argv_mod = @import("argv.zig");
 const glob = @import("glob.zig");
+const regex = @import("regex.zig");
 const Shell = @import("Shell.zig");
 const brace = @import("brace.zig");
 const builtins = @import("builtins.zig");
@@ -4793,14 +4794,7 @@ fn parseTestArith(shell: *Shell, s: []const u8) ?i64 {
     return arith.evaluateArithmetic(shell, trimmed) catch null;
 }
 
-// POSIX ERE via libc: full alternation, groups, {m,n} quantifiers and capture
-// groups for BASH_REMATCH (#237). regcomp takes a regex_t whose size varies by
-// libc; 256 bytes with 16-byte alignment covers Linux/macOS/BSD implementations.
-const RegMatch = extern struct { rm_so: c_int, rm_eo: c_int };
 const c_access = @extern(*const fn ([*:0]const u8, c_int) callconv(.c) c_int, .{ .name = "access" });
-const c_regcomp = @extern(*const fn (*anyopaque, [*:0]const u8, c_int) callconv(.c) c_int, .{ .name = "regcomp" });
-const c_regexec = @extern(*const fn (*anyopaque, [*:0]const u8, usize, [*]RegMatch, c_int) callconv(.c) c_int, .{ .name = "regexec" });
-const c_regfree = @extern(*const fn (*anyopaque) callconv(.c) void, .{ .name = "regfree" });
 
 const PatternMode = enum { glob, regex };
 
@@ -5092,129 +5086,21 @@ fn mtimeNs(st: compat.posix.FileStat) i128 {
     return st.mtime_ns;
 }
 
-/// Expand multibyte UTF-8 ranges inside bracket expressions (e.g. `[ก-ฮ]`)
-/// into explicit characters: libc regex uses locale collation for ranges while
-/// bash uses Unicode codepoints (#237).
-fn expandUtf8RegexRanges(alloc: std.mem.Allocator, pat: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(alloc);
-    var i: usize = 0;
-    while (i < pat.len) {
-        if (pat[i] != '[') {
-            try out.append(alloc, pat[i]);
-            i += 1;
-            continue;
-        }
-        try out.append(alloc, '[');
-        i += 1;
-        if (i < pat.len and pat[i] == '^') {
-            try out.append(alloc, '^');
-            i += 1;
-        }
-        while (i < pat.len and pat[i] != ']') {
-            if (pat[i] == '[' and i + 1 < pat.len and pat[i + 1] == ':') {
-                // POSIX character class [:alpha:] — copy verbatim.
-                const close = std.mem.indexOf(u8, pat[i + 2 ..], ":]") orelse break;
-                try out.appendSlice(alloc, pat[i .. i + 2 + close + 2]);
-                i += 2 + close + 2;
-                continue;
-            }
-            const c1 = glob.decodeUtf8At(pat, i);
-            const l1 = c1.len;
-            if (i + l1 < pat.len and pat[i + l1] == '-' and i + l1 + 1 < pat.len) {
-                const c2 = glob.decodeUtf8At(pat, i + l1 + 1);
-                if (c1.valid and c2.valid and l1 > 1 and c2.len > 1 and c2.cp >= c1.cp and c2.cp - c1.cp <= 2048) {
-                    var cp = c1.cp;
-                    var buf: [4]u8 = undefined;
-                    while (cp <= c2.cp) : (cp += 1) {
-                        const n = std.unicode.utf8Encode(cp, &buf) catch break;
-                        try out.appendSlice(alloc, buf[0..n]);
-                    }
-                    i += l1 + 1 + c2.len;
-                    continue;
-                }
-            }
-            try out.appendSlice(alloc, pat[i .. i + l1]);
-            i += l1;
-        }
-        if (i < pat.len and pat[i] == ']') {
-            try out.append(alloc, ']');
-            i += 1;
-        }
-    }
-    return out.toOwnedSlice(alloc);
-}
-
-const c_setlocale = @extern(*const fn (c_int, ?[*:0]const u8) callconv(.c) ?[*:0]const u8, .{ .name = "setlocale" });
-
-fn isUtf8Locale(s: ?[*:0]const u8) bool {
-    const str = std.mem.sliceTo(s orelse return false, 0);
-    var lower: [64]u8 = undefined;
-    const n = @min(str.len, lower.len);
-    for (str[0..n], 0..) |c, i| lower[i] = std.ascii.toLower(c);
-    return std.mem.indexOf(u8, lower[0..n], "utf") != null;
-}
-
-/// Set LC_CTYPE to a UTF-8 locale once (for libc ERE); leaves LC_NUMERIC and
-/// LC_TIME in the C locale so printf formatting is unchanged (#237).
-pub fn ensureUtf8Locale() void {
-    _ = c_setlocale(0, "");
-    if (!isUtf8Locale(c_setlocale(0, null))) {
-        if (!isUtf8Locale(c_setlocale(0, "C.UTF-8"))) {
-            _ = c_setlocale(0, "en_US.UTF-8");
-        }
-    }
-}
-
-var locale_initialized = false;
-
 fn matchRegex(pattern: []const u8, text: []const u8) bool {
-    return matchRegexImpl(null, pattern, text);
+    return regex.match(pattern, text, null);
 }
 
 fn matchRegexWithShell(shell: *Shell, pattern: []const u8, text: []const u8) bool {
-    return matchRegexImpl(shell, pattern, text);
-}
-
-/// POSIX ERE match for `[[ text =~ pattern ]]`, populating BASH_REMATCH with
-/// the whole match and capture groups when a shell is provided (#237).
-fn matchRegexImpl(shell: ?*Shell, pattern: []const u8, text: []const u8) bool {
-    if (!locale_initialized) {
-        locale_initialized = true;
-        ensureUtf8Locale();
+    var caps = regex.Captures{};
+    if (!regex.match(pattern, text, &caps)) return false;
+    var values: [regex.MaxGroups][]const u8 = undefined;
+    var n: usize = 0;
+    while (n < regex.MaxGroups) : (n += 1) {
+        if (caps.spans[n]) |span| {
+            values[n] = text[span[0]..@min(span[1], text.len)];
+        } else break;
     }
-    const alloc = if (shell) |s| s.allocator else std.heap.page_allocator;
-    var storage: [256]u8 align(16) = undefined;
-    const re: *anyopaque = @ptrCast(&storage);
-    const expanded = expandUtf8RegexRanges(alloc, pattern) catch return false;
-    defer alloc.free(expanded);
-    const pat_z = alloc.dupeSentinel(u8, expanded, 0) catch return false;
-    defer alloc.free(pat_z);
-    const text_z = alloc.dupeSentinel(u8, text, 0) catch return false;
-    defer alloc.free(text_z);
-
-    if (c_regcomp(re, pat_z.ptr, 1) != 0) return false; // REG_EXTENDED
-    defer c_regfree(re);
-
-    var group_count: usize = 1;
-    for (pattern) |c| {
-        if (c == '(') group_count += 1;
-    }
-    group_count = @min(group_count, 64);
-    var matches: [64]RegMatch = undefined;
-    if (c_regexec(re, text_z.ptr, group_count, &matches, 0) != 0) return false;
-
-    var values: [64][]const u8 = undefined;
-    for (matches[0..group_count], 0..) |m, idx| {
-        if (m.rm_so < 0 or m.rm_eo < m.rm_so) {
-            values[idx] = "";
-        } else {
-            const s: usize = @intCast(m.rm_so);
-            const e: usize = @intCast(@min(m.rm_eo, @as(c_int, @intCast(text.len))));
-            values[idx] = text[s..e];
-        }
-    }
-    if (shell) |s| s.setArray("BASH_REMATCH", values[0..group_count]) catch {};
+    if (n > 0) shell.setArray("BASH_REMATCH", values[0..n]) catch {};
     return true;
 }
 
