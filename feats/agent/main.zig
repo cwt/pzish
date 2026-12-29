@@ -71,20 +71,8 @@ const alloc = std.heap.page_allocator; // mmap-backed, no libc needed
 /// `{s}`; model output contains quotes and newlines on turn one, so every
 /// frame the agent emits must route through here.
 fn jsonEscape(out: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
-    for (s) |c| switch (c) {
-        '"' => try out.appendSlice(alloc, "\\\""),
-        '\\' => try out.appendSlice(alloc, "\\\\"),
-        '\n' => try out.appendSlice(alloc, "\\n"),
-        '\r' => try out.appendSlice(alloc, "\\r"),
-        '\t' => try out.appendSlice(alloc, "\\t"),
-        else => if (c < 0x20) {
-            var b: [8]u8 = undefined;
-            const e = std.fmt.bufPrint(&b, "\\u{x:0>4}", .{c}) catch continue;
-            try out.appendSlice(alloc, e);
-        } else try out.append(alloc, c),
-    };
+    try feat.jsonEscape(out, alloc, s);
 }
-
 const ToolCall = struct {
     id: []const u8, // owned
     name: []const u8, // owned; the function name (e.g. run_command, dispatch_team)
@@ -1139,16 +1127,8 @@ fn hasEditFlag(args: std.process.Args) bool {
 /// Read all of stdin (the region to transform, or a piped captain message).
 /// EINTR-safe; caps at 8 MiB so a runaway pipe can't exhaust memory.
 fn readAllStdin() []u8 {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    var tmp: [65536]u8 = undefined;
-    while (buf.items.len < 8 << 20) {
-        const n = feat.readStdin(g_io, &tmp);
-        if (n == 0) break;
-        buf.appendSlice(alloc, tmp[0..n]) catch break;
-    }
-    return buf.toOwnedSlice(alloc) catch "";
+    return feat.slurpStdin(alloc, g_io) catch "";
 }
-
 /// Strip one surrounding markdown code fence if the model wrapped its answer in
 /// one despite instructions (```lang\n … \n```). Returns the inner text, else s.
 fn stripFences(s: []const u8) []const u8 {

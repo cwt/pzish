@@ -433,21 +433,9 @@ fn nowSeconds() i64 {
     return feat.realSeconds(g_io);
 }
 
-/// Append a single-line JSON string, escaping control bytes rather than
-/// dropping them so identifiers round-trip (#265).
+/// Append a JSON string using the shared RFC 8259 escaper (#266).
 fn appendJsonStr(out: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
-    const hex = "0123456789abcdef";
-    for (s) |c| switch (c) {
-        '"' => try out.appendSlice(alloc, "\\\""),
-        '\\' => try out.appendSlice(alloc, "\\\\"),
-        '\n' => try out.appendSlice(alloc, "\\n"),
-        '\r' => try out.appendSlice(alloc, "\\r"),
-        '\t' => try out.appendSlice(alloc, "\\t"),
-        else => if (c < 0x20) {
-            const esc = [_]u8{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0xf] };
-            try out.appendSlice(alloc, &esc);
-        } else try out.append(alloc, c),
-    };
+    try feat.jsonEscape(out, alloc, s);
 }
 
 /// Append one install event to <root>/ledger.jsonl: what was installed, from

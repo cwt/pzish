@@ -67,20 +67,8 @@ fn writeFile600(io: std.Io, path: []const u8, bytes: []const u8) bool {
     return feat.writeFileMode(io, path, bytes, 0o600);
 }
 
-const hex = "0123456789abcdef";
-
 fn appendJsonStr(o: *std.ArrayListUnmanaged(u8), s: []const u8) void {
-    for (s) |c| switch (c) {
-        '"' => o.appendSlice(alloc, "\\\"") catch {},
-        '\\' => o.appendSlice(alloc, "\\\\") catch {},
-        '\n' => o.appendSlice(alloc, "\\n") catch {},
-        '\r' => o.appendSlice(alloc, "\\r") catch {},
-        '\t' => o.appendSlice(alloc, "\\t") catch {},
-        else => if (c < 0x20) {
-            const esc = [_]u8{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0xf] };
-            o.appendSlice(alloc, &esc) catch {};
-        } else o.append(alloc, c) catch {},
-    };
+    feat.jsonEscape(o, alloc, s) catch {};
 }
 
 fn objStr(v: std.json.Value, key: []const u8) ?[]const u8 {

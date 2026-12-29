@@ -5,6 +5,7 @@
 //   frq -w 2 FILE       a specific whitespace field (1-based) per line
 // Output: count<TAB>value per row, sorted by count descending.
 const std = @import("std");
+const feat = @import("lib/feat.zig");
 
 fn ltVal(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
@@ -15,24 +16,8 @@ fn ltCount(_: void, a: Group, b: Group) bool {
     return b.count < a.count;
 }
 
-fn readAllStdin(alloc: std.mem.Allocator) ![]u8 {
-    var cap: usize = 8192;
-    var buf = try alloc.alloc(u8, cap);
-    errdefer alloc.free(buf);
-    var len: usize = 0;
-    while (true) {
-        if (len == cap) {
-            cap *= 2;
-            buf = try alloc.realloc(buf, cap);
-        }
-        const n = try std.posix.read(0, buf[len..]);
-        if (n == 0) break;
-        len += n;
-    }
-    return buf[0..len];
-}
-
 pub fn main(init: std.process.Init) void {
+    feat.restoreSigpipe();
     const alloc = init.gpa;
     const argv = init.minimal.args.toSlice(init.arena.allocator()) catch return;
 
@@ -50,7 +35,7 @@ pub fn main(init: std.process.Init) void {
                 var ew = std.Io.File.stderr().writer(init.io, &eb);
                 ew.interface.print("frq: {s} requires a non-negative integer\n", .{a}) catch {};
                 ew.flush() catch {};
-                std.process.exit(2);
+                std.process.exit(feat.EXIT_USAGE);
             }
             if (std.mem.eql(u8, a, "-n")) top = val.? else field = val.?;
         } else if (path == null) path = a;
@@ -60,16 +45,19 @@ pub fn main(init: std.process.Init) void {
         std.Io.Dir.cwd().readFileAlloc(init.io, p, alloc, .limited(1 << 30)) catch return
     else blk: {
         // never block an agent on a terminal: no file + stdin is a tty
-        if (std.Io.File.stdin().isTty(init.io) catch false) {
+        if (feat.stdinIsTty(init.io)) {
             var eb: [256]u8 = undefined;
             var ew = std.Io.File.stderr().writer(init.io, &eb);
             ew.interface.writeAll("frq: no input (stdin is a terminal)\n") catch {};
             ew.flush() catch {};
-            std.process.exit(2);
+            std.process.exit(feat.EXIT_USAGE);
         }
-        break :blk readAllStdin(alloc) catch return;
+        break :blk feat.slurpStdin(alloc, init.io) catch {
+            _ = feat.err(init.io, "frq: cannot read stdin\n");
+            std.process.exit(feat.EXIT_FAIL);
+        };
     };
-    defer if (path != null) alloc.free(data);
+    defer alloc.free(data);
 
     // collect tokens (pointers into data)
     var toks: std.ArrayList([]const u8) = .empty;

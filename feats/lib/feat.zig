@@ -687,3 +687,15 @@ test "isTty rejects non-terminals; spillTemp, rubric, unlink round-trip" {
     try std.testing.expectEqualStrings("override-rubric", r);
     try std.testing.expect(rubric(alloc, &map, io, "missing.toml", "default-rubric") == null);
 }
+
+test "jsonEscape escapes control bytes and keeps ownership with the caller (#266)" {
+    const a = std.testing.allocator;
+    var b: std.ArrayListUnmanaged(u8) = .empty;
+    defer b.deinit(a);
+    try jsonEscape(&b, a, "a\"b\\c\t\n\x01d");
+    const expected = "a\\\"b\\\\c\\t\\n\\u0001d";
+    try std.testing.expectEqualStrings(expected, b.items);
+    const owned = try b.toOwnedSlice(a);
+    defer a.free(owned);
+    try std.testing.expectEqualStrings(expected, owned);
+}
