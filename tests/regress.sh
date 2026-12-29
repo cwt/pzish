@@ -1907,6 +1907,19 @@ nq' 0 \
 same_as_bash "lexer/parser: quote/case-aware substitutions, braces, [[ RHS, keywords (#242)" \
     '(( x = $(printf 5; true $'"'"' '"'"') )); echo x=$x; echo $(( $(printf 5; true $'"'"' '"'"') + 1 )); echo $(case x in x) echo hi;; esac); cat <(case x in x) echo hi;; esac); [[ abc == $(echo abc) ]] && echo yes; [[ abc == `echo abc` ]] && echo yes; echo {a{b,c}}; echo ${x:-"}"} ; a\\=b; echo rc=$?; echo "a=$a"; echo hi > if; cat if; rm -f if; echo [[ ]] { }'
 
+expect "time reserved-word prefix wraps pipelines and compounds (#267)" 'rc=0
+rc=0
+rc=0
+rc=0
+rc=0
+1
+rc=0
+y
+rc=0
+in
+rc=1' 0 \
+    "'$ZISH' -c 'time [[ a = a ]]; echo rc=\$?; time ! false; echo rc=\$?; time ((1)); echo rc=\$?; time { true; }; echo rc=\$?; time (true); echo rc=\$?; time for i in 1; do echo \$i; done; echo rc=\$?; time if true; then echo y; fi; echo rc=\$?; time f(){ echo in; }; f; ! time true; echo rc=\$?' | grep -v 's total'"
+
 expect "CLI -s, -n diagnostics, bare -, -v, --rcfile, --noprofile (#249)" '1=foo
 DASH
 n_rc=2

@@ -52,6 +52,7 @@ pub const Parser = struct {
     current_token: lexer.Token,
     peek_token: lexer.Token,
     recursion_depth: types.RecursionDepth,
+    in_timed: bool = false, // inside a `time` pipeline; prevent re-wrapping
     /// Length of the text being parsed. Every list item — command, pipeline
     /// stage, argument — consumes at least one input byte, so this bounds each
     /// construct's count without rejecting anything a real program can contain.
@@ -230,6 +231,17 @@ pub const Parser = struct {
         return left;
     }
 
+    fn isBenchOption(self: *Self) bool {
+        if (self.peek_token.ty != .Word) return false;
+        const v = self.peek_token.value;
+        return std.mem.eql(u8, v, "-n") or std.mem.eql(u8, v, "-w") or
+            std.mem.eql(u8, v, "-H") or std.mem.eql(u8, v, "-q") or
+            std.mem.eql(u8, v, "-v") or std.mem.eql(u8, v, "--iterations") or
+            std.mem.eql(u8, v, "--warmup") or std.mem.eql(u8, v, "--histogram") or
+            std.mem.eql(u8, v, "--quiet") or std.mem.eql(u8, v, "--verbose") or
+            std.mem.eql(u8, v, "--help") or std.mem.eql(u8, v, "--");
+    }
+
     fn parsepipeline(self: *Self) parsererror!*const ast.AstNode {
         // leading `!` negates the pipeline's exit status
         var negate = false;
@@ -238,6 +250,26 @@ pub const Parser = struct {
         {
             negate = !negate;
             try self.nextToken(); // consume '!'
+        }
+
+        // `time` is a reserved word prefixing a pipeline, not a builtin taking
+        // argv (#267). Extended benchmark options keep the builtin path.
+        if (!self.in_timed and self.current_token.ty == .Word and
+            std.mem.eql(u8, self.current_token.value, "time") and
+            !self.isBenchOption())
+        {
+            const time_tok = self.current_token;
+            try self.nextToken(); // consume 'time'
+            var posix = false;
+            if (self.current_token.ty == .Word and std.mem.eql(u8, self.current_token.value, "-p")) {
+                posix = true;
+                try self.nextToken();
+            }
+            self.in_timed = true;
+            defer self.in_timed = false;
+            const timed_cmd = try self.parsepipeline();
+            const timed = try self.builder.createtimed(timed_cmd, posix, time_tok.line, time_tok.column);
+            return if (negate) self.builder.createnegate(timed, timed.line, timed.column) else timed;
         }
 
         var pipeline_commands = try std.ArrayList(*const ast.AstNode).initCapacity(self.builder.arena.allocator(), 32);

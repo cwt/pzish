@@ -560,6 +560,28 @@ pub fn childStatus(shell: *const Shell, err: anyerror) u8 {
     };
 }
 
+/// Reserved-word `time` pipeline prefix: time the whole wrapped pipeline and
+/// return its status (#267).
+fn evaluateTimed(shell: *Shell, node: *const ast.AstNode) anyerror!u8 {
+    if (node.children.len == 0) return 1;
+    const start_ms = compat.monotonicMs();
+    const posix = std.mem.eql(u8, node.value, "-p");
+    const code = evaluateAst(shell, node.children[0]) catch |err| {
+        printTimed(shell, posix, @as(f64, @floatFromInt(compat.monotonicMs() - start_ms)) / 1000.0);
+        return err;
+    };
+    printTimed(shell, posix, @as(f64, @floatFromInt(compat.monotonicMs() - start_ms)) / 1000.0);
+    return code;
+}
+
+fn printTimed(shell: *Shell, posix: bool, wall_s: f64) void {
+    if (posix) {
+        shell.diagnostics().print("real {d:.2}\nuser 0.00\nsys 0.00\n", .{wall_s}) catch {};
+    } else {
+        shell.stdout().print("0.00s user 0.00s sys 0 KB {d:.3}s total\n", .{wall_s}) catch {};
+    }
+}
+
 pub fn evaluateAst(shell: *Shell, node: *const ast.AstNode) anyerror!u8 {
     return switch (node.node_type) {
         .command => evaluateCommand(shell, node),
@@ -567,6 +589,7 @@ pub fn evaluateAst(shell: *Shell, node: *const ast.AstNode) anyerror!u8 {
         .logical_and => evaluateLogicalAnd(shell, node),
         .logical_or => evaluateLogicalOr(shell, node),
         .negate => evaluateNegate(shell, node),
+        .timed => evaluateTimed(shell, node),
         .redirect => evaluateRedirect(shell, node),
         .list => evaluateList(shell, node),
         .assignment => evaluateAssignment(shell, node),
@@ -5295,6 +5318,10 @@ fn formatNode(
         },
         .negate => {
             try buf.appendSlice(allocator, "! ");
+            if (node.children.len >= 1) try formatNode(allocator, buf, node.children[0], indent);
+        },
+        .timed => {
+            try buf.appendSlice(allocator, if (node.value.len > 0) "time -p " else "time ");
             if (node.children.len >= 1) try formatNode(allocator, buf, node.children[0], indent);
         },
         .background => {

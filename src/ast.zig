@@ -9,6 +9,7 @@ pub const NodeType = enum {
     logical_and, // &&
     logical_or, // ||
     negate, // ! pipeline
+    timed, // `time` pipeline prefix
     list,
     subshell,
     background, // &
@@ -196,6 +197,11 @@ pub const AstBuilder = struct {
     pub fn createuntil(self: *Self, condition: *const AstNode, body: *const AstNode, line: u32, column: u32) !*const AstNode {
         const children = [_]*const AstNode{ condition, body };
         return self.createnode(.until_loop, "", &children, line, column);
+    }
+
+    pub fn createtimed(self: *Self, command: *const AstNode, posix: bool, line: u32, column: u32) !*const AstNode {
+        const children = [_]*const AstNode{command};
+        return self.createnode(.timed, if (posix) "-p" else "", &children, line, column);
     }
 
     pub fn createnegate(self: *Self, command: *const AstNode, line: u32, column: u32) !*const AstNode {
