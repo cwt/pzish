@@ -52,12 +52,6 @@ pub fn expandGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: GlobO
     return expandSimpleGlob(allocator, effective, opts);
 }
 
-fn lowerAsciiBuf(buf: []u8, s: []const u8) []const u8 {
-    const n = @min(buf.len, s.len);
-    for (s[0..n], 0..) |c, i| buf[i] = std.ascii.toLower(c);
-    return buf[0..n];
-}
-
 // Glob character check using lookup table
 const glob_char_table: [256]bool = blk: {
     var table: [256]bool = @splat(false);

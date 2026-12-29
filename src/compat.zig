@@ -377,11 +377,8 @@ pub const posix = struct {
     }
 
     pub fn close(fd: fd_t) void {
-        switch (errno(system.close(fd))) {
-            // EBADF can occur from a racing close; never abort the shell on it.
-            .BADF, .INTR => return,
-            else => return,
-        }
+        // EBADF can occur from a racing close; close errors never abort the shell.
+        _ = system.close(fd);
     }
 
     /// Reposition the file offset. `whence` is SEEK_SET(0)/CUR(1)/END(2).
@@ -804,11 +801,6 @@ pub const posix = struct {
 
     pub fn getegid() std.posix.gid_t {
         return system.getegid();
-    }
-
-    /// waitpid plus resource usage. Used by the `time` builtin.
-    pub fn waitRusage(pid: pid_t, status: *u32, options: u32, usage: ?*rusage) pid_t {
-        return system.wait4(pid, @ptrCast(status), @intCast(options), usage);
     }
 
     /// waitpidRusage shares waitpid's EINTR retry policy and result shape.
@@ -1412,12 +1404,9 @@ test "compat waitRusage reaps a child with rusage (time builtin path)" {
         posix.execveZ("/bin/sh", &argv, posix.environ()) catch {};
         posix.exit(127);
     }
-    while (true) {
-        const rc = posix.waitRusage(pid, &status, 0, &ru);
-        if (rc == pid) break;
-        if (rc < 0 and posix.errno(rc) == .INTR) continue;
-        return error.TestUnexpectedResult;
-    }
+    const res = posix.waitpidRusage(pid, 0, &ru);
+    if (res.pid != pid) return error.TestUnexpectedResult;
+    status = res.status;
     try std.testing.expect(posix.W.IFEXITED(status));
     try std.testing.expectEqual(@as(u8, 7), posix.W.EXITSTATUS(status));
     try std.testing.expect(ru.maxrss >= 0);

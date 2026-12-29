@@ -82,8 +82,6 @@ pub fn getStatus(allocator: std.mem.Allocator) ?GitStatus {
         if (file.len == 0) continue;
 
         const file_copy = allocator.dupe(u8, file) catch return null;
-        var took = false;
-        errdefer if (!took) allocator.free(file_copy);
         const list = if (status_code[0] == '?')
             &status.untracked
         else if (status_code[0] == 'D' or status_code[1] == 'D')
@@ -100,7 +98,6 @@ pub fn getStatus(allocator: std.mem.Allocator) ?GitStatus {
             allocator.free(file_copy);
             return null;
         };
-        took = true;
     }
 
     ok = true;

@@ -16,27 +16,6 @@ pub fn isSubstringOffset(rest: []const u8) bool {
     return false;
 }
 
-/// Parse a substring offset/length expression starting at input[i.*], advancing i.
-/// Handles an optional '(' ... ')' arithmetic wrapper and a leading sign.
-pub fn parseOffsetExpr(input: []const u8, i: *usize) i64 {
-    var paren = false;
-    if (i.* < input.len and input[i.*] == '(') {
-        paren = true;
-        i.* += 1;
-        while (i.* < input.len and (input[i.*] == ' ' or input[i.*] == '\t')) i.* += 1;
-    }
-    const start = i.*;
-    if (i.* < input.len and (input[i.*] == '-' or input[i.*] == '+')) i.* += 1;
-    while (i.* < input.len and std.ascii.isDigit(input[i.*])) i.* += 1;
-    const num_str = input[start..i.*];
-    const val = std.fmt.parseInt(i64, num_str, 10) catch 0;
-    if (paren) {
-        while (i.* < input.len and input[i.*] != ')') i.* += 1;
-        if (i.* < input.len and input[i.*] == ')') i.* += 1;
-    }
-    return val;
-}
-
 pub fn stripPrefix(str: []const u8, pattern: []const u8, greedy: bool) []const u8 {
     if (str.len == 0 or pattern.len == 0) return str;
 

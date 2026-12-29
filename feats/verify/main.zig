@@ -77,14 +77,6 @@ fn readStreamCap(file: std.Io.File, cap: usize) []u8 {
     return buf.toOwnedSlice(alloc) catch &.{};
 }
 
-fn writeFileTrunc(path: []const u8, bytes: []const u8) bool {
-    return feat.writeFileMode(g_io, path, bytes, 0o600);
-}
-
-fn unlinkPath(path: []const u8) void {
-    feat.unlink(g_io, path);
-}
-
 /// Is `name` an executable on PATH?
 fn onPath(init: std.process.Init, name: []const u8) bool {
     // Borrowed from the startup environment map (process-lifetime).

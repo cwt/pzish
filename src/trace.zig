@@ -189,66 +189,6 @@ pub fn escapeJson(out: anytype, alloc: std.mem.Allocator, s: []const u8) !void {
     }
 }
 
-/// Fixed-buffer RFC 8259 escaping, bounded by `buf.len` (for log lines).
-pub fn escapeJsonFixed(buf: []u8, start: usize, s: []const u8) usize {
-    var pos = start;
-    var i: usize = 0;
-    while (i < s.len) {
-        const c = s[i];
-        const esc: []const u8 = switch (c) {
-            '"' => "\\\"",
-            '\\' => "\\\\",
-            '\n' => "\\n",
-            '\r' => "\\r",
-            '\t' => "\\t",
-            else => "",
-        };
-        if (esc.len > 0) {
-            if (pos + esc.len > buf.len) break;
-            @memcpy(buf[pos..][0..esc.len], esc);
-            pos += esc.len;
-            i += 1;
-            continue;
-        }
-        var cp: u21 = c;
-        var seq_len: usize = 1;
-        if (c >= 0x80) {
-            seq_len = std.unicode.utf8ByteSequenceLength(c) catch 0;
-            if (seq_len == 0 or i + seq_len > s.len) {
-                seq_len = 1;
-                cp = 0xfffd;
-            } else if (std.unicode.utf8Decode(s[i .. i + seq_len])) |decoded| {
-                cp = decoded;
-            } else |_| {
-                seq_len = 1;
-                cp = 0xfffd;
-            }
-        }
-        if (cp < 0x20 or cp == 0x7f or (cp >= 0x80 and cp <= 0x9f)) {
-            if (pos + 6 > buf.len) break;
-            const hex = "0123456789abcdef";
-            buf[pos] = '\\';
-            buf[pos + 1] = 'u';
-            buf[pos + 2] = '0';
-            buf[pos + 3] = '0';
-            buf[pos + 4] = hex[(cp >> 4) & 0xf];
-            buf[pos + 5] = hex[cp & 0xf];
-            pos += 6;
-        } else if (cp == 0xfffd and seq_len == 1) {
-            const repl = "\u{FFFD}";
-            if (pos + repl.len > buf.len) break;
-            @memcpy(buf[pos..][0..repl.len], repl);
-            pos += repl.len;
-        } else {
-            if (pos + seq_len > buf.len) break;
-            @memcpy(buf[pos..][0..seq_len], s[i .. i + seq_len]);
-            pos += seq_len;
-        }
-        i += seq_len;
-    }
-    return pos;
-}
-
 /// Write one record. Silently does nothing when tracing is off.
 pub fn record(
     alloc: std.mem.Allocator,

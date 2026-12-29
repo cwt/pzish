@@ -982,11 +982,6 @@ fn printfFormatTime(writer: anytype, fmt: []const u8, arg: []const u8) !void {
     }
 }
 
-fn printfParseFloat(arg: []const u8) f64 {
-    if (printfCharConst(arg)) |cp| return @floatFromInt(cp);
-    return std.fmt.parseFloat(f64, arg) catch 0.0;
-}
-
 /// Resolve a `*` width from an argument. C (and bash) read a negative value as
 /// "left-justify by this much" — the same instruction as the `-` flag — so the
 /// sign is folded into `left_align` rather than becoming a bogus huge width.
@@ -1008,25 +1003,6 @@ fn applyStarWidth(spec: *PrintfSpec, text: []const u8) void {
 /// Rewrite Zig's float exponent (`3.142e4`, `1e-4`) into C printf's `e+04` /
 /// `e-04` form, into `out`. `upper` uppercases the `e`. Falls back to the input
 /// if it has no exponent or doesn't fit.
-fn cStyleExponent(out: []u8, s: []const u8, upper: bool) []const u8 {
-    const e_idx = std.mem.indexOfScalar(u8, s, 'e') orelse return s;
-    const mant = s[0..e_idx];
-    var exp = s[e_idx + 1 ..];
-    var neg = false;
-    if (exp.len > 0 and (exp[0] == '+' or exp[0] == '-')) {
-        neg = exp[0] == '-';
-        exp = exp[1..];
-    }
-    const pad: usize = if (exp.len < 2) 2 - exp.len else 0;
-    return std.fmt.bufPrint(out, "{s}{c}{c}{s}{s}", .{
-        mant,
-        @as(u8, if (upper) 'E' else 'e'),
-        @as(u8, if (neg) '-' else '+'),
-        ("00")[0..pad],
-        exp,
-    }) catch s;
-}
-
 /// Format one argument per `spec`. Returns true when a %b argument hit `\c`,
 /// which aborts the entire printf invocation (bash semantics).
 /// Build a C printf conversion string from PrintfSpec and delegate numeric
@@ -4112,7 +4088,6 @@ fn printHistogram(writer: anytype, samples: []const BenchSample) !void {
 
     for (buckets, 0..) |count, bi| {
         const bucket_start = min_ns + @as(i128, @intFromFloat(@as(f64, @floatFromInt(bi)) * bucket_size));
-        const bucket_end = min_ns + @as(i128, @intFromFloat(@as(f64, @floatFromInt(bi + 1)) * bucket_size));
 
         // left label
         try writer.print("  {s:>8} │", .{formatDuration(@floatFromInt(bucket_start))});
@@ -4136,7 +4111,6 @@ fn printHistogram(writer: anytype, samples: []const BenchSample) !void {
         }
 
         try writer.print(" {d}\n", .{count});
-        _ = bucket_end;
     }
 }
 
@@ -4202,7 +4176,4 @@ test "printfCharConst, printfParseInt, and printfParseFloat" {
     const neg_big = printfParseInt("-999999999999999999999", true);
     try std.testing.expect(neg_big.range);
     try std.testing.expectEqual(std.math.minInt(i64), neg_big.val);
-    try std.testing.expectEqual(@as(f64, 3585.0), printfParseFloat("'ก"));
-    try std.testing.expectEqual(@as(f64, 0.0), printfParseFloat(" 'A"));
-    try std.testing.expectEqual(@as(f64, 3.5), printfParseFloat("3.5"));
 }

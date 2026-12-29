@@ -694,10 +694,6 @@ pub fn evaluateTestExpr(shell: *Shell, args: []const []const u8) TestSyntax!bool
     return parseTestOr(shell, args);
 }
 
-pub fn evaluateTestExprFlat(shell: *Shell, args: []const []const u8) bool {
-    return evaluateTestExpr(shell, args) catch false;
-}
-
 fn parseTestOr(shell: *Shell, args: []const []const u8) TestSyntax!bool {
     if (args.len < 4) return parseTestAnd(shell, args); // POSIX: 1..3 args have no connectives
     var result: ?bool = null;

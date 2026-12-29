@@ -109,11 +109,9 @@ pub fn parse(spec: []const Flag, argv: []const []const u8, bad_arg: *?[]const u8
             for (body[0 .. body.len - 1]) |ch| {
                 const n = shortIndex(spec, ch) orelse {
                     bad_arg.* = arg;
-                    bad_arg.* = arg;
                     return Error.UnknownFlag;
                 };
                 if (spec[n].takes_value) {
-                    bad_arg.* = arg;
                     bad_arg.* = arg;
                     return Error.UnknownFlag;
                 }
