@@ -311,6 +311,8 @@ dir_stack: std.ArrayList([]const u8) = .empty,
 // shell options (set -e, -u, -x, -o pipefail, -f/noglob)
 opt_errexit: bool = false, // -e: exit on error
 opt_errtrace: bool = false, // -E: ERR trap inherited by functions/subshells
+rcfile: ?[]const u8 = null, // --rcfile override for startup config
+opt_verbose: bool = false, // -v: echo input lines as read
 opt_failglob: bool = false, // shopt -s failglob
 opt_globstar: bool = true, // shopt globstar (pzish enables recursive ** by default)
 opt_dotglob: bool = false, // shopt -s dotglob
@@ -427,14 +429,14 @@ path_cache: std.StringHashMap(PathCacheEntry),
 cached_path_env: ?[]u8 = null, // PATH value the cache was built from
 
 pub fn init(allocator: std.mem.Allocator) !*Shell {
-    return initWithOptions(allocator, true, false);
+    return initWithOptions(allocator, true, false, null);
 }
 
 pub fn initNonInteractive(allocator: std.mem.Allocator) !*Shell {
-    return initWithOptions(allocator, false, false);
+    return initWithOptions(allocator, false, false, null);
 }
 
-pub fn initWithOptions(allocator: std.mem.Allocator, load_config: bool, is_login: bool) !*Shell {
+pub fn initWithOptions(allocator: std.mem.Allocator, load_config: bool, is_login: bool, rcfile: ?[]const u8) !*Shell {
     const shell = try allocator.create(Shell);
     errdefer allocator.destroy(shell);
 
@@ -494,6 +496,7 @@ pub fn initWithOptions(allocator: std.mem.Allocator, load_config: bool, is_login
         .path_cache = std.StringHashMap(PathCacheEntry).init(allocator),
         .job_table = jobs.JobTable.init(allocator),
         .opt_login_shell = is_login,
+        .rcfile = rcfile,
     };
 
     // Every variable inherited from the environment is exported by definition —
@@ -1049,6 +1052,7 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
         self.exitWithTrap(127);
     }
 
+    if (self.opt_verbose) echoInput(content);
     const exit_code = self.executeCommand(content) catch |err| {
         // An arithmetic failure has already named itself and the expression;
         // bash makes it fatal to a non-interactive shell, and so do we.
@@ -1057,6 +1061,16 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
         self.exitWithTrap(1);
     };
     self.exitWithTrap(exit_code);
+}
+
+fn echoInput(content: []const u8) void {
+    // Bash `-v` echoes each input line to stderr before executing it.
+    var i: usize = 0;
+    while (i < content.len) {
+        const nl = std.mem.indexOfScalarPos(u8, content, i, '\n') orelse content.len;
+        compat.writeAll(.stderr(), content[i..@min(nl + 1, content.len)]) catch {};
+        i = nl + 1;
+    }
 }
 
 /// Non-interactive execution of commands from stdin until EOF (#160).
@@ -1079,6 +1093,7 @@ pub fn runStdinScript(self: *Shell) noreturn {
             self.exitWithTrap(1);
         }
     }
+    if (self.opt_verbose) echoInput(buf.items);
     const exit_code = self.executeCommand(buf.items) catch |err| {
         if (!arith.reported(err)) std.debug.print("pzish: error executing stdin: {}\n", .{err});
         self.stdout().flush() catch {};
@@ -1620,6 +1635,14 @@ fn loadKeybindings(self: *Shell) void {
 }
 
 fn loadConfig(self: *Shell) !void {
+    if (self.rcfile) |explicit| {
+        self.exec_depth += 1;
+        defer self.exec_depth -= 1;
+        _ = builtins.sourceFile(self, explicit) catch {};
+        eval.cleanupProcessSubst(self);
+        self.stdout().flush() catch {};
+        return;
+    }
     // get home directory
     const home = compat.getEnvVarOwned(self.allocator, "HOME") catch return;
     defer self.allocator.free(home);

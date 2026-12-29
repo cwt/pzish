@@ -1861,6 +1861,18 @@ same_as_bash "globstar dotfiles/dirs_only, !(pat) prefix, empty brace items (#24
 expect "session sync host write timeout honoured (#248)" 'OK' 0 \
     "bash '$PWD/tests/session_timeout_check.sh' '$ZISH'"
 
+expect "CLI -s, -n diagnostics, bare -, -v, --rcfile, --noprofile (#249)" '1=foo
+DASH
+n_rc=2
+c_rc=2
+arg=pzish: option requires an argument: -o
+echo V
+V
+EXPLICIT_RC
+done
+done' 0 \
+    "bash '$PWD/tests/cli_check.sh' '$ZISH'"
+
 expect "EXIT trap on errors/override and wait with multiple pids (#245)" 'bye
 rc=127
 rc=42

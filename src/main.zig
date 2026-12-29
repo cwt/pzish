@@ -231,10 +231,10 @@ pub fn main(init: std.process.Init) void {
     const is_interactive = res.isSet("i") or
         (!command_mode and res.positionals.len == 0 and stdin_is_tty and stderr_is_tty);
     const is_login = res.isSet("login") or (argv.len > 0 and argv[0].len > 0 and argv[0][0] == '-');
-    const load_config = (is_interactive or is_login) and !res.isSet("norc");
+    const load_config = (is_interactive or is_login) and !res.isSet("norc") and !res.isSet("noprofile");
 
     // initialize shell (load config for interactive or login mode)
-    const shell_instance = Shell.initWithOptions(allocator, load_config, is_login) catch |err| {
+    const shell_instance = Shell.initWithOptions(allocator, load_config, is_login, res.value("rcfile")) catch |err| {
         std.debug.print("pzish: failed to initialize shell: {}\n", .{err});
         std.process.exit(1);
     };
@@ -254,6 +254,7 @@ pub fn main(init: std.process.Init) void {
     }
 
     // Standard bash startup options (#183).
+    if (res.isSet("v")) shell_instance.opt_verbose = true;
     if (res.isSet("e")) shell_instance.opt_errexit = true;
     if (res.isSet("E")) shell_instance.opt_errtrace = true;
     if (res.isSet("u")) shell_instance.opt_nounset = true;
@@ -271,23 +272,48 @@ pub fn main(init: std.process.Init) void {
     }
 
     if (res.isSet("n")) {
-        // Syntax-check only: parse command string or stdin without executing.
+        // Syntax-check only: parse command string, script operand or stdin
+        // without executing, and report syntax errors (#249).
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
         if (command_mode) {
             buf.appendSlice(allocator, res.positionals[0]) catch std.process.exit(1);
+        } else if (res.positionals.len > 0 and !std.mem.eql(u8, res.positionals[0], "-")) {
+            const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), res.positionals[0], allocator, .limited(16 * 1024 * 1024)) catch |err| {
+                std.debug.print("pzish: cannot read script '{s}': {}\n", .{ res.positionals[0], err });
+                std.process.exit(2);
+            };
+            defer allocator.free(content);
+            buf.appendSlice(allocator, content) catch std.process.exit(1);
         } else {
             var tmp: [4096]u8 = undefined;
             while (true) {
                 const n = compat.readAll(std.Io.File.stdin(), &tmp) catch std.process.exit(1);
                 if (n == 0) break;
+                if (buf.items.len + n > 16 * 1024 * 1024) {
+                    std.debug.print("pzish: stdin script too large\n", .{});
+                    std.process.exit(1);
+                }
                 buf.appendSlice(allocator, tmp[0..n]) catch std.process.exit(1);
             }
         }
-        var p = @import("parser.zig").Parser.init(buf.items, allocator) catch std.process.exit(2);
+        var p = @import("parser.zig").Parser.init(buf.items, allocator) catch |err| {
+            std.debug.print("pzish: syntax error: {}\n", .{err});
+            std.process.exit(2);
+        };
         defer p.deinit();
-        _ = p.parse() catch std.process.exit(2);
+        _ = p.parse() catch |err| {
+            std.debug.print("pzish: syntax error: {}\n", .{err});
+            std.process.exit(2);
+        };
         std.process.exit(0);
+    }
+
+    // `-s` reads from stdin with remaining operands as $0/$1.. (#249).
+    if (res.isSet("s")) {
+        // bash: `-s a b` sets $0 to the shell name and $1=a, $2=b.
+        shell_instance.setPositionals(argv[0], res.positionals);
+        shell_instance.runStdinScript();
     }
 
     if (command_mode) {
@@ -298,6 +324,10 @@ pub fn main(init: std.process.Init) void {
         const name: ?[]const u8 = if (rest.len > 0) rest[0] else argv[0];
         const args: []const []const u8 = if (rest.len > 0) rest[1..] else &.{};
         shell_instance.setPositionals(name, args);
+        if (shell_instance.opt_verbose) {
+            compat.writeAll(.stderr(), command) catch {};
+            if (command.len == 0 or command[command.len - 1] != '\n') compat.writeAll(.stderr(), "\n") catch {};
+        }
         const exit_code = shell_instance.executeCommand(command) catch |err| {
             // Unbound-variable / ${x:?} errors were already reported by expansion.
             if (err == error.ParameterNotSet or err == error.UnboundVariable) shell_instance.exitWithTrap(127);
@@ -308,6 +338,12 @@ pub fn main(init: std.process.Init) void {
 
         // Run any EXIT trap, then flush before exit.
         shell_instance.exitWithTrap(exit_code);
+    } else if (res.positionals.len > 0 and std.mem.eql(u8, res.positionals[0], "-")) {
+        // Bare `-` reads stdin, with remaining operands as $0/$1.. (#249).
+        const name: ?[]const u8 = if (res.positionals.len > 1) res.positionals[1] else argv[0];
+        const args: []const []const u8 = if (res.positionals.len > 1) res.positionals[2..] else &.{};
+        shell_instance.setPositionals(name orelse "pzish", args);
+        shell_instance.runStdinScript();
     } else if (res.positionals.len > 0) {
         // script file mode
         shell_instance.runScriptFile(res.positionals[0], res.positionals[1..]);

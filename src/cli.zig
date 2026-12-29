@@ -157,6 +157,7 @@ pub fn parse(spec: []const Flag, argv: []const []const u8, bad_arg: *?[]const u8
             r.values[idx] = v;
         } else {
             if (i + 1 >= argv.len) {
+                bad_arg.* = arg; // this is the flag missing its value
                 return Error.MissingValue;
             }
             i += 1;
