@@ -311,25 +311,6 @@ fn exec(args: []const []const u8, opts: ExecOpts) ?ExecResult {
 }
 
 // ---------------------------------------------------------------------------
-// feat resolution (same rules as aur/gf/pzish)
-// ---------------------------------------------------------------------------
-
-fn featRootPath(io: std.Io, buf: []u8) ?[]const u8 {
-    _ = io;
-    if (getEnv("ZISH_FEAT_PATH")) |p| return p;
-    const home = getEnv("HOME") orelse return null;
-    return std.fmt.bufPrint(buf, "{s}/.zish/feats", .{home}) catch null;
-}
-
-fn resolveBin(root: []const u8, name: []const u8, buf: []u8) ?[]const u8 {
-    for ([_][]const u8{ "standard", "extra" }) |tier| {
-        const p = std.fmt.bufPrint(buf, "{s}/{s}/{s}/bin/{s}", .{ root, tier, name, name }) catch continue;
-        if (exists(p)) return p;
-    }
-    return null;
-}
-
-// ---------------------------------------------------------------------------
 // the budget conservation primitive (consumed as the `budget` feat)
 // ---------------------------------------------------------------------------
 
@@ -906,29 +887,30 @@ fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) 
     else
         "";
     defer if (ctx_block.len > 0) alloc.free(ctx_block);
-    var rb: [4096]u8 = undefined;
-    const root = featRootPath(io, &rb) orelse {
-        warn("team: no feat root (HOME unset)\n");
+    const environ = env_map orelse {
+        warn("team: no environment\n");
         return 2;
     };
-    var ab: [4096]u8 = undefined;
-    const agent_bin = resolveBin(root, "agent", &ab) orelse {
+    const agent_bin = feat.resolveFeatBin(io, environ, alloc, "agent") orelse {
         warn("team: agent feat not installed\n");
         return 2;
     };
-    var bbin: [4096]u8 = undefined;
-    const budget_bin = resolveBin(root, "budget", &bbin) orelse {
+    defer alloc.free(agent_bin);
+    const budget_bin = feat.resolveFeatBin(io, environ, alloc, "budget") orelse {
         warn("team: budget feat not installed\n");
         return 2;
     };
+    defer alloc.free(budget_bin);
     // The verifier is a feat (reusable compiler gate). Fail-open: if it isn't
     // installed the org still runs, just without the compile gate.
-    var vbin: [4096]u8 = undefined;
-    const verify_bin: []const u8 = resolveBin(root, "verify", &vbin) orelse "";
+    const verify_bin_owned = feat.resolveFeatBin(io, environ, alloc, "verify");
+    defer if (verify_bin_owned) |v| alloc.free(v);
+    const verify_bin: []const u8 = verify_bin_owned orelse "";
     // ask feat: with ZISH_TEAM_CONFIRM set, the org checks its plan with the human
     // (routed to the dashboard) before fanning out. Opt-in; fail-open if absent.
-    var abin: [4096]u8 = undefined;
-    const ask_bin: []const u8 = resolveBin(root, "ask", &abin) orelse "";
+    const ask_bin_owned = feat.resolveFeatBin(io, environ, alloc, "ask");
+    defer if (ask_bin_owned) |v| alloc.free(v);
+    const ask_bin: []const u8 = ask_bin_owned orelse "";
 
     // Fail closed: a team that can't afford its own captain+critic+synth
     // shouldn't run — the critic is not optional.

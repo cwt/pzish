@@ -1467,42 +1467,6 @@ const ToolOutcome = struct { result: []const u8, run: []const u8 };
 
 /// Execute one captain tool by spawning the relevant feat. Returns the tool-result
 /// content fed back to the model, plus a run id when it dispatched a team run.
-/// Resolve a sibling feat binary using the same roots as the shell:
-/// ZISH_FEAT_PATH, ~/.zish/feats, <prefix>/share/pzish/feats and PATH (#263).
-fn resolveFeatBin(name: []const u8) ?[]u8 {
-    var roots: [3]?[]u8 = .{ null, null, null };
-    defer for (&roots) |r| if (r) |v| alloc.free(v);
-    if (getEnv("ZISH_FEAT_PATH")) |p| roots[0] = dupe(p);
-    if (getEnv("HOME")) |h| roots[1] = std.fmt.allocPrint(alloc, "{s}/.zish/feats", .{h}) catch null;
-    if (getEnv("PATH")) |path_env| {
-        var it = std.mem.splitScalar(u8, path_env, ':');
-        while (it.next()) |dir| {
-            if (std.mem.endsWith(u8, dir, "/bin")) {
-                roots[2] = std.fmt.allocPrint(alloc, "{s}/../share/pzish/feats", .{dir}) catch null;
-                break;
-            }
-        }
-    }
-    for (roots) |ro| {
-        const root = ro orelse continue;
-        for ([_][]const u8{ "standard", "extra" }) |tier| {
-            const cand = std.fmt.allocPrint(alloc, "{s}/{s}/{s}/bin/{s}", .{ root, tier, name, name }) catch continue;
-            if (feat.pathExecutable(g_io, cand)) return cand;
-            alloc.free(cand);
-        }
-    }
-    // System/nix installs may put the binary directly on PATH.
-    if (getEnv("PATH")) |path_env| {
-        var it = std.mem.splitScalar(u8, path_env, ':');
-        while (it.next()) |dir| {
-            const cand = std.fmt.allocPrint(alloc, "{s}/{s}", .{ if (dir.len == 0) "." else dir, name }) catch continue;
-            if (feat.pathExecutable(g_io, cand)) return cand;
-            alloc.free(cand);
-        }
-    }
-    return null;
-}
-
 fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8, name: []const u8, args_json: []const u8) ToolOutcome {
     if (std.mem.eql(u8, name, "dispatch_team")) {
         const spec = argStr(args_json, "spec") orelse (argStr(args_json, "task") orelse dupe(args_json));
@@ -1512,7 +1476,7 @@ fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8
         const ctx = renderThreadText(home, thread_path);
         defer alloc.free(ctx);
         _ = writeFile600(ctx_path, ctx);
-        const team_bin = resolveFeatBin("team") orelse return .{ .result = dupe("team binary not found (set ZISH_FEAT_PATH)"), .run = dupe("") };
+        const team_bin = feat.resolveFeatBin(g_io, env_map orelse return .{ .result = dupe("no environment"), .run = dupe("") }, alloc, "team") orelse return .{ .result = dupe("team binary not found (set ZISH_FEAT_PATH)"), .run = dupe("") };
         defer alloc.free(team_bin);
         const argv = [_][]const u8{ team_bin, "run", budget, "-c", ctx_path, spec };
         const pid = spawnDetached(&argv) orelse return .{ .result = dupe("could not launch the team"), .run = dupe("") };
@@ -1522,7 +1486,7 @@ fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8
     }
     if (std.mem.eql(u8, name, "ask_human")) {
         const q = argStr(args_json, "question") orelse dupe("(no question)");
-        const ask_bin = resolveFeatBin("ask") orelse return .{ .result = dupe("ask binary not found (set ZISH_FEAT_PATH)"), .run = dupe("") };
+        const ask_bin = feat.resolveFeatBin(g_io, env_map orelse return .{ .result = dupe("no environment"), .run = dupe("") }, alloc, "ask") orelse return .{ .result = dupe("ask binary not found (set ZISH_FEAT_PATH)"), .run = dupe("") };
         defer alloc.free(ask_bin);
         var call: std.ArrayListUnmanaged([]const u8) = .empty;
         defer call.deinit(alloc);

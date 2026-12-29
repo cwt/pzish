@@ -247,6 +247,42 @@ pub fn unlink(io: std.Io, path: []const u8) void {
     }
 }
 
+/// Resolve a sibling feat binary using the shell's roots: ZISH_FEAT_PATH,
+/// ~/.zish/feats, <prefix>/share/pzish/feats (from PATH) and PATH itself.
+/// Caller owns the returned path (#255).
+pub fn resolveFeatBin(io: std.Io, env_map: *const std.process.Environ.Map, alloc: std.mem.Allocator, name: []const u8) ?[]u8 {
+    var roots: [3]?[]u8 = .{ null, null, null };
+    defer for (&roots) |r| if (r) |v| alloc.free(v);
+    if (env(env_map, "ZISH_FEAT_PATH")) |p| roots[0] = alloc.dupe(u8, p) catch null;
+    if (env(env_map, "HOME")) |h| roots[1] = std.fmt.allocPrint(alloc, "{s}/.zish/feats", .{h}) catch null;
+    if (env(env_map, "PATH")) |path_env| {
+        var it = std.mem.splitScalar(u8, path_env, ':');
+        while (it.next()) |dir| {
+            if (std.mem.endsWith(u8, dir, "/bin")) {
+                roots[2] = std.fmt.allocPrint(alloc, "{s}/../share/pzish/feats", .{dir}) catch null;
+                break;
+            }
+        }
+    }
+    for (roots) |ro| {
+        const root = ro orelse continue;
+        for ([_][]const u8{ "standard", "extra" }) |tier| {
+            const cand = std.fmt.allocPrint(alloc, "{s}/{s}/{s}/bin/{s}", .{ root, tier, name, name }) catch continue;
+            if (pathExecutable(io, cand)) return cand;
+            alloc.free(cand);
+        }
+    }
+    if (env(env_map, "PATH")) |path_env| {
+        var it = std.mem.splitScalar(u8, path_env, ':');
+        while (it.next()) |dir| {
+            const cand = std.fmt.allocPrint(alloc, "{s}/{s}", .{ if (dir.len == 0) "." else dir, name }) catch continue;
+            if (pathExecutable(io, cand)) return cand;
+            alloc.free(cand);
+        }
+    }
+    return null;
+}
+
 /// Remove a file tree (e.g. a compiler output directory), ignoring failure.
 pub fn removeTree(io: std.Io, path: []const u8) void {
     std.Io.Dir.cwd().deleteTree(io, path) catch {};

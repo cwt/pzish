@@ -3181,104 +3181,6 @@ fn expandArrayContent(
     }
 }
 
-// Expand a single raw array element (quotes still attached) into one or more
-// fields. Quotes are removed; the content of single quotes is protected from
-// expansion; an unquoted $-expansion or command substitution makes the whole
-// element subject to IFS word splitting.
-fn appendArrayFields(
-    shell: *Shell,
-    raw: []const u8,
-    out: *std.ArrayListUnmanaged([]const u8),
-) !void {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer buf.deinit(shell.allocator);
-
-    var has_unquoted_exp = false;
-    var i: usize = 0;
-    while (i < raw.len) {
-        const c = raw[i];
-        switch (c) {
-            '\'' => {
-                // single quotes: literal, protect $ and ` from later expansion
-                i += 1;
-                while (i < raw.len and raw[i] != '\'') {
-                    const q = raw[i];
-                    if (q == '$') {
-                        try buf.append(shell.allocator, Shell.LIT_DOLLAR);
-                    } else if (q == '`') {
-                        try buf.append(shell.allocator, Shell.LIT_BACKTICK);
-                    } else {
-                        try buf.append(shell.allocator, q);
-                    }
-                    i += 1;
-                }
-                if (i < raw.len) i += 1; // closing '
-            },
-            '"' => {
-                // double quotes: keep $ / ` active for expansion, drop the quotes
-                i += 1;
-                while (i < raw.len and raw[i] != '"') {
-                    if (raw[i] == '\\' and i + 1 < raw.len) {
-                        const e = raw[i + 1];
-                        switch (e) {
-                            '$' => try buf.append(shell.allocator, Shell.LIT_DOLLAR),
-                            '`' => try buf.append(shell.allocator, Shell.LIT_BACKTICK),
-                            '"', '\\' => try buf.append(shell.allocator, e),
-                            else => {
-                                try buf.append(shell.allocator, '\\');
-                                try buf.append(shell.allocator, e);
-                            },
-                        }
-                        i += 2;
-                        continue;
-                    }
-                    try buf.append(shell.allocator, raw[i]);
-                    i += 1;
-                }
-                if (i < raw.len) i += 1; // closing "
-            },
-            '\\' => {
-                if (i + 1 < raw.len) {
-                    const e = raw[i + 1];
-                    if (e == '$') {
-                        try buf.append(shell.allocator, Shell.LIT_DOLLAR);
-                    } else if (e == '`') {
-                        try buf.append(shell.allocator, Shell.LIT_BACKTICK);
-                    } else {
-                        try buf.append(shell.allocator, e);
-                    }
-                    i += 2;
-                } else {
-                    try buf.append(shell.allocator, '\\');
-                    i += 1;
-                }
-            },
-            '$', '`' => {
-                has_unquoted_exp = true;
-                try buf.append(shell.allocator, c);
-                i += 1;
-            },
-            else => {
-                try buf.append(shell.allocator, c);
-                i += 1;
-            },
-        }
-    }
-
-    const expanded = try shell.expandVariables(buf.items);
-    defer shell.allocator.free(expanded);
-
-    if (has_unquoted_exp) {
-        // Unquoted expansion result undergoes POSIX/UTF-8 IFS word splitting.
-        var it = glob.IfsSplitter.init(expanded, ifsDelimiters(shell));
-        while (it.next()) |word| {
-            try out.append(shell.allocator, try shell.allocator.dupe(u8, word));
-        }
-    } else {
-        try out.append(shell.allocator, try shell.allocator.dupe(u8, expanded));
-    }
-}
-
 /// Shared array-literal assignment (`arr=(a b c)`, `arr+=(x)`, sparse
 /// `a=([2]=x)`), also used by `declare -a`/`local -a` so both entry points
 /// go through the same owner. `value` is the raw, still-unexpanded RHS.
@@ -3322,12 +3224,20 @@ pub fn assignArrayValue(shell: *Shell, name: []const u8, value: []const u8, is_a
             }
             const elem_start = pos;
             pos = scanArrayElementEnd(array_content, pos);
-            var fields: std.ArrayListUnmanaged([]const u8) = .empty;
+            // Single array-element expansion pipeline (with normal arrays):
+            // arrayElementToLexerForm + expandUnquotedWordInto (#255).
+            var fields: std.ArrayList([]const u8) = .empty;
             defer {
                 for (fields.items) |f| shell.allocator.free(f);
                 fields.deinit(shell.allocator);
             }
-            try appendArrayFields(shell, array_content[elem_start..pos], &fields);
+            // bash does not pathname-expand RHS of `[idx]=value` entries (#201).
+            const saved_noglob = shell.opt_noglob;
+            shell.opt_noglob = true;
+            defer shell.opt_noglob = saved_noglob;
+            const lexed = try arrayElementToLexerForm(shell.allocator, array_content[elem_start..pos]);
+            defer shell.allocator.free(lexed);
+            try expandUnquotedWordInto(shell, lexed, &fields);
             for (fields.items) |field| {
                 const target = idx orelse next_idx;
                 try shell.setArrayElement(name, target, field);
