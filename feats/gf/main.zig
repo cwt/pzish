@@ -277,6 +277,39 @@ fn termCode(term: std.process.Child.Term) u8 {
 
 /// Spawn `argv`, inherit stdio, and return the child's exit code (255 on
 /// spawn/abnormal exit).
+/// Pre-flight an untrusted tar archive before extraction: refuse links,
+/// devices, absolute paths and traversal components in the member list, then
+/// extract without preserving owner/permissions (#264). validateTree still
+/// lstat-checks the landed tree afterwards.
+fn safeTarExtract(init: std.process.Init, archive: []const u8, tmp: []const u8) bool {
+    var az: [4096]u8 = undefined;
+    const ap = toZ(&az, archive) orelse return false;
+    const list_argv = [_:null]?[*:0]const u8{ "env", "tar", "-tzvf", ap, null };
+    const listing = execCapture(init, &list_argv) orelse return false;
+    defer alloc.free(listing);
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    var count: usize = 0;
+    while (lines.next()) |ln| {
+        const line = std.mem.trim(u8, ln, " \t\r");
+        if (line.len == 0) continue;
+        count += 1;
+        if (count > 4096) return false;
+        // First mode character is the POSIX file type: '-' regular, 'd' dir.
+        if (line[0] != '-' and line[0] != 'd') return false;
+        const tail = line[@min(10, line.len)..];
+        if (std.mem.startsWith(u8, tail, "/") or
+            std.mem.indexOf(u8, tail, "/../") != null or
+            std.mem.indexOf(u8, tail, "..") != null) return false;
+    }
+    if (count == 0) return false;
+    var tz: [4096]u8 = undefined;
+    const tp = toZ(&tz, tmp) orelse return false;
+    const argv = [_:null]?[*:0]const u8{
+        "env", "tar", "--no-same-owner", "--no-same-permissions", "-xzf", ap, "-C", tp, null,
+    };
+    return execStatus(init, &argv) == 0;
+}
+
 fn execStatus(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) u8 {
     var avbuf: [64][]const u8 = undefined;
     const av = cArgvSlices(argv, &avbuf) orelse return 255;
@@ -822,15 +855,17 @@ fn reviewInstalled(init: std.process.Init, root: []const u8, dest: []const u8, n
     argv[n] = push(manifest, &held, &nheld) orelse return;
     n += 1;
     // each source file (bounded)
-    var names_buf: [64][]u8 = undefined;
-    if (listDir(init, src_dir, &names_buf)) |srcs| {
-        for (srcs) |sname| {
-            if (n >= argv.len - 1) break;
-            var fb: [4096]u8 = undefined;
-            const fp = std.fmt.bufPrint(&fb, "{s}/src/{s}", .{ dest, sname }) catch continue;
-            argv[n] = push(fp, &held, &nheld) orelse continue;
-            n += 1;
-        }
+    var names_buf: [256][]u8 = undefined;
+    const srcs = listDir(init, src_dir, &names_buf) orelse {
+        print("gf: cannot list source dir for {s}; refusing to record a review\n", .{name});
+        return;
+    };
+    for (srcs) |sname| {
+        if (n >= argv.len - 1) break;
+        var fb: [4096]u8 = undefined;
+        const fp = std.fmt.bufPrint(&fb, "{s}/src/{s}", .{ dest, sname }) catch continue;
+        argv[n] = push(fp, &held, &nheld) orelse continue;
+        n += 1;
     }
     argv[n] = null;
     const argv_z: [*:null]const ?[*:0]const u8 = argv[0..n :null];
@@ -934,7 +969,7 @@ fn validateTree(init: std.process.Init, tmp: []const u8, payload_dir: []const u8
     if (d_mode & S_IFMT != S_IFDIR) return "payload path is not a directory";
 
     // top level: nothing but feat.toml and the one payload dir
-    var names_buf: [64][]u8 = undefined;
+    var names_buf: [256][]u8 = undefined;
     const top = listDir(init, tmp, &names_buf) orelse return "cannot open archive dir";
     for (top) |n| {
         if (std.mem.eql(u8, n, "feat.toml") or std.mem.eql(u8, n, payload_dir)) continue;
@@ -943,7 +978,7 @@ fn validateTree(init: std.process.Init, tmp: []const u8, payload_dir: []const u8
 
     // payload dir: regular files only (lstat: a symlink here is the attack)
     var found = false;
-    var mnames_buf: [64][]u8 = undefined;
+    var mnames_buf: [256][]u8 = undefined;
     const members = listDir(init, dir, &mnames_buf) orelse return "cannot open payload dir";
     for (members) |n| {
         var fbuf: [4096]u8 = undefined;
@@ -1971,16 +2006,8 @@ fn run(init: std.process.Init) u8 {
         const sz = fileSize(archive) orelse return fail("download produced no file", .{});
         if (sz > MAX_ARCHIVE) return fail("archive exceeds {d} bytes", .{MAX_ARCHIVE});
 
-        // extract into the temp dir
-        {
-            var az: [4096]u8 = undefined;
-            var tz: [4096]u8 = undefined;
-            const ap = toZ(&az, archive) orelse return 1;
-            const tp = toZ(&tz, tmp) orelse return 1;
-            const argv = [_:null]?[*:0]const u8{ "env", "tar", "-xzf", ap, "-C", tp, null };
-            const st = execStatus(init, &argv);
-            if (st != 0) return fail("extract failed (tar exit {d})", .{st});
-        }
+        // validate member list before extracting anything (#264)
+        if (!safeTarExtract(init, archive, tmp)) return fail("unsafe or unreadable archive refused", .{});
         // hash the exact bytes; sha-pin to the index; then drop the archive
         sha = sha256File(init, archive) orelse "";
         if (expected_sha) |want| {
