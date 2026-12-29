@@ -1347,12 +1347,11 @@ fn readNextAction(self: *Shell) !Action {
 
     var temp_buf: [1]u8 = undefined;
     const count = try compat.readAll(std.Io.File.stdin(), temp_buf[0..]);
-    const char = temp_buf[0];
-
     if (count == 0) {
         self.running = false; // stdin EOF: exit cleanly (#160)
         return .none;
     }
+    const char = temp_buf[0];
 
     // Always check for escape sequences (arrow keys, Ctrl+arrows, paste end, etc.)
     if (char == '\x1b') {
@@ -1408,7 +1407,7 @@ pub fn clampCursorNormal(self: *Shell) void {
 fn getSearchModeAction(self: *Shell, char: u8) Action {
     return switch (char) {
         '\n' => .{ .exit_search_mode = true },
-        '\x1b' => .{ .exit_search_mode = false },
+        '\x1b', CTRL_C, 0x07 => .{ .exit_search_mode = false }, // Esc, Ctrl-C, Ctrl-G
         CTRL_R => blk: {
             // Ctrl+R again: advance to the next (older) match
             self.search_index += 1;

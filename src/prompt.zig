@@ -100,7 +100,7 @@ const EscapeScratch = struct {
 
 /// Decode a single bash PS1 backslash escape (`\u`, `\h`, `\w`, etc.),
 /// returning null for `\[`, `\]`, and unknown escapes handled by callers.
-fn decodePromptEscape(allocator: std.mem.Allocator, e: u8, s: *EscapeScratch) ?[]const u8 {
+fn decodePromptEscape(shell: ?*Shell, allocator: std.mem.Allocator, e: u8, s: *EscapeScratch) ?[]const u8 {
     return switch (e) {
         '\\' => "\\",
         'n' => "\n",
@@ -108,8 +108,9 @@ fn decodePromptEscape(allocator: std.mem.Allocator, e: u8, s: *EscapeScratch) ?[
         't' => ps1Time(&s.tb), // HH:MM:SS (UTC)
         'd' => ps1Date(&s.db), // Weekday Mon DD (UTC)
         'u' => blk: {
-            const user = compat.getEnvVarOwned(allocator, "USER") catch "";
-            defer if (user.len > 0) allocator.free(user);
+            const shell_user = if (shell) |sh| sh.variables.get("USER") else null;
+            const user = shell_user orelse (compat.getEnvVarOwned(allocator, "USER") catch "");
+            defer if (user.len > 0 and shell_user == null) allocator.free(user);
             break :blk safeText(user, &s.sb);
         },
         'h', 'H' => blk: {
@@ -122,8 +123,9 @@ fn decodePromptEscape(allocator: std.mem.Allocator, e: u8, s: *EscapeScratch) ?[
         },
         'w', 'W' => blk: {
             const cwd = posix.getcwd(&s.cwd_buf) catch "?";
-            const home = compat.getEnvVarOwned(allocator, "HOME") catch null;
-            defer if (home) |h| allocator.free(h);
+            const shell_home = if (shell) |sh| sh.variables.get("HOME") else null;
+            const home = shell_home orelse (compat.getEnvVarOwned(allocator, "HOME") catch null);
+            defer if (home) |h| if (shell_home == null) allocator.free(h);
             if (e == 'w') {
                 const disp = if (home) |h| dblk: {
                     if (std.mem.eql(u8, cwd, h)) break :dblk "~";
@@ -274,7 +276,7 @@ fn expandPS1(allocator: std.mem.Allocator, ps1: []const u8, buf: *[PROMPT_BUF_SI
                 np_start = null;
             },
             else => {
-                if (decodePromptEscape(allocator, e, &scratch)) |decoded| {
+                if (decodePromptEscape(null, allocator, e, &scratch)) |decoded| {
                     putPromptBytes(buf, &len, &visible, nonprint, &truncated, decoded);
                 } else {
                     // unknown escape: emit backslash + char literally
@@ -349,7 +351,7 @@ pub fn expandPS1ForShell(shell: *Shell, ps1: []const u8, buf: *[PROMPT_BUF_SIZE]
                 np_start = null;
             },
             else => {
-                if (decodePromptEscape(allocator, e, &scratch)) |decoded| {
+                if (decodePromptEscape(shell, allocator, e, &scratch)) |decoded| {
                     appendProtected(allocator, &stage, decoded) catch return expandPS1(allocator, ps1, buf);
                 } else if (e == '`') {
                     stage.append(allocator, lexer.LIT_BACKTICK) catch return expandPS1(allocator, ps1, buf);
@@ -368,32 +370,48 @@ pub fn expandPS1ForShell(shell: *Shell, ps1: []const u8, buf: *[PROMPT_BUF_SIZE]
     return .{ .slice = buf[0..len], .visible_len = visible };
 }
 
+// POSIX struct tm / localtime_r for local-time \t and \d in PS1 (#246).
+const Tm = extern struct {
+    tm_sec: c_int,
+    tm_min: c_int,
+    tm_hour: c_int,
+    tm_mday: c_int,
+    tm_mon: c_int,
+    tm_year: c_int,
+    tm_wday: c_int,
+    tm_yday: c_int,
+    tm_isdst: c_int,
+    tm_gmtoff: c_long = 0,
+    tm_zone: ?[*:0]const u8 = null,
+};
+const c_localtime_r = @extern(*const fn (*const c_long, *Tm) callconv(.c) ?*Tm, .{ .name = "localtime_r" });
+
+fn localTm() ?Tm {
+    var secs: c_long = @intCast(@max(0, compat.timestamp()));
+    var tm: Tm = undefined;
+    return if (c_localtime_r(&secs, &tm)) |_| tm else null;
+}
+
 fn ps1Time(out: *[16]u8) []const u8 {
-    const secs: u64 = @intCast(@max(0, compat.timestamp()));
-    const day_secs = secs % 86400;
-    const h = day_secs / 3600;
-    const m = (day_secs % 3600) / 60;
-    const s = day_secs % 60;
-    return std.fmt.bufPrint(out, "{d:0>2}:{d:0>2}:{d:0>2}", .{ h, m, s }) catch "";
+    const tm = localTm() orelse return "";
+    return std.fmt.bufPrint(out, "{d:0>2}:{d:0>2}:{d:0>2}", .{
+        @as(u32, @intCast(tm.tm_hour)), @as(u32, @intCast(tm.tm_min)), @as(u32, @intCast(tm.tm_sec)),
+    }) catch "";
 }
 
 fn ps1Date(out: *[32]u8) []const u8 {
-    const secs: i64 = compat.timestamp();
-    const es = std.time.epoch.EpochSeconds{ .secs = @intCast(@max(0, secs)) };
-    const ed = es.getEpochDay();
-    const yd = ed.calculateYearDay();
-    const md = yd.calculateMonthDay();
-    const wdays = [_][]const u8{ "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" };
+    const tm = localTm() orelse return "";
+    const wdays = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
     const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-    const wday = wdays[@intCast(ed.day % 7)]; // epoch day 0 = 1970-01-01 = Thursday
-    const mon = months[@intFromEnum(md.month) - 1];
-    return std.fmt.bufPrint(out, "{s} {s} {d:0>2}", .{ wday, mon, md.day_index + 1 }) catch "";
+    const wday = if (tm.tm_wday >= 0 and tm.tm_wday < 7) wdays[@intCast(tm.tm_wday)] else "Sun";
+    const mon = if (tm.tm_mon >= 0 and tm.tm_mon < 12) months[@intCast(tm.tm_mon)] else "Jan";
+    return std.fmt.bufPrint(out, "{s} {s} {d:0>2}", .{ wday, mon, @as(u32, @intCast(tm.tm_mday)) }) catch "";
 }
 
 pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
-    // Custom PS1 overrides the built-in prompt when set (shell var or env).
-    if (self.variables.get("PS1") orelse (posix.getenv("PS1"))) |ps1| {
-        if (ps1.len > 0) return expandPS1ForShell(self, ps1, buf);
+    // Custom PS1 overrides the built-in prompt when set, including `PS1=""`.
+    if (self.variables.get("PS1") orelse posix.getenv("PS1")) |ps1| {
+        return expandPS1ForShell(self, ps1, buf);
     }
 
     // get mode indicator

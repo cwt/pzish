@@ -26,6 +26,7 @@ Design notes:
 """
 
 import fcntl
+import glob as glob_mod
 import os
 import pty
 import re
@@ -1052,7 +1053,7 @@ def _(sh):
     # deferred-wrap miscount on col-0 hard-newline rows piled up six prompt copies
     # in scrollback). Needs the built-in prompt: a static PS1 has no mode
     # indicator, so mode toggles don't redraw and the pile-up never shows.
-    small = Shell(env_extra={"PS1": ""}, cols=80, rows=24)
+    small = Shell(env_extra={"PS1": None}, cols=80, rows=24)
     try:
         small.read()
         small.send("abc")
@@ -2177,6 +2178,26 @@ def _(sh):
         if rc_sh is not None:
             rc_sh.close()
         shutil.rmtree(rc_home, ignore_errors=True)
+
+
+@test("interactive errors return to prompt and heredoc temps are cleaned (#246)")
+def _(sh):
+    sh.sendline("set -u; echo $UNSET246")
+    out = sh.read()
+    assert "UNSET246" in out and "error in interactive mode" not in out, f"error killed shell: {out!r}"
+    sh.sendline("echo still_alive")
+    assert "still_alive" in sh.read()
+    before = set(glob_mod.glob("/tmp/zish_heredoc_*"))
+    sh.sendline("cat <<EOF246\nhello246\nEOF246")
+    sh.read()
+    after = set(glob_mod.glob("/tmp/zish_heredoc_*"))
+    assert after == before, f"heredoc temp leaked: {after - before}"
+    sh.sendline("PS1='T:\\t> '")
+    out = sh.read()
+    assert re.search(r"T:" + time.strftime("%H") + r":\d\d:\d\d>", out), f"PS1 \\t is not local time: {out!r}"
+    sh.sendline("PS1=''")
+    out = sh.read()
+    assert "READY> " not in out, f"empty PS1 fell back to built-in prompt: {out!r}"
 
 
 @test("EXIT trap runs on interactive Ctrl-D EOF (#245)")

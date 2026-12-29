@@ -411,6 +411,8 @@ pub fn handleAction(self: *Shell, action: Action) !void {
 
                 if (command.len > 0) {
                     // Preprocess heredoc: rewrite << DELIM ... DELIM into a temp-file input redirect (< /tmp/zish_heredoc_...)
+                    const hd_mark = self.heredoc_temps.items.len;
+                    defer heredoc.cleanupTemps(self.allocator, &self.heredoc_temps, hd_mark);
                     const processed_cmd = if (try heredoc.findHeader(self.allocator, command)) |hdr|
                         heredoc.preprocess(self.allocator, &self.heredoc_temps, command, hdr) catch command
                     else
@@ -418,13 +420,13 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                     defer if (processed_cmd.ptr != command.ptr) self.allocator.free(processed_cmd);
 
                     const start_ts = compat.timestamp();
-                    // An arithmetic failure is fatal to a non-interactive
-                    // shell (bash), but here it is just a failed command: the
-                    // prompt has to come back, not the shell die under the
-                    // user's hands.
-                    self.last_exit_code = self.executeCommand(processed_cmd) catch |err| blk: {
-                        if (!arith.reported(err)) return err;
-                        break :blk 1;
+                    // Interactive command errors (unbound variable, arithmetic,
+                    // syntax) report and return to the prompt; only shell
+                    // control-flow errors unwind the prompt loop (#246).
+                    self.last_exit_code = self.executeCommand(processed_cmd) catch |err| switch (err) {
+                        error.ShellExit, error.ErrExit, error.FunctionReturn, error.LoopBreak, error.LoopContinue => return err,
+                        error.UnboundVariable, error.ParameterNotSet => 127,
+                        else => 1,
                     };
                     const elapsed = compat.timestamp() - start_ts;
 
@@ -587,6 +589,10 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                 try self.stdout().print("\x1b[{d}A", .{self.term_view.term.row});
             }
             try self.stdout().writeAll("\r\x1b[J");
+            // The raw search UI writes bypass TermView; reset its cursor so
+            // exit_search_mode does not emit stale cursor-up/erase sequences.
+            self.term_view.term.row = 0;
+            self.term_view.term.col = 0;
             if (direction == .backward) {
                 try self.stdout().writeAll("(reverse-i-search): ");
             } else {
