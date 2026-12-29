@@ -54,19 +54,32 @@ fn fail(io: std.Io, comptime fmt: []const u8, args: anytype) u8 {
     return 1;
 }
 
+/// Returns null on any error except FileNotFound; callers must fail closed so
+/// an unreadable or oversized ledger is never overwritten with a partial list.
 fn readFileAllocCap(io: std.Io, path: []const u8) ?[]u8 {
-    return feat.readFile(alloc, io, path, MAX_STATE) catch null;
+    return feat.readFile(alloc, io, path, MAX_STATE) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return null,
+    };
 }
 
 fn writeFile600(io: std.Io, path: []const u8, bytes: []const u8) bool {
     return feat.writeFileMode(io, path, bytes, 0o600);
 }
 
+const hex = "0123456789abcdef";
+
 fn appendJsonStr(o: *std.ArrayListUnmanaged(u8), s: []const u8) void {
     for (s) |c| switch (c) {
         '"' => o.appendSlice(alloc, "\\\"") catch {},
         '\\' => o.appendSlice(alloc, "\\\\") catch {},
-        else => if (c >= 0x20) o.append(alloc, c) catch {},
+        '\n' => o.appendSlice(alloc, "\\n") catch {},
+        '\r' => o.appendSlice(alloc, "\\r") catch {},
+        '\t' => o.appendSlice(alloc, "\\t") catch {},
+        else => if (c < 0x20) {
+            const esc = [_]u8{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0xf] };
+            o.appendSlice(alloc, &esc) catch {};
+        } else o.append(alloc, c) catch {},
     };
 }
 
@@ -155,24 +168,27 @@ fn dupe(s: []const u8) []const u8 {
     return alloc.dupe(u8, s) catch "";
 }
 
-fn load(init: std.process.Init, list: *std.ArrayListUnmanaged(Account)) void {
+/// Fail closed: returns false on any read, cap or parse error so persist()
+/// never rewrites the ledger from a partial account list (#258).
+fn load(init: std.process.Init, list: *std.ArrayListUnmanaged(Account)) bool {
     var sb: [4096]u8 = undefined;
-    const sp = statePath(init, &sb) orelse return;
-    const content = readFileAllocCap(init.io, sp) orelse return; // absent = empty store
-    defer alloc.free(content);
+    const sp = statePath(init, &sb) orelse return false;
+    const content = readFileAllocCap(init.io, sp) orelse return false;
+    defer if (content.len > 0) alloc.free(content);
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |ln| {
         const line = std.mem.trim(u8, ln, " \t\r");
         if (line.len == 0) continue;
-        const parsed = std.json.parseFromSlice(std.json.Value, alloc, line, .{}) catch continue;
+        const parsed = std.json.parseFromSlice(std.json.Value, alloc, line, .{}) catch return false;
         defer parsed.deinit();
-        const id = objStr(parsed.value, "id") orelse continue;
-        const bal = objInt(parsed.value, "bal") orelse continue;
-        if (bal < 0) continue;
-        const parent = objStr(parsed.value, "parent") orelse "";
+        const id = objStr(parsed.value, "id") orelse return false;
+        const bal = objInt(parsed.value, "bal") orelse return false;
+        if (bal < 0) return false;
+        const parent = objStr(parsed.value, "parent") orelse return false;
         // dupe BEFORE parsed.deinit() frees the json backing store
-        list.append(alloc, .{ .id = dupe(id), .bal = @intCast(bal), .parent = dupe(parent) }) catch {};
+        list.append(alloc, .{ .id = dupe(id), .bal = @intCast(bal), .parent = dupe(parent) }) catch return false;
     }
+    return true;
 }
 
 fn findIdx(list: *std.ArrayListUnmanaged(Account), id: []const u8) ?usize {
@@ -198,8 +214,12 @@ fn persist(init: std.process.Init, list: *std.ArrayListUnmanaged(Account)) bool 
     return writeFile600(init.io, sp, b.items);
 }
 
+/// Cap credits at i64::MAX: objInt parses balances as i64, so larger values
+/// would write successfully but never load (#258).
 fn parseCredits(s: []const u8) ?u64 {
-    return std.fmt.parseInt(u64, s, 10) catch null;
+    const v = std.fmt.parseInt(u64, s, 10) catch return null;
+    if (v > std.math.maxInt(i64)) return null;
+    return v;
 }
 
 // ---------------------------------------------------------------------------
@@ -210,7 +230,7 @@ fn cmdNew(init: std.process.Init, id: []const u8, credits: u64) u8 {
     const fd = acquire(init, false) orelse return fail(init.io, "could not lock the budget store", .{});
     defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
-    load(init, &list);
+    if (!load(init, &list)) return fail(init.io, "could not read the budget store", .{});
     if (findIdx(&list, id) != null) return fail(init.io, "account '{s}' already exists", .{id});
     list.append(alloc, .{ .id = dupe(id), .bal = credits, .parent = dupe("") }) catch return fail(init.io, "oom", .{});
     if (!persist(init, &list)) return fail(init.io, "could not write the budget store", .{});
@@ -221,7 +241,7 @@ fn cmdSplit(init: std.process.Init, parent: []const u8, child: []const u8, credi
     const fd = acquire(init, false) orelse return fail(init.io, "could not lock the budget store", .{});
     defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
-    load(init, &list);
+    if (!load(init, &list)) return fail(init.io, "could not read the budget store", .{});
     const pi = findIdx(&list, parent) orelse return fail(init.io, "no such parent '{s}'", .{parent});
     if (findIdx(&list, child) != null) return fail(init.io, "account '{s}' already exists", .{child});
     // subdivision, not creation: refuse to carve out more than the parent holds
@@ -237,7 +257,7 @@ fn cmdSpend(init: std.process.Init, id: []const u8, credits: u64) u8 {
     const fd = acquire(init, false) orelse return fail(init.io, "could not lock the budget store", .{});
     defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
-    load(init, &list);
+    if (!load(init, &list)) return fail(init.io, "could not read the budget store", .{});
     const i = findIdx(&list, id) orelse return fail(init.io, "no such account '{s}'", .{id});
     if (list.items[i].bal < credits)
         return fail(init.io, "insufficient: '{s}' has {d}, cannot spend {d}", .{ id, list.items[i].bal, credits });
@@ -250,7 +270,7 @@ fn cmdBalance(init: std.process.Init, id: []const u8) u8 {
     const fd = acquire(init, true) orelse return fail(init.io, "could not lock the budget store", .{});
     defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
-    load(init, &list);
+    if (!load(init, &list)) return fail(init.io, "could not read the budget store", .{});
     const i = findIdx(&list, id) orelse return fail(init.io, "no such account '{s}'", .{id});
     var nb: [32]u8 = undefined;
     out(init.io, std.fmt.bufPrint(&nb, "{d}\n", .{list.items[i].bal}) catch "0\n");
@@ -274,7 +294,7 @@ fn cmdTree(init: std.process.Init, root: []const u8) u8 {
     const fd = acquire(init, true) orelse return fail(init.io, "could not lock the budget store", .{});
     defer release(init.io, fd);
     var list: std.ArrayListUnmanaged(Account) = .empty;
-    load(init, &list);
+    if (!load(init, &list)) return fail(init.io, "could not read the budget store", .{});
     if (findIdx(&list, root) == null) return fail(init.io, "no such account '{s}'", .{root});
     var total: u64 = 0;
     var b: std.ArrayListUnmanaged(u8) = .empty;
