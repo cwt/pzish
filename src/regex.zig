@@ -511,10 +511,11 @@ fn execGroupQuant(root: []const u8, body: []const u8, after: []const u8, cont: ?
 }
 
 test "regex must-fix cases" {
-    const a300 = "a" ** 300;
-    try std.testing.expect(match("a{300}", a300, null));
-    try std.testing.expect(match("(a){300}", a300, null));
-    try std.testing.expect(match("^a+$", a300, null));
+    var a300: [300]u8 = undefined;
+    @memset(&a300, 'a');
+    try std.testing.expect(match("a{300}", &a300, null));
+    try std.testing.expect(match("(a){300}", &a300, null));
+    try std.testing.expect(match("^a+$", &a300, null));
     var caps = Captures{};
     try std.testing.expect(match("(a)b", "ab", &caps));
     try std.testing.expectEqualSlices(u8, "a", "ab"[caps.spans[1].?[0]..caps.spans[1].?[1]]);

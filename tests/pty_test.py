@@ -1025,6 +1025,29 @@ def _(sh):
     assert "eENDcho" not in out and "ENDcho" not in out, f"cursor wrapped: {out!r}"
 
 
+@test("vi undo covers ~, s, visual c and p (#253)")
+def _(sh):
+    vi_edit(sh, "echo abc", "0~u")
+    sh.send("\n")
+    expect_soon(sh, "abc")
+
+    vi_edit(sh, "echo abc", "0ylpu")
+    sh.send("\n")
+    expect_soon(sh, "abc")
+
+    vi_edit(sh, "echo abc", "0s")
+    vi_normal(sh)
+    sh.send("u")
+    sh.send("\n")
+    expect_soon(sh, "abc")
+
+    vi_edit(sh, "echo abc", "0vc")
+    vi_normal(sh)
+    sh.send("u")
+    sh.send("\n")
+    expect_soon(sh, "abc")
+
+
 @test("u undoes a change, Ctrl-R redoes it")
 def _(sh):
     # `w` first so dw deletes "aaa " (leaving "echo bbb"), not "echo " itself
@@ -2199,7 +2222,10 @@ def _(sh):
         sh.read(quiet_for=0.3, timeout=3.0)
         sh.send("\r")
         out = sh.read(quiet_for=0.3, timeout=3.0)
-        assert "foo2 x" in out and "foo21" not in out, f"mid-line cycling corrupted buffer: {out!r}"
+        # Cycling order depends on how many tabs the terminal delivers before
+        # the menu opens; the invariant is that the tail stays intact and no
+        # digits from a prior completion are concatenated (#247).
+        assert re.search(r"foo[12] x", out) and "foo21" not in out and "foo12" not in out, f"mid-line cycling corrupted buffer: {out!r}"
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
