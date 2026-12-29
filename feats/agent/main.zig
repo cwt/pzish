@@ -412,14 +412,10 @@ fn fetchCurl(io: std.Io, home: []const u8, endpoint: []const u8, key: []const u8
     var av: std.ArrayListUnmanaged([]const u8) = .empty;
     defer av.deinit(alloc);
     av.appendSlice(alloc, &.{
-        "env", "curl", "-sS", "--max-time", timeoutStr(io),
-        "--config", cfg_path,
-        "-H",       "Content-Type: application/json",
-        "-X",       "POST",
-        "--data",   data,
-        "-o",       out_path,
-        "-w",       "%{http_code}",
-        endpoint,
+        "env",      "curl",         "-sS",    "--max-time",                     timeoutStr(io),
+        "--config", cfg_path,       "-H",     "Content-Type: application/json", "-X",
+        "POST",     "--data",       data,     "-o",                             out_path,
+        "-w",       "%{http_code}", endpoint,
     }) catch return null;
 
     const status_str = execCaptureArgs(av.items) orelse return null;
@@ -644,18 +640,21 @@ fn renderToolCallsJson(calls: []const ToolCall) []u8 {
 fn toolHeadCap(io: std.Io) usize {
     _ = io;
     const v = getEnv("ZISH_AGENT_TOOL_CAP") orelse return 3000;
-    return std.fmt.parseInt(usize, v, 10) catch 3000;
+    const n = std.fmt.parseInt(usize, v, 10) catch 3000;
+    return @min(n, 1 << 20); // cap head+tail arithmetic well below usize overflow (#263)
 }
 /// Bound `out` to head+tail around an elision marker, trimmed to line boundaries.
 fn boundToolOutput(io: std.Io, out: []const u8) []u8 {
-    const head_cap = toolHeadCap(io);
-    const tail_cap = head_cap / 2;
-    if (out.len <= head_cap + tail_cap + 80) return dupe(out);
+    const cap = toolHeadCap(io);
+    const head_cap = @min(cap, out.len);
+    const tail_cap = cap / 2;
+    const total = std.math.add(usize, head_cap, tail_cap) catch out.len;
+    if (out.len <= total + 80) return dupe(out);
     // head: cut at the last newline within head_cap (else the raw cut)
     var head_end = head_cap;
     if (std.mem.lastIndexOfScalar(u8, out[0..head_cap], '\n')) |nl| head_end = nl;
     // tail: start at the first newline within the last tail_cap (else the raw cut)
-    var tail_start = out.len - tail_cap;
+    var tail_start = out.len - @min(tail_cap, out.len - head_end);
     if (std.mem.indexOfScalar(u8, out[tail_start..], '\n')) |nl| tail_start += nl + 1;
     const elided = tail_start - head_end;
     var b: std.ArrayListUnmanaged(u8) = .empty;
@@ -812,13 +811,48 @@ fn warn(s: []const u8) void {
     _ = feat.writeFd(g_io, 2, s);
 }
 
-fn hasJudgeFlag(args: std.process.Args) bool {
+/// Options taking a value before the first positional argument.
+fn leadingValueOpt(a: []const u8, flag: []const u8) bool {
+    return if (std.mem.eql(u8, flag, "--ask"))
+        std.mem.eql(u8, a, "-m") or std.mem.eql(u8, a, "--system") or std.mem.eql(u8, a, "--mock")
+    else
+        std.mem.eql(u8, a, "-m") or std.mem.eql(u8, a, "--mock");
+}
+
+/// Match a mode flag only in the leading option region, before the first
+/// positional argument; a query containing the word must not hijack mode (#263).
+fn hasLeadingFlag(args: std.process.Args, flag: []const u8) bool {
     var it = std.process.Args.Iterator.init(args);
     _ = it.skip();
     while (it.next()) |a| {
-        if (std.mem.eql(u8, a, "--judge")) return true;
+        if (std.mem.eql(u8, a, flag)) return true;
+        if (leadingValueOpt(a, flag)) {
+            _ = it.next() orelse return false;
+            continue;
+        }
+        if (a.len > 0 and a[0] == '-') continue;
+        return false; // first positional: option region over
     }
     return false;
+}
+
+/// Match a mode word only at the first positional slot (#263).
+fn hasModeWord(args: std.process.Args, word: []const u8) bool {
+    var it = std.process.Args.Iterator.init(args);
+    _ = it.skip();
+    while (it.next()) |a| {
+        if (std.mem.eql(u8, a, "-m") or std.mem.eql(u8, a, "--mock")) {
+            _ = it.next() orelse return false;
+            continue;
+        }
+        if (a.len > 0 and a[0] == '-') continue;
+        return std.mem.eql(u8, a, word);
+    }
+    return false;
+}
+
+fn hasJudgeFlag(args: std.process.Args) bool {
+    return hasLeadingFlag(args, "--judge");
 }
 
 fn parseJudgeArgs(io: std.Io, args: std.process.Args) ?JudgeCfg {
@@ -935,9 +969,7 @@ const ASK_SYSTEM =
 ;
 
 fn hasAskFlag(args: std.process.Args) bool {
-    var it = std.process.Args.Iterator.init(args);
-    while (it.next()) |a| if (std.mem.eql(u8, a, "--ask")) return true;
-    return false;
+    return hasLeadingFlag(args, "--ask");
 }
 
 /// One-shot plain-text completion: `agent [-m model] [--mock f] --ask <prompt...>`
@@ -1259,13 +1291,7 @@ const CAPTAIN_SYSTEM =
 ;
 
 fn hasCaptainFlag(args: std.process.Args) bool {
-    var it = std.process.Args.Iterator.init(args);
-    _ = it.next(); // argv0
-    while (it.next()) |a| {
-        if (std.mem.eql(u8, a, "captain")) return true;
-        if (std.mem.eql(u8, a, "--thread")) return true;
-    }
-    return false;
+    return hasModeWord(args, "captain");
 }
 
 fn nowMs() i64 {
@@ -1461,6 +1487,42 @@ const ToolOutcome = struct { result: []const u8, run: []const u8 };
 
 /// Execute one captain tool by spawning the relevant feat. Returns the tool-result
 /// content fed back to the model, plus a run id when it dispatched a team run.
+/// Resolve a sibling feat binary using the same roots as the shell:
+/// ZISH_FEAT_PATH, ~/.zish/feats, <prefix>/share/pzish/feats and PATH (#263).
+fn resolveFeatBin(name: []const u8) ?[]u8 {
+    var roots: [3]?[]u8 = .{ null, null, null };
+    defer for (&roots) |r| if (r) |v| alloc.free(v);
+    if (getEnv("ZISH_FEAT_PATH")) |p| roots[0] = dupe(p);
+    if (getEnv("HOME")) |h| roots[1] = std.fmt.allocPrint(alloc, "{s}/.zish/feats", .{h}) catch null;
+    if (getEnv("PATH")) |path_env| {
+        var it = std.mem.splitScalar(u8, path_env, ':');
+        while (it.next()) |dir| {
+            if (std.mem.endsWith(u8, dir, "/bin")) {
+                roots[2] = std.fmt.allocPrint(alloc, "{s}/../share/pzish/feats", .{dir}) catch null;
+                break;
+            }
+        }
+    }
+    for (roots) |ro| {
+        const root = ro orelse continue;
+        for ([_][]const u8{ "standard", "extra" }) |tier| {
+            const cand = std.fmt.allocPrint(alloc, "{s}/{s}/{s}/bin/{s}", .{ root, tier, name, name }) catch continue;
+            if (feat.pathExecutable(g_io, cand)) return cand;
+            alloc.free(cand);
+        }
+    }
+    // System/nix installs may put the binary directly on PATH.
+    if (getEnv("PATH")) |path_env| {
+        var it = std.mem.splitScalar(u8, path_env, ':');
+        while (it.next()) |dir| {
+            const cand = std.fmt.allocPrint(alloc, "{s}/{s}", .{ if (dir.len == 0) "." else dir, name }) catch continue;
+            if (feat.pathExecutable(g_io, cand)) return cand;
+            alloc.free(cand);
+        }
+    }
+    return null;
+}
+
 fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8, name: []const u8, args_json: []const u8) ToolOutcome {
     if (std.mem.eql(u8, name, "dispatch_team")) {
         const spec = argStr(args_json, "spec") orelse (argStr(args_json, "task") orelse dupe(args_json));
@@ -1470,8 +1532,8 @@ fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8
         const ctx = renderThreadText(home, thread_path);
         defer alloc.free(ctx);
         _ = writeFile600(ctx_path, ctx);
-        var tb: [4096]u8 = undefined;
-        const team_bin = std.fmt.bufPrint(&tb, "{s}/.zish/feats/standard/team/bin/team", .{home}) catch return .{ .result = dupe("team bin path error"), .run = dupe("") };
+        const team_bin = resolveFeatBin("team") orelse return .{ .result = dupe("team binary not found (set ZISH_FEAT_PATH)"), .run = dupe("") };
+        defer alloc.free(team_bin);
         const argv = [_][]const u8{ team_bin, "run", budget, "-c", ctx_path, spec };
         const pid = spawnDetached(&argv) orelse return .{ .result = dupe("could not launch the team"), .run = dupe("") };
         const run = std.fmt.allocPrint(alloc, "{d}", .{pid}) catch dupe("0");
@@ -1480,8 +1542,8 @@ fn execCaptainTool(home: []const u8, thread_path: []const u8, budget: []const u8
     }
     if (std.mem.eql(u8, name, "ask_human")) {
         const q = argStr(args_json, "question") orelse dupe("(no question)");
-        var ab: [4096]u8 = undefined;
-        const ask_bin = std.fmt.bufPrint(&ab, "{s}/.zish/feats/standard/ask/bin/ask", .{home}) catch return .{ .result = dupe("ask bin path error"), .run = dupe("") };
+        const ask_bin = resolveFeatBin("ask") orelse return .{ .result = dupe("ask binary not found (set ZISH_FEAT_PATH)"), .run = dupe("") };
+        defer alloc.free(ask_bin);
         var call: std.ArrayListUnmanaged([]const u8) = .empty;
         defer call.deinit(alloc);
         call.append(alloc, ask_bin) catch {};
@@ -1673,12 +1735,7 @@ fn usageOf(body: []const u8) struct { pt: i64, ct: i64 } {
 }
 
 fn hasSoloFlag(args: std.process.Args) bool {
-    var it = std.process.Args.Iterator.init(args);
-    _ = it.next();
-    while (it.next()) |a| {
-        if (std.mem.eql(u8, a, "solo")) return true;
-    }
-    return false;
+    return hasModeWord(args, "solo");
 }
 
 fn runSolo(io: std.Io, args: std.process.Args) u8 {
