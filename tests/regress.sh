@@ -1890,6 +1890,9 @@ expect "arith readonly, nounset, sparse negative subscript (#239)" 'rc=1 x=5
 same_as_bash "scalar/array conversion, a[0]+=, sparse and negative indices (#238)" \
     'a=old; a[0]=new; echo $a; a=hello; a[1]=world; echo "${a[@]}"; a=x; a+=(y); echo "${a[@]}"; a=(1 2); a=x; echo "n=${#a[@]} all=${a[*]}"; a=(x); a[0]+=y; echo "${a[0]}"; a=([2]=x [5]=y); printf "idx=<%s> " "${!a[@]}"; echo; printf "val=<%s> " "${a[@]}"; echo; a=(x); a[5]=y; echo "${a[-1]} ${!a[@]}"; unset "a[-1]"; echo "[${a[5]}]"'
 
+same_as_bash "regex ERE: large reps, captures, anchors, leftmost-longest, invalid (#246 review)" \
+    't=$(printf "a%.0s" $(seq 1 300)); [[ "$t" =~ a{300} ]] && echo r1; [[ "$t" =~ (a){300} ]] && echo r2; [[ "$t" =~ ^a+$ ]] && echo r3; [[ ab =~ (a)b ]] && echo "g1=${BASH_REMATCH[1]}"; [[ abc =~ ((a|ab))c ]] && echo "g2=${BASH_REMATCH[1]}"; [[ a =~ (^a) ]] && echo a1; [[ a =~ (a$) ]] && echo a2; [[ a =~ x|^a ]] && echo a3; [[ abc =~ (a|ab)+c ]] && echo "q1=${BASH_REMATCH[1]}"; [[ "" =~ (a?){2} ]] && echo q2; [[ b =~ (a)|(b) ]] && echo "u0=${BASH_REMATCH[0]}|u1=${BASH_REMATCH[1]}|u2=${BASH_REMATCH[2]}"; [[ ab =~ a|ab ]] && echo "ll=${BASH_REMATCH[0]}"; [[ aaa =~ a{2,1} ]]; echo $?; p="("; [[ a =~ $p ]]; echo $?; p="*a"; [[ "*a" =~ $p ]]; echo $?; p="\bfoo\b"; [[ "a foo b" =~ $p ]] && echo wb; p="\<foo\>"; [[ "a foo b" =~ $p ]] && echo wb2; [[ aaa =~ a** ]] && echo dq; [[ aaa =~ a+? ]] && echo nq'
+
 same_as_bash "test/[[ syntax, arith operands, ERE and BASH_REMATCH (#237)" \
     '[ -z "]" ]; echo $?; test "]" = "]"; echo $?; test ! a = b; echo $?; [[ 1+1 -eq 2 ]]; echo $?; [[ 010 -eq 10 ]]; echo $?; [[ 0x10 -eq 16 ]]; echo $?; [[ a =~ a|b ]]; echo $?; [[ abab =~ ^(ab)*$ ]]; echo $?; [[ aaa =~ ^a{3}$ ]]; echo $?; [[ abc =~ b(.) ]]; echo "${BASH_REMATCH[1]}"; touch f237; chmod 010 f237; [ -x f237 ]; echo $?; [ /no/such -ot /etc/passwd ]; echo $?; rm -f f237'
 

@@ -4724,7 +4724,14 @@ fn evaluateCase(shell: *Shell, node: *const ast.AstNode) !u8 {
 }
 
 pub fn evaluateTest(shell: *Shell, node: *const ast.AstNode) !u8 {
-    const result = try evaluateTestNode(shell, node);
+    const result = evaluateTestNode(shell, node) catch |err| switch (err) {
+        // Malformed regex (or invalid [[ ]] syntax) is status 2 in bash.
+        error.TestSyntax => {
+            std.debug.print("pzish: syntax error in conditional expression\n", .{});
+            return 2;
+        },
+        else => return err,
+    };
     return if (result) 0 else 1;
 }
 
@@ -4895,6 +4902,7 @@ fn evaluateTestPrimary(shell: *Shell, args: []const []const u8, op_nodes: []cons
         } else if (std.mem.eql(u8, op, "=~")) {
             const pat = try patternFromWord(shell, op_nodes[2], .regex);
             defer shell.allocator.free(pat);
+            if (!regex.valid(pat)) return error.TestSyntax;
             return matchRegexWithShell(shell, pat, left);
         } else if (std.mem.eql(u8, op, "<")) {
             return std.mem.order(u8, left, right) == .lt;
@@ -5099,13 +5107,19 @@ fn matchRegexWithShell(shell: *Shell, pattern: []const u8, text: []const u8) boo
     var caps = regex.Captures{};
     if (!regex.match(pattern, text, &caps)) return false;
     var values: [regex.MaxGroups][]const u8 = undefined;
-    var n: usize = 0;
-    while (n < regex.MaxGroups) : (n += 1) {
-        if (caps.spans[n]) |span| {
-            values[n] = text[span[0]..@min(span[1], text.len)];
-        } else break;
+    // Bash keeps slots for trailing unmatched groups as empty strings:
+    // `(a)|(b)` on `b` gives [0]=b [1]='' [2]=b (#246 review).
+    var last: usize = 0;
+    for (caps.spans, 0..) |span, idx| {
+        if (span != null) last = idx;
     }
-    if (n > 0) shell.setArray("BASH_REMATCH", values[0..n]) catch {};
+    for (0..last + 1) |idx| {
+        values[idx] = if (caps.spans[idx]) |span|
+            text[span[0]..@min(span[1], text.len)]
+        else
+            "";
+    }
+    shell.setArray("BASH_REMATCH", values[0 .. last + 1]) catch {};
     return true;
 }
 
