@@ -255,6 +255,7 @@ pub fn main(init: std.process.Init) void {
 
     // Standard bash startup options (#183).
     if (res.isSet("e")) shell_instance.opt_errexit = true;
+    if (res.isSet("E")) shell_instance.opt_errtrace = true;
     if (res.isSet("u")) shell_instance.opt_nounset = true;
     if (res.isSet("x")) shell_instance.opt_xtrace = true;
     if (res.isSet("f")) shell_instance.opt_noglob = true;
@@ -333,6 +334,7 @@ const params = [_]cli.Flag{
     .{ .short = 'l', .long = "login", .help = "Start as a login shell." },
     .{ .short = 'i', .long = "interactive", .help = "Force interactive mode even without a terminal." },
     .{ .short = 'e', .long = "errexit", .help = "Exit on simple command failure." },
+    .{ .short = 'E', .long = "errtrace", .help = "Inherit the ERR trap into functions and subshells." },
     .{ .short = 'u', .long = "nounset", .help = "Treat unset parameters as an error." },
     .{ .short = 'x', .long = "xtrace", .help = "Print commands as they execute." },
     .{ .short = 'f', .long = "noglob", .help = "Disable pathname expansion." },

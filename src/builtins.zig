@@ -2159,6 +2159,8 @@ fn setShellOption(shell: *Shell, name: []const u8, enable: bool) bool {
         shell.opt_noglob = enable;
     } else if (std.mem.eql(u8, name, "pipefail")) {
         shell.opt_pipefail = enable;
+    } else if (std.mem.eql(u8, name, "errtrace")) {
+        shell.opt_errtrace = enable;
     } else if (std.mem.eql(u8, name, "noclobber")) {
         shell.opt_noclobber = enable;
         @import("eval.zig").setNoclobber(enable);
@@ -2174,6 +2176,7 @@ fn shellOptionOn(shell: *Shell, name: []const u8) ?bool {
     if (std.mem.eql(u8, name, "xtrace")) return shell.opt_xtrace;
     if (std.mem.eql(u8, name, "noglob")) return shell.opt_noglob;
     if (std.mem.eql(u8, name, "pipefail")) return shell.opt_pipefail;
+    if (std.mem.eql(u8, name, "errtrace")) return shell.opt_errtrace;
     if (std.mem.eql(u8, name, "noclobber")) return shell.opt_noclobber;
     return null;
 }
@@ -2241,6 +2244,7 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
                 const c = arg[ci];
                 switch (c) {
                     'e' => shell.opt_errexit = enable,
+                    'E' => shell.opt_errtrace = enable,
                     'u' => shell.opt_nounset = enable,
                     'x' => shell.opt_xtrace = enable,
                     'f' => shell.opt_noglob = enable,

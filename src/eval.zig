@@ -2904,7 +2904,12 @@ pub fn evaluateList(shell: *Shell, node: *const ast.AstNode) !u8 {
         shell.last_exit_code = last_status;
         shell.consumePendingTrap();
         // ERR trap (unless suppressed like errexit).
-        if (last_status != 0 and shell.errexit_suppressed == 0 and !shell.errexit_exempt_last) {
+        // Bash only inherits the ERR trap into functions/subshells when
+        // errtrace (`set -E`) is enabled; otherwise it fires once at the
+        // failing command's own frame (#244).
+        if (last_status != 0 and shell.errexit_suppressed == 0 and !shell.errexit_exempt_last and
+            (shell.function_depth == 0 or shell.opt_errtrace))
+        {
             shell.executeTrap(.ERR);
             // The ERR trap's own status must not clobber `$?` (#172).
             shell.last_exit_code = last_status;
@@ -5048,7 +5053,7 @@ fn statPosix(path: []const u8) ?compat.posix.FileStat {
 
 /// Set a `-o NAME` shell option at startup (#183).
 pub fn setOption(shell: *Shell, name: []const u8, enable: bool) bool {
-    if (std.mem.eql(u8, name, "errexit")) shell.opt_errexit = enable else if (std.mem.eql(u8, name, "nounset")) shell.opt_nounset = enable else if (std.mem.eql(u8, name, "xtrace")) shell.opt_xtrace = enable else if (std.mem.eql(u8, name, "noglob")) shell.opt_noglob = enable else if (std.mem.eql(u8, name, "pipefail")) shell.opt_pipefail = enable else if (std.mem.eql(u8, name, "noclobber")) {
+    if (std.mem.eql(u8, name, "errtrace")) shell.opt_errtrace = enable else if (std.mem.eql(u8, name, "errexit")) shell.opt_errexit = enable else if (std.mem.eql(u8, name, "nounset")) shell.opt_nounset = enable else if (std.mem.eql(u8, name, "xtrace")) shell.opt_xtrace = enable else if (std.mem.eql(u8, name, "noglob")) shell.opt_noglob = enable else if (std.mem.eql(u8, name, "pipefail")) shell.opt_pipefail = enable else if (std.mem.eql(u8, name, "noclobber")) {
         shell.opt_noclobber = enable;
         setNoclobber(enable);
     } else return false;

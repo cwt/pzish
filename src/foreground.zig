@@ -100,7 +100,15 @@ pub const SigintGuard = struct {
             .mask = std.mem.zeroes(compat.posix.sigset_t),
             .flags = 0,
         };
-        compat.posix.sigaction(compat.posix.SIG.INT, &ignore_action, &old);
+        // Preserve a user-installed SIGINT trap; only suppress default
+        // termination around foreground waits (#244).
+        var current: compat.posix.Sigaction = undefined;
+        compat.posix.sigaction(compat.posix.SIG.INT, null, &current);
+        if (current.handler.handler == compat.posix.SIG.DFL) {
+            compat.posix.sigaction(compat.posix.SIG.INT, &ignore_action, &old);
+        } else {
+            old = current;
+        }
         return .{ .old = old };
     }
 

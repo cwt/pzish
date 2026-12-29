@@ -310,6 +310,7 @@ dir_stack: std.ArrayList([]const u8) = .empty,
 
 // shell options (set -e, -u, -x, -o pipefail, -f/noglob)
 opt_errexit: bool = false, // -e: exit on error
+opt_errtrace: bool = false, // -E: ERR trap inherited by functions/subshells
 opt_failglob: bool = false, // shopt -s failglob
 opt_globstar: bool = true, // shopt globstar (pzish enables recursive ** by default)
 opt_dotglob: bool = false, // shopt -s dotglob
@@ -961,6 +962,10 @@ pub fn optionFlags(self: *Shell, buf: *[16]u8) []const u8 {
     }
     buf[n] = 'B';
     n += 1;
+    if (self.opt_errtrace) {
+        buf[n] = 'E';
+        n += 1;
+    }
     if (self.opt_noclobber) {
         buf[n] = 'C';
         n += 1;

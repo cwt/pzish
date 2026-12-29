@@ -1856,7 +1856,17 @@ after' 0 \
     "rm -f sf231; mkfifo sf231; (sleep 0.2; printf 'echo sourced-ok\n' > sf231) & timeout 8 '$ZISH' --norc -c 'source sf231; echo after'; rm -f sf231"
 
 same_as_bash "globstar dotfiles/dirs_only, !(pat) prefix, empty brace items (#243)" \
-    'mkdir -p gt/sub; touch gt/.hid gt/a gt/sub/.h2 gt/sub/b; (cd gt; shopt -s globstar; printf "<%s>\n" **; printf "<%s>\n" **/; [[ xb == !(a)b ]]; echo $?; set -- {a,}; echo $#; set -- {,}; echo $#; echo x{,}y); rm -rf gt'
+    'rm -rf gt243; mkdir -p gt243/sub; touch gt243/.hid gt243/a gt243/sub/.h2 gt243/sub/b; (cd gt243; shopt -s globstar; printf "<%s>\n" **; printf "<%s>\n" **/; [[ xb == !(a)b ]]; echo $?; set -- {a,}; echo $#; set -- {,}; echo $#; echo x{,}y); rm -rf gt243'
+
+expect "SIGINT trap, ERR trap once per frame, set -E errtrace (#244)" 'int
+done
+E
+end
+E
+E
+end
+hBEc' 0 \
+    'trap "echo int" INT; (kill -INT $$); echo done; trap "echo E" ERR; f(){ false; }; f; echo end; set -E; f; echo end; echo $-'
 
 same_as_bash "long &&/|| and redirect chains do not hit traversal limit (#241)" \
     'p=$(python3 -c "print(\"echo a\" + \" && echo a\"*63)"); eval "$p" | wc -l; r=$(python3 -c "print(\" \".join(\">rr\"+str(i) for i in range(3,67)))"); eval "echo x $r" >/dev/null; echo "rc=$?"; rm -f rr[0-9]*'
