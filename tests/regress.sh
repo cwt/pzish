@@ -707,6 +707,16 @@ if selected "trace records the sandbox profile"; then
     else report_fail "trace records the sandbox profile" "sandbox=none" "sandbox=$got" "no attestation"; fi
 fi
 
+# `--profile workdir` must be attested as `workdir` unless extra --allow-write
+# roots were given (#251).
+if selected "trace records workdir profile accurately"; then
+    rm -f "$WORK/wd.jsonl"
+    (cd "$WORK" && ZISH_TRACE_FD=3 timeout 10 "$ZISH" --profile workdir -c 'true' >/dev/null 2>&1 3>"$WORK/wd.jsonl")
+    got=$(python3 -c "import json;print(json.load(open('$WORK/wd.jsonl')).get('sandbox','MISSING'))" 2>/dev/null)
+    if [ "$got" = "workdir" ]; then report_pass "trace records workdir profile accurately"
+    else report_fail "trace records workdir profile accurately" "sandbox=workdir" "sandbox=$got" "profile attestation"; fi
+fi
+
 # exit status and duration must be real, not placeholders
 if selected "trace exit and timing"; then
     rm -f "$WORK/t.jsonl"

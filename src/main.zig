@@ -96,6 +96,7 @@ pub fn main(init: std.process.Init) void {
             n = 1;
         }
 
+        var explicit_roots: usize = 0;
         if (res.value("allow-write")) |list| {
             // Only meaningful when something is being restricted. Silently
             // accepting it under `none` would tell a caller their write roots
@@ -129,6 +130,7 @@ pub fn main(init: std.process.Init) void {
                 }
                 roots[n] = pathz;
                 n += 1;
+                explicit_roots += 1;
             }
         }
 
@@ -147,7 +149,7 @@ pub fn main(init: std.process.Init) void {
         // apply() returned, so the label attests what the kernel accepted, not
         // merely the requested spelling (`read-only` -> `readonly`) and never
         // claims plain `readonly` when --allow-write granted extra roots.
-        trace.setSandbox(if (n > 0) "readonly+allow-write" else switch (profile) {
+        trace.setSandbox(if (explicit_roots > 0) "readonly+allow-write" else switch (profile) {
             .unrestricted => "none",
             .read_only => "readonly",
             .workdir => "workdir",
