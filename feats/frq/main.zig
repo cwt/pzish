@@ -6,10 +6,14 @@
 // Output: count<TAB>value per row, sorted by count descending.
 const std = @import("std");
 
-fn ltVal(_: void, a: []const u8, b: []const u8) bool { return std.mem.lessThan(u8, a, b); }
+fn ltVal(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
 
 const Group = struct { count: usize, value: []const u8 };
-fn ltCount(_: void, a: Group, b: Group) bool { return b.count < a.count; }
+fn ltCount(_: void, a: Group, b: Group) bool {
+    return b.count < a.count;
+}
 
 fn readAllStdin(alloc: std.mem.Allocator) ![]u8 {
     var cap: usize = 8192;
@@ -17,7 +21,10 @@ fn readAllStdin(alloc: std.mem.Allocator) ![]u8 {
     errdefer alloc.free(buf);
     var len: usize = 0;
     while (true) {
-        if (len == cap) { cap *= 2; buf = try alloc.realloc(buf, cap); }
+        if (len == cap) {
+            cap *= 2;
+            buf = try alloc.realloc(buf, cap);
+        }
         const n = try std.posix.read(0, buf[len..]);
         if (n == 0) break;
         len += n;
@@ -35,9 +42,18 @@ pub fn main(init: std.process.Init) void {
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = argv[i];
-        if (std.mem.eql(u8, a, "-n")) { i += 1; top = std.fmt.parseInt(usize, argv[i], 10) catch 0; }
-        else if (std.mem.eql(u8, a, "-w")) { i += 1; field = std.fmt.parseInt(usize, argv[i], 10) catch 0; }
-        else if (path == null) path = a;
+        if (std.mem.eql(u8, a, "-n") or std.mem.eql(u8, a, "-w")) {
+            i += 1;
+            const val = if (i < argv.len) (std.fmt.parseInt(usize, argv[i], 10) catch null) else null;
+            if (val == null) {
+                var eb: [256]u8 = undefined;
+                var ew = std.Io.File.stderr().writer(init.io, &eb);
+                ew.interface.print("frq: {s} requires a non-negative integer\n", .{a}) catch {};
+                ew.flush() catch {};
+                std.process.exit(2);
+            }
+            if (std.mem.eql(u8, a, "-n")) top = val.? else field = val.?;
+        } else if (path == null) path = a;
     }
 
     const data: []const u8 = if (path) |p|
@@ -65,7 +81,10 @@ pub fn main(init: std.process.Init) void {
             var fi: usize = 1;
             var fs = std.mem.tokenizeAny(u8, line, " \t\r");
             while (fs.next()) |t| : (fi += 1) {
-                if (fi == field) { toks.append(alloc, t) catch return; break; }
+                if (fi == field) {
+                    toks.append(alloc, t) catch return;
+                    break;
+                }
             }
         }
     } else {

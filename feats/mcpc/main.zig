@@ -177,7 +177,9 @@ pub fn main(init: std.process.Init) void {
             break;
         } else if (std.mem.eql(u8, a, "-t")) {
             i += 1;
-            timeout_s = std.fmt.parseInt(u32, argv[i], 10) catch 90;
+            timeout_s = if (i < argv.len) (std.fmt.parseInt(u32, argv[i], 10) catch 90) else 90;
+            // Clamp to a value whose millisecond conversion fits i32 for poll(2).
+            if (timeout_s > 2_000_000) timeout_s = 2_000_000;
         } else if (std.mem.eql(u8, a, "-q")) {
             quiet = true;
         } else if (tool == null) {
@@ -236,7 +238,7 @@ pub fn main(init: std.process.Init) void {
     while (answer == null) {
         const elapsed = nowMs(init.io) - start_ms;
         if (elapsed > @as(i64, timeout_s) * 1000) break;
-        const remaining: i32 = @intCast(@as(i64, timeout_s) * 1000 - elapsed);
+        const remaining: i32 = @intCast(@min(@as(i64, timeout_s) * 1000 - elapsed, std.math.maxInt(i32)));
         fds[0].revents = 0;
         const pr = std.posix.poll(&fds, remaining) catch break;
         if (pr == 0) break;

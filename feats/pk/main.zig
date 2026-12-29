@@ -16,7 +16,8 @@ fn parseRange(tok: []const u8) ?LineRange {
         const lo = if (idx == 0) null else std.fmt.parseInt(usize, tok[0..idx], 10) catch return null;
         const hs = tok[idx + 3 ..];
         const hi = if (hs.len == 0) null else std.fmt.parseInt(usize, hs, 10) catch return null;
-        return .{ .lo = lo, .hi = if (hi) |h| h + 1 else null };
+        // Exclusive upper bound saturates instead of overflowing on usize::MAX.
+        return .{ .lo = lo, .hi = if (hi) |h| std.math.add(usize, h, 1) catch std.math.maxInt(usize) else null };
     }
     if (std.mem.indexOf(u8, tok, "..")) |idx| {
         const lo = if (idx == 0) null else std.fmt.parseInt(usize, tok[0..idx], 10) catch return null;
@@ -48,12 +49,14 @@ pub fn main(init: std.process.Init) void {
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = argv[i];
-        if (std.mem.eql(u8, a, "-n")) {
+        if (std.mem.eql(u8, a, "-n") or std.mem.eql(u8, a, "-t")) {
             i += 1;
-            n = std.fmt.parseInt(usize, argv[i], 10) catch { std.process.exit(2); };
-        } else if (std.mem.eql(u8, a, "-t")) {
-            i += 1;
-            tail_count = std.fmt.parseInt(usize, argv[i], 10) catch { std.process.exit(2); };
+            const val = if (i < argv.len) (std.fmt.parseInt(usize, argv[i], 10) catch null) else null;
+            if (val == null) {
+                printUsage(init.io);
+                std.process.exit(2);
+            }
+            if (std.mem.eql(u8, a, "-n")) n = val.? else tail_count = val.?;
         } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
             printUsage(init.io);
             std.process.exit(0);

@@ -29,7 +29,10 @@ fn readAllStdin(alloc: std.mem.Allocator) ![]u8 {
     errdefer alloc.free(buf);
     var len: usize = 0;
     while (true) {
-        if (len == cap) { cap *= 2; buf = try alloc.realloc(buf, cap); }
+        if (len == cap) {
+            cap *= 2;
+            buf = try alloc.realloc(buf, cap);
+        }
         const n = try std.posix.read(0, buf[len..]);
         if (n == 0) break;
         len += n;
@@ -45,8 +48,17 @@ pub fn main(init: std.process.Init) void {
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = argv[i];
-        if (std.mem.eql(u8, a, "-k")) { i += 1; key = argv[i]; }
-        else if (path == null) path = a;
+        if (std.mem.eql(u8, a, "-k")) {
+            i += 1;
+            if (i >= argv.len) {
+                var eb: [256]u8 = undefined;
+                var ew = std.Io.File.stderr().writer(init.io, &eb);
+                ew.interface.writeAll("jls: -k requires a key\n") catch {};
+                ew.flush() catch {};
+                std.process.exit(2);
+            }
+            key = argv[i];
+        } else if (path == null) path = a;
     }
 
     const data: []const u8 = if (path) |p|
