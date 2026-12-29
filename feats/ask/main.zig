@@ -65,7 +65,7 @@ fn interrupted() bool {
 }
 
 fn onSignal(sig: std.posix.SIG) callconv(.c) void {
-    interrupted_by.store(@backingInt(sig), .release);
+    interrupted_by.store(@intFromEnum(sig), .release);
 }
 
 /// SIGINT/SIGTERM only set a flag: sleep returns early, the poll loop sees

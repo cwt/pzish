@@ -159,6 +159,11 @@ pub const Lexer = struct {
     // Quote state inside a $(...) body, so a quoted ( or ) is not counted.
     sub_quote: u8 = 0,
     sub_esc: bool = false,
+    // Grammar-aware case-pattern tracking inside a $(...) / <(...) body (#242).
+    subst_case_depth: u32 = 0,
+    subst_case_state: enum { none, await_in, pattern, body } = .none,
+    subst_word: [8]u8 = undefined,
+    subst_word_len: usize = 0,
     // Brace-expansion depth of the word around the current ${...}.
     outer_brace_depth: u32 = 0,
     buf_len: usize,
@@ -204,10 +209,54 @@ pub const Lexer = struct {
     /// Track quoting inside a $(...) body. Returns true when `ch` is quoted
     /// (or is a quote/escape character), so the caller must not count it as
     /// a parenthesis: `$(echo "(")` was an UnterminatedExpansion.
+    fn resetSubstScanner(self: *Self) void {
+        self.sub_quote = 0;
+        self.sub_esc = false;
+        self.subst_case_depth = 0;
+        self.subst_case_state = .none;
+        self.subst_word_len = 0;
+    }
+
+    fn flushSubstWord(self: *Self) void {
+        if (self.subst_word_len == 0) return;
+        const w = self.subst_word[0..self.subst_word_len];
+        if (std.mem.eql(u8, w, "case")) {
+            self.subst_case_depth += 1;
+            self.subst_case_state = .await_in;
+        } else if (std.mem.eql(u8, w, "in") and self.subst_case_state == .await_in) {
+            self.subst_case_state = .pattern;
+        } else if (std.mem.eql(u8, w, "esac") and self.subst_case_depth > 0) {
+            self.subst_case_depth -= 1;
+            self.subst_case_state = if (self.subst_case_depth > 0) .pattern else .none;
+        }
+        self.subst_word_len = 0;
+    }
+
     fn parenBodyQuoted(self: *Self, ch: u8) bool {
         if (self.sub_esc) {
             self.sub_esc = false;
             return true;
+        }
+        if (self.sub_quote == 0) {
+            // Track case/in/esac so `case x in x) ...` pattern ')' is not
+            // mistaken for the closing ')' of the substitution (#242).
+            if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or ch == '_') {
+                if (self.subst_word_len < self.subst_word.len) {
+                    self.subst_word[self.subst_word_len] = ch;
+                    self.subst_word_len += 1;
+                } else {
+                    self.subst_word_len = 0;
+                }
+                return false;
+            }
+            self.flushSubstWord();
+            if (ch == ')' and self.subst_case_state == .pattern) {
+                self.subst_case_state = .body;
+                return true;
+            }
+            if (ch == ';' and self.subst_case_depth > 0) {
+                self.subst_case_state = .pattern;
+            }
         }
         switch (self.sub_quote) {
             0 => switch (ch) {
@@ -361,8 +410,7 @@ pub const Lexer = struct {
         _ = self.advance(); // skip opening (
         self.use_buf = true;
         var depth: u32 = 1;
-        self.sub_quote = 0;
-        self.sub_esc = false;
+        self.resetSubstScanner();
 
         while (depth > 0) {
             const ch = self.peek() orelse break;
@@ -508,9 +556,16 @@ pub const Lexer = struct {
         _ = self.advance(); // second (
         self.use_buf = true;
         self.buf_len = 0;
+        self.sub_quote = 0;
+        self.sub_esc = false;
         var depth: i32 = 0;
         while (true) {
             const cc = self.peek() orelse return error.UnterminatedExpansion;
+            if (self.parenBodyQuoted(cc)) {
+                self.bufAppend(cc);
+                _ = self.advance();
+                continue;
+            }
             if (cc == '(') {
                 depth += 1;
                 self.bufAppend('(');
@@ -1142,14 +1197,15 @@ pub const Lexer = struct {
                             // brace-expansion depth ({${x},c}, {"${x}",c}) to restore.
                             self.outer_brace_depth = self.brace_depth;
                             self.brace_depth = 1;
+                            self.sub_quote = 0;
+                            self.sub_esc = false;
                             self.state = .dq_dollar_brace;
                             _ = self.advance();
                         },
                         '(' => {
                             self.bufAppend('(');
                             self.paren_depth = 1;
-                            self.sub_quote = 0;
-                            self.sub_esc = false;
+                            self.resetSubstScanner();
                             self.state = .dq_dollar_paren;
                             _ = self.advance();
                         },
@@ -1184,6 +1240,10 @@ pub const Lexer = struct {
                     if (c == null) return error.UnterminatedExpansion;
                     const ch = c.?;
                     self.bufAppend(ch);
+                    if (self.parenBodyQuoted(ch)) {
+                        _ = self.advance();
+                        continue;
+                    }
                     if (ch == '{') self.brace_depth += 1;
                     if (ch == '}') {
                         self.brace_depth -= 1;
@@ -1241,6 +1301,8 @@ pub const Lexer = struct {
                             // brace-expansion depth ({${x},c}, {"${x}",c}) to restore.
                             self.outer_brace_depth = self.brace_depth;
                             self.brace_depth = 1;
+                            self.sub_quote = 0;
+                            self.sub_esc = false;
                             self.state = .dollar_brace;
                             _ = self.advance();
                         },
@@ -1253,8 +1315,7 @@ pub const Lexer = struct {
                                 self.state = .dollar_dparen;
                             } else {
                                 self.paren_depth = 1;
-                                self.sub_quote = 0;
-                                self.sub_esc = false;
+                                self.resetSubstScanner();
                                 self.state = .dollar_paren;
                             }
                             _ = self.advance();
@@ -1309,6 +1370,10 @@ pub const Lexer = struct {
                     if (c == null) return error.UnterminatedExpansion;
                     const ch = c.?;
                     self.bufAppend(ch);
+                    if (self.parenBodyQuoted(ch)) {
+                        _ = self.advance();
+                        continue;
+                    }
                     if (ch == '{') self.brace_depth += 1;
                     if (ch == '}') {
                         self.brace_depth -= 1;
@@ -1628,6 +1693,14 @@ pub const Lexer = struct {
                         }
                         continue;
                     }
+                    if (tc == '$' and self.peekN(1) == @as(u8, '(')) {
+                        self.copyRhsDollarParen();
+                        continue;
+                    }
+                    if (tc == '`') {
+                        self.copyRhsBacktick();
+                        continue;
+                    }
                     if (tc == '$' and self.peekN(1) == @as(u8, '\'')) {
                         if (!self.use_buf) self.switchToBuf();
                         self.bufAppend(QUOTE_BEGIN);
@@ -1743,6 +1816,62 @@ pub const Lexer = struct {
         }
     }
 
+    /// Copy a `$(...)` expansion verbatim inside [[ RHS, respecting nested
+    /// quotes/parens so spaces and ')' inside it never terminate the RHS (#242).
+    fn copyRhsDollarParen(self: *Self) void {
+        if (!self.use_buf) self.switchToBuf();
+        self.bufAppend('$');
+        _ = self.advance();
+        self.bufAppend('(');
+        _ = self.advance();
+        var depth: u32 = 1;
+        var quote: u8 = 0;
+        var esc = false;
+        while (self.peek()) |ch| {
+            self.bufAppend(ch);
+            _ = self.advance();
+            if (esc) {
+                esc = false;
+                continue;
+            }
+            if (quote != 0) {
+                if (quote == '"' and ch == '\\') esc = true else if (ch == quote) quote = 0;
+                continue;
+            }
+            switch (ch) {
+                '\\' => esc = true,
+                '\'', '"' => quote = ch,
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if (depth == 0) break;
+                },
+                else => {},
+            }
+        }
+    }
+
+    /// Copy a backtick expansion verbatim inside [[ RHS (#242).
+    fn copyRhsBacktick(self: *Self) void {
+        if (!self.use_buf) self.switchToBuf();
+        self.bufAppend('`');
+        _ = self.advance();
+        var esc = false;
+        while (self.peek()) |ch| {
+            self.bufAppend(ch);
+            _ = self.advance();
+            if (esc) {
+                esc = false;
+                continue;
+            }
+            if (ch == '\\') {
+                esc = true;
+                continue;
+            }
+            if (ch == '`') break;
+        }
+    }
+
     fn switchToBuf(self: *Self) void {
         if (!self.use_buf) {
             // Copy the token accumulated so far into the buffer, which init
@@ -1785,12 +1914,10 @@ pub const Lexer = struct {
                     depth -= 1;
                     if (depth == 0 and has_comma_or_range) return true;
                 },
-                ',' => {
-                    if (depth == 1) has_comma_or_range = true;
-                },
+                ',' => has_comma_or_range = true,
                 '.' => {
-                    // Check for .. range pattern
-                    if (depth == 1 and i + 1 < self.input.len and self.input[i + 1] == '.') {
+                    // Check for .. range pattern at any nesting depth (#242).
+                    if (i + 1 < self.input.len and self.input[i + 1] == '.') {
                         has_comma_or_range = true;
                     }
                 },

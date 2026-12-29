@@ -50,7 +50,7 @@ fn appendPositionalParams(sh: *Shell, result: *std.ArrayList(u8), which: u8) !vo
 /// Index just past the closing backtick of a backtick substitution starting at
 /// `at`. In bash, single quotes inside backticks do NOT protect backticks; only
 /// '\' (before $, `, \, ") escapes them.
-fn backtickEnd(text: []const u8, at: usize) usize {
+pub fn backtickEnd(text: []const u8, at: usize) usize {
     var j = at + 1;
     while (j < text.len) : (j += 1) {
         const c = text[j];
@@ -87,7 +87,8 @@ fn unescapeBacktickBody(allocator: std.mem.Allocator, body: []const u8) ![]u8 {
 }
 
 /// Index just past the expansion that starts with '$' (or '`') at `at`.
-/// Balanced over nested ${...}, $(...), quotes and backslashes.
+/// Balanced over nested ${...}, $(...), quotes, backslashes and case patterns
+/// (`$(case x in x) ... esac)`) (#242).
 pub fn expansionEnd(text: []const u8, at: usize) usize {
     if (text[at] == '`') return backtickEnd(text, at);
     if (at + 1 >= text.len) return at + 1;
@@ -95,29 +96,63 @@ pub fn expansionEnd(text: []const u8, at: usize) usize {
     if (open == '{' or open == '(') {
         const close: u8 = if (open == '{') '}' else ')';
         var depth: usize = 1;
+        var quote: u8 = 0;
+        var esc = false;
+        // Grammar-aware case-pattern state for $(...) so `x)` inside
+        // `case ... in x) ... esac` does not close the substitution.
+        var case_depth: usize = 0;
+        var case_state: u8 = 0; // 0 none, 1 await_in, 2 pattern, 3 body
+        var wbuf: [8]u8 = undefined;
+        var wlen: usize = 0;
         var j = at + 2;
         while (j < text.len) : (j += 1) {
-            switch (text[j]) {
-                '\\' => j += 1,
-                '\'' => {
-                    // single quotes are literal-to-the-next-quote in both forms
-                    if (std.mem.indexOfScalarPos(u8, text, j + 1, '\'')) |q| j = q;
-                },
-                '"' => {
-                    var k = j + 1;
-                    while (k < text.len and text[k] != '"') : (k += 1) {
-                        if (text[k] == '\\') k += 1;
+            const ch = text[j];
+            if (esc) {
+                esc = false;
+                continue;
+            }
+            if (quote != 0) {
+                if (quote == '"' and ch == '\\') esc = true else if (ch == quote) quote = 0;
+                continue;
+            }
+            switch (ch) {
+                '\\' => esc = true,
+                '\'', '"' => quote = ch,
+                '`' => j = backtickEnd(text, j) - 1,
+                else => {},
+            }
+            if (quote != 0 or esc or ch == '\\' or ch == '\'' or ch == '"' or ch == '`') continue;
+            if (open == '(') {
+                if (std.ascii.isAlphanumeric(ch) or ch == '_') {
+                    if (wlen < wbuf.len) {
+                        wbuf[wlen] = ch;
+                        wlen += 1;
+                    } else wlen = 0;
+                    continue;
+                }
+                if (wlen > 0) {
+                    const w = wbuf[0..wlen];
+                    if (std.mem.eql(u8, w, "case")) {
+                        case_depth += 1;
+                        case_state = 1;
+                    } else if (std.mem.eql(u8, w, "in") and case_state == 1) {
+                        case_state = 2;
+                    } else if (std.mem.eql(u8, w, "esac") and case_depth > 0) {
+                        case_depth -= 1;
+                        case_state = if (case_depth > 0) 2 else 0;
                     }
-                    j = @min(k, text.len - 1);
-                },
-                '`' => j = expansionEnd(text, j) - 1,
-                else => |ch| {
-                    if (ch == open) depth += 1;
-                    if (ch == close) {
-                        depth -= 1;
-                        if (depth == 0) return j + 1;
-                    }
-                },
+                    wlen = 0;
+                }
+                if (ch == ')' and case_state == 2) {
+                    case_state = 3;
+                    continue;
+                }
+                if (ch == ';' and case_depth > 0) case_state = 2;
+            }
+            if (ch == open) depth += 1;
+            if (ch == close) {
+                depth -= 1;
+                if (depth == 0) return j + 1;
             }
         }
         return text.len;

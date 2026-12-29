@@ -448,7 +448,7 @@ pub const Parser = struct {
                     try self.nextToken();
                 },
                 // reserved words can be used as arguments (e.g., "echo done", "echo {", "echo }")
-                .Done, .Fi, .Else, .Elif, .Then, .Do, .In, .For, .Select, .While, .Until, .If, .Case, .Esac, .Function, .LeftBrace, .RightBrace => {
+                .Done, .Fi, .Else, .Elif, .Then, .Do, .In, .For, .Select, .While, .Until, .If, .Case, .Esac, .Function, .LeftBrace, .RightBrace, .TestOpen, .TestClose => {
                     if (words.items.len > 0) {
                         // treat keyword as word when it's an argument
                         const token = self.current_token;
@@ -560,7 +560,7 @@ pub const Parser = struct {
         const target = if (std.mem.eql(u8, redirect_type, "2>&1") or std.mem.eql(u8, redirect_type, ">&2"))
             try self.builder.createword("", line, column)
         else
-            try self.parseword(); // filename or fd
+            try self.parseWordAllowingKeyword(); // filename or fd (keywords allowed as names)
 
         return .{ .op = redirect_type, .target = target, .line = line, .column = column };
     }
@@ -578,9 +578,14 @@ pub const Parser = struct {
     /// In word positions (`for x in ...`, `case ... in`, `[[ ... ]]`), shell
     /// keywords are ordinary words (bash) (#179).
     fn parseWordOrKeyword(self: *Self) parsererror!*const ast.AstNode {
+        return self.parseWordAllowingKeyword();
+    }
+
+    /// Reserved words are ordinary words in argument / redirection-target /
+    /// for-item / case-item / [[ ]] positions (bash) (#242).
+    fn parseWordAllowingKeyword(self: *Self) parsererror!*const ast.AstNode {
         switch (self.current_token.ty) {
-            .Word, .String, .DoubleQuotedString, .ParameterExpansion, .CommandSubstitution, .ProcessSubstIn, .ProcessSubstOut => return self.parseword(),
-            .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In, .Select, .Case, .Esac, .Function => {
+            .If, .Then, .Else, .Elif, .Fi, .For, .While, .Until, .Do, .Done, .In, .Select, .Case, .Esac, .Function, .LeftBrace, .RightBrace, .TestOpen, .TestClose => {
                 const tok = self.current_token;
                 const node = try self.builder.createword(tok.value, tok.line, tok.column);
                 try self.nextToken();

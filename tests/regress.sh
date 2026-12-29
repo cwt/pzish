@@ -1904,6 +1904,9 @@ dq
 nq' 0 \
     'p="\bfoo\b"; [[ "a foo b" =~ $p ]] && echo wb; p="\<foo\>"; [[ "a foo b" =~ $p ]] && echo wb2; [[ aaa =~ a** ]] && echo dq; [[ aaa =~ a+? ]] && echo nq'
 
+same_as_bash "lexer/parser: quote/case-aware substitutions, braces, [[ RHS, keywords (#242)" \
+    '(( x = $(printf 5; true $'"'"' '"'"') )); echo x=$x; echo $(( $(printf 5; true $'"'"' '"'"') + 1 )); echo $(case x in x) echo hi;; esac); cat <(case x in x) echo hi;; esac); [[ abc == $(echo abc) ]] && echo yes; [[ abc == `echo abc` ]] && echo yes; echo {a{b,c}}; echo ${x:-"}"} ; a\\=b; echo rc=$?; echo "a=$a"; echo hi > if; cat if; rm -f if; echo [[ ]] { }'
+
 expect "CLI -s, -n diagnostics, bare -, -v, --rcfile, --noprofile (#249)" '1=foo
 DASH
 n_rc=2

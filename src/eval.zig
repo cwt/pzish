@@ -3562,12 +3562,55 @@ fn rethrowLoopAction(action: LoopAction) !void {
 pub fn evaluateArithCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
     var result: i64 = 0;
     var any = false;
-    var it = std.mem.splitScalar(u8, node.value, ';');
-    while (it.next()) |part| {
-        const e = std.mem.trim(u8, part, " \t");
-        if (e.len == 0) continue;
-        any = true;
-        result = arith.evaluateArithSource(shell, e) catch return 1;
+    // Split on unquoted top-level ';' only: a `$(...)` inside the expression
+    // may itself contain semicolons (#242).
+    const src = node.value;
+    var start: usize = 0;
+    var i: usize = 0;
+    var quote: u8 = 0;
+    var esc = false;
+    while (i <= src.len) {
+        const at_end = i == src.len;
+        const ch: u8 = if (at_end) ';' else src[i];
+        if (!at_end) {
+            if (esc) {
+                esc = false;
+                i += 1;
+                continue;
+            }
+            if (quote != 0) {
+                if (quote == '"' and ch == '\\') esc = true else if (ch == quote) quote = 0;
+                i += 1;
+                continue;
+            }
+            if (ch == '\\') {
+                esc = true;
+                i += 1;
+                continue;
+            }
+            if (ch == '\'' or ch == '"') {
+                quote = ch;
+                i += 1;
+                continue;
+            }
+            if (ch == '$' and i + 1 < src.len and (src[i + 1] == '(' or src[i + 1] == '{')) {
+                i = expand_mod.expansionEnd(src, i);
+                continue;
+            }
+            if (ch == '`') {
+                i = expand_mod.backtickEnd(src, i);
+                continue;
+            }
+        }
+        if (ch == ';') {
+            const e = std.mem.trim(u8, src[start..i], " \t");
+            if (e.len > 0) {
+                any = true;
+                result = arith.evaluateArithSource(shell, e) catch return 1;
+            }
+            start = i + 1;
+        }
+        i += 1;
     }
     if (!any) return 1;
     return if (result != 0) 0 else 1;

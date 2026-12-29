@@ -242,8 +242,8 @@ fn runAll(io: std.Io, alloc: std.mem.Allocator, template: []const []const u8, it
             const w = std.os.linux;
             var reaped_any = false;
             while (true) {
-                var status: i32 = 0;
-                const rc: isize = @bitCast(w.waitpid(-1, &status, w.W.NOHANG));
+                var status: u32 = 0;
+                const rc: isize = @bitCast(w.waitpid(-1, @ptrCast(&status), w.W.NOHANG));
                 if (rc <= 0) break;
                 const pid: std.posix.pid_t = @intCast(rc);
                 var idx: usize = 0;
