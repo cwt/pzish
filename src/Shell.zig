@@ -750,15 +750,14 @@ pub fn lookupCommand(self: *Shell, cmd_name: []const u8) ?[]const u8 {
         self.syncPathCache();
         if (self.path_cache.get(cmd_name)) |cached| {
             const cached_path = cached.path;
-            // verify file still exists and is executable
-            const file = if (std.fs.path.isAbsolute(cached_path))
-                std.Io.Dir.openFileAbsolute(compat.io(), cached_path, .{})
-            else
-                std.Io.Dir.cwd().openFile(compat.io(), cached_path, .{});
-            if (file) |f| {
-                f.close(compat.io());
-                return cached_path;
-            } else |_| {
+            // One stat syscall per hit instead of open+fstat+close (#257);
+            // also honour the execute bit and reject directories/symlinks.
+            var pz: [std.fs.max_path_bytes:0]u8 = undefined;
+            const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{cached_path}, 0) catch return null;
+            if (compat.posix.statPath(pathz, true)) |st| {
+                if (st.mode & 0o170000 == 0o100000 and st.mode & 0o111 != 0) return cached_path;
+            }
+            {
                 // file no longer exists, remove from cache
                 if (self.path_cache.fetchRemove(cmd_name)) |kv| {
                     self.allocator.free(kv.key);
@@ -818,18 +817,11 @@ fn searchPath(self: *Shell, cmd_name: []const u8) ?[]const u8 {
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
         const full_path = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ search_dir, cmd_name }) catch continue;
 
-        // check if file exists and is executable
-        const file = (if (std.fs.path.isAbsolute(full_path))
-            std.Io.Dir.openFileAbsolute(compat.io(), full_path, .{})
-        else
-            std.Io.Dir.cwd().openFile(compat.io(), full_path, .{})) catch continue;
-        const stat = file.stat(compat.io()) catch {
-            file.close(compat.io());
-            continue;
-        };
-        file.close(compat.io());
-        // check execute bit
-        if ((stat.permissions.toMode() & 0o111) == 0) continue;
+        // check if file exists, is a regular file and is executable
+        var pathz: [std.fs.max_path_bytes:0]u8 = undefined;
+        const fullz = std.fmt.bufPrintSentinel(&pathz, "{s}", .{full_path}, 0) catch continue;
+        const st = compat.posix.statPath(fullz, true) orelse continue;
+        if (st.mode & 0o170000 != 0o100000 or st.mode & 0o111 == 0) continue;
 
         // found it - cache and return
         const key_copy = self.allocator.dupe(u8, cmd_name) catch return null;

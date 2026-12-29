@@ -2247,17 +2247,22 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
     var last_status: u8 = 0;
     var pipefail_status: u8 = 0; // first non-zero status for pipefail
 
-    // Per-stage statuses for $PIPESTATUS and stopped-job bookkeeping.
-    const pstat_bufs = try shell.allocator.alloc([4]u8, num_commands);
-    defer shell.allocator.free(pstat_bufs);
-    const pstat_vals = try shell.allocator.alloc([]const u8, num_commands);
-    defer shell.allocator.free(pstat_vals);
-    const stage_stopped = try shell.allocator.alloc(bool, num_commands);
-    defer shell.allocator.free(stage_stopped);
-    @memset(stage_stopped, false);
-    const stage_status = try shell.allocator.alloc(u32, num_commands);
-    defer shell.allocator.free(stage_status);
-    @memset(stage_status, 0);
+    // Per-stage statuses for $PIPESTATUS and stopped-job bookkeeping;
+    // stack buffers for small pipelines like pids/pipes above (#257).
+    var stack_stat_bufs: [8][4]u8 = undefined;
+    var stack_stat_vals: [8][]const u8 = undefined;
+    var stack_stopped: [8]bool = @splat(false);
+    var stack_status: [8]u32 = @splat(0);
+    const pstat_bufs = if (num_commands <= 8) stack_stat_bufs[0..num_commands] else try shell.allocator.alloc([4]u8, num_commands);
+    defer if (num_commands > 8) shell.allocator.free(pstat_bufs);
+    const pstat_vals = if (num_commands <= 8) stack_stat_vals[0..num_commands] else try shell.allocator.alloc([]const u8, num_commands);
+    defer if (num_commands > 8) shell.allocator.free(pstat_vals);
+    const stage_stopped = if (num_commands <= 8) stack_stopped[0..num_commands] else try shell.allocator.alloc(bool, num_commands);
+    defer if (num_commands > 8) shell.allocator.free(stage_stopped);
+    if (num_commands > 8) @memset(stage_stopped, false);
+    const stage_status = if (num_commands <= 8) stack_status[0..num_commands] else try shell.allocator.alloc(u32, num_commands);
+    defer if (num_commands > 8) shell.allocator.free(stage_status);
+    if (num_commands > 8) @memset(stage_status, 0);
     var any_stopped = false;
 
     for (pids, 0..) |pid, idx| {

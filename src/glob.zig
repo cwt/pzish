@@ -762,7 +762,15 @@ pub const IfsSplitter = struct {
 /// Match a shell glob against `text`. Standard globs run in O(|pattern| * |text|)
 /// using iterative star backtracking (no recursion, no exponential blowup on `*a*a*...`);
 /// extglob groups (`?(...)`, `*(...)`, `+(...)`, `@(...)`, `!(...)`) recurse via `matchExtGlob`.
-const MemoEntry = struct { key: u64 = 0, value: bool = false, gen: u32 = 0 };
+const MemoEntry = struct {
+    key: u64 = 0,
+    pat: []const u8 = "",
+    txt: []const u8 = "",
+    depth: usize = 0,
+    nocase: bool = false,
+    value: bool = false,
+    gen: u32 = 0,
+};
 var memo_table: [4096]MemoEntry = undefined;
 var memo_gen: u32 = 0;
 
@@ -803,9 +811,21 @@ fn matchGlobDepth(pattern: []const u8, text: []const u8, depth: usize, nocase: b
     // stays polynomial instead of exponential (#185).
     const key = memoKey(pattern, text, depth, nocase);
     const slot = &memo_table[@intCast(key % memo_table.len)];
-    if (slot.gen == memo_gen and slot.key == key) return slot.value;
+    // Verify the actual key components, not just the 64-bit hash, so a hash
+    // collision can never produce a false glob match (#257).
+    if (slot.gen == memo_gen and slot.key == key and slot.depth == depth and
+        slot.nocase == nocase and std.mem.eql(u8, slot.pat, pattern) and
+        std.mem.eql(u8, slot.txt, text)) return slot.value;
     const result = matchGlobDepthImpl(pattern, text, depth, nocase);
-    slot.* = .{ .key = key, .value = result, .gen = memo_gen };
+    slot.* = .{
+        .key = key,
+        .pat = pattern,
+        .txt = text,
+        .depth = depth,
+        .nocase = nocase,
+        .value = result,
+        .gen = memo_gen,
+    };
     return result;
 }
 

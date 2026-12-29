@@ -248,7 +248,9 @@ pub const LogWriter = struct {
         while (written < record.len) {
             written += try compat.posix.write(fd, record[written..]);
         }
-        compat.posix.fsync(fd); // durability
+        // No per-command fsync: interactive history is a best-effort UI log,
+        // and syncing on every prompt adds measurable latency (#257). The
+        // O_APPEND write is atomic; the OS flushes the page cache on its own.
 
         // increment sequence
         self.sequence += 1;
