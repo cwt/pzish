@@ -237,7 +237,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_exe_tests.step);
     test_step.dependOn(&run_fuzz_tests.step);
     test_step.dependOn(&run_feat_lib_tests.step);
-    // The feats' own unit tests live here too: they were two hand-written lines
-    // in the Makefile, which is why only two of the original sixteen feats had any (all 19 feats now run here).
+    // Selected feats' own unit tests live here by default; pass `-Dfeats=all`
+    // to build and test all 19 feats.
     test_step.dependOn(test_feats);
 }

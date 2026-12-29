@@ -17,8 +17,10 @@
 //! it keeps scanning for flags. That also makes positionals a contiguous tail
 //! of argv, which is why no copying is needed.
 //!
-//! Supported forms: `-v`, `--verbose`, `-d VALUE`, `--file VALUE`,
-//! `--file=VALUE`, and `--` to force the rest to be positional.
+//! Supported forms: `-c`, `-s`, `-n`, `-i`, `-l`, `-e`, `-E`, `-u`, `-x`,
+//! `-f`, `-C`, `-o NAME`, `-v`, `-d FILE`, `--rcfile FILE`, `--noprofile`,
+//! `--norc`, `--profile NAME`, `--allow-write PATHS`, `--json`, `--version`,
+//! `-h`/`--help`, and `--` to force the rest to be positional.
 //! Clustered short flags (`-lc`) are accepted when every letter but the last
 //! is boolean; the last may take a value (`-ld FILE`). `bash -lc` is how many
 //! tools invoke a shell, so a shell must take it.

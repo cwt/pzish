@@ -29,9 +29,8 @@ pub fn main(init: std.process.Init) void {
         std.debug.print("pzish: cannot read arguments\n", .{});
         std.process.exit(1);
     };
-    // Free argv on every return path (--help, --version). 0.16.0 and 0.17.x
-    // Debug reach the checked allocator's exit leak report; 0.17.x ReleaseSafe
-    // uses smp_allocator and has no leak check.
+    // Free argv on the paths that return normally (e.g. --help, --version);
+    // std.process.exit on execution paths skips defers by design.
     defer allocator.free(argv);
 
     var bad_arg: ?[]const u8 = null;

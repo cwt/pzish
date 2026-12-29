@@ -2158,17 +2158,9 @@ fn shellOptionOn(shell: *Shell, name: []const u8) ?bool {
 }
 
 fn setPositionalsFrom(shell: *Shell, args: []const []const u8) !void {
-    // Shared owner clears $1..$# using the previous count, avoiding stale
-    // ${100}+ left behind by `set --` shrinking the argument list (#202).
-    @import("eval.zig").clearPositionals(shell);
-    for (args, 1..) |arg, idx| {
-        var num_buf: [16]u8 = undefined;
-        const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{idx}) catch continue;
-        try setVar(shell, num_str, arg);
-    }
-    var count_buf: [16]u8 = undefined;
-    const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{args.len}) catch "0";
-    try setVar(shell, "#", count_str);
+    // Single positional owner in eval.zig clears stale ${100}+ left behind by
+    // `set --` shrinking the argument list (#202, #255).
+    try @import("eval.zig").installPositionals(shell, args);
 }
 
 fn set(shell: *Shell, args: []const []const u8) !u8 {

@@ -983,22 +983,11 @@ pub fn optionFlags(self: *Shell, buf: *[16]u8) []const u8 {
 /// excluded. `-c`, a script file and the POSIX ENOEXEC fallback all bind
 /// through here, so no form can drift on what $0 or $# means.
 pub fn setPositionals(self: *Shell, name: ?[]const u8, args: []const []const u8) void {
-    // Route through setShellVar so replacing an existing positional frees its
-    // old value instead of leaking it (#152).
-    const put = struct {
-        fn walk(shell: *Shell, key: []const u8, value: []const u8) void {
-            eval.setShellVar(shell, key, value) catch {};
-        }
-    }.walk;
-
-    var kbuf: [16]u8 = undefined;
-    if (name) |n| put(self, "0", n);
-    for (args, 1..) |arg, i| {
-        const key = std.fmt.bufPrint(&kbuf, "{d}", .{i}) catch continue;
-        put(self, key, arg);
-    }
-    const count = std.fmt.bufPrint(&kbuf, "{d}", .{args.len}) catch return;
-    put(self, "#", count);
+    // Delegate to eval's single positional owner: clears stale higher $N and
+    // frees replaced values (#152, #202, #255).
+    eval.clearPositionals(self);
+    if (name) |n| eval.setShellVar(self, "0", n) catch {};
+    eval.setPositionals(self, args) catch {};
 }
 
 /// Run a script file the way `pzish <script> <args>` does: bind $0/$1.., read

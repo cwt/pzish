@@ -5685,8 +5685,8 @@ pub fn clearPositionals(shell: *Shell) void {
     }
 }
 
-// Set $1..$n and $# from a slice of arguments.
-fn setPositionals(shell: *Shell, args: []const []const u8) !void {
+// Single owner for $1..$n and $# from a slice of arguments.
+pub fn setPositionals(shell: *Shell, args: []const []const u8) !void {
     for (args, 1..) |arg, i| {
         var nb: [16]u8 = undefined;
         const ns = std.fmt.bufPrint(&nb, "{d}", .{i}) catch continue;
