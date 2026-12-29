@@ -139,12 +139,18 @@ pub fn err(io: std.Io, bytes: []const u8) bool {
     return true;
 }
 
-/// `out` with formatting, into a stack buffer. Terse output is the norm, so a
-/// fixed buffer is the right shape; anything longer should be assembled by the
-/// caller.
+/// `out` with formatting, into a stack buffer. Terse output is the norm;
+/// callers that can exceed 4 KiB should use printAlloc instead.
 pub fn print(io: std.Io, comptime fmt: []const u8, args: anytype) bool {
     var buf: [4096]u8 = undefined;
     const s = std.fmt.bufPrint(&buf, fmt, args) catch return false;
+    return out(io, s);
+}
+
+/// `out` with formatting for arbitrarily large lines (e.g. an 8 KiB bus text).
+pub fn printAlloc(alloc: std.mem.Allocator, io: std.Io, comptime fmt: []const u8, args: anytype) bool {
+    const s = std.fmt.allocPrint(alloc, fmt, args) catch return false;
+    defer alloc.free(s);
     return out(io, s);
 }
 

@@ -265,7 +265,7 @@ fn cmdPub(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator, io:
 
 /// Names in one channel, sorted. Directive order is not chronological, and a
 /// reader's cursor is only meaningful in time order.
-fn listChannel(arena: std.mem.Allocator, io: std.Io, cdir: []const u8) ?std.ArrayListUnmanaged([]const u8) {
+fn listChannel(arena: std.mem.Allocator, io: std.Io, cdir: []const u8, after: ?[]const u8) ?std.ArrayListUnmanaged([]const u8) {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
     var dir = std.Io.Dir.cwd().openDir(io, cdir, .{ .iterate = true }) catch return out; // no channel yet
     defer dir.close(io);
@@ -273,6 +273,8 @@ fn listChannel(arena: std.mem.Allocator, io: std.Io, cdir: []const u8) ?std.Arra
     while (it.next(io) catch null) |entry| {
         if (entry.kind != .file) continue;
         if (entry.name.len == 0 or entry.name[0] == '.') continue;
+        // Names sort chronologically: skip older entries before allocating.
+        if (after) |c| if (std.mem.order(u8, entry.name, c) != .gt) continue;
         const copy = arena.dupe(u8, entry.name) catch return out;
         out.append(arena, copy) catch return out;
     }
@@ -323,7 +325,7 @@ fn printMessage(arena: std.mem.Allocator, io: std.Io, path: []const u8, json: bo
     // <ts>\t<from>\t<thread>\t<text>, split on the first three tabs. The thread
     // column is empty for an unthreaded message but always present, so the
     // column count never changes and `text` may contain tabs freely.
-    return if (feat.print(io, "{d}\t{s}\t{s}\t{s}\n", .{ ts, from, thread, text })) .printed else .corrupt;
+    return if (feat.printAlloc(arena, io, "{d}\t{s}\t{s}\t{s}\n", .{ ts, from, thread, text })) .printed else .corrupt;
 }
 
 fn cmdRead(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator, io: std.Io, args: []const []const u8) u8 {
@@ -391,7 +393,12 @@ fn cmdRead(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator, io
     var cursor: ?[]const u8 = after;
     var last: ?[]const u8 = null;
     while (true) {
-        const names = listChannel(arena, io, cdir) orelse return feat.EXIT_FAIL;
+        // Per-poll scratch arena: --follow must never accumulate every file
+        // name and every message body for the lifetime of the process (#262).
+        var poll_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer poll_arena.deinit();
+        const scratch = poll_arena.allocator();
+        const names = listChannel(scratch, io, cdir, cursor) orelse return feat.EXIT_FAIL;
         for (names.items) |name| {
             if (cursor) |c| {
                 if (std.mem.order(u8, name, c) != .gt) continue;
@@ -400,8 +407,8 @@ fn cmdRead(env_map: *const std.process.Environ.Map, arena: std.mem.Allocator, io
             const path = std.fmt.bufPrint(&pb, "{s}/{s}", .{ cdir, name }) catch continue;
             // Advance past messages filtered out by --thread too, so --print-cursor
             // reports the high-water mark and --follow does not rescan them.
-            switch (printMessage(arena, io, path, json, want_thread)) {
-                .printed, .filtered => last = name,
+            switch (printMessage(scratch, io, path, json, want_thread)) {
+                .printed, .filtered => last = arena.dupe(u8, name) catch null,
                 .corrupt => {},
             }
         }
