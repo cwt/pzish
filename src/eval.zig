@@ -3430,6 +3430,15 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     shell.last_cmdsubst_status = null;
     const expanded_value = try shell.expandVariables(value);
     defer shell.allocator.free(expanded_value);
+    // Glued process substitution in a scalar assignment: `x=<(echo hi)` (#242).
+    var psub_path: ?[:0]const u8 = null;
+    defer if (psub_path) |p| shell.allocator.free(p);
+    const assign_value = if (expanded_value.len >= 3 and
+        (std.mem.startsWith(u8, expanded_value, "<(") or std.mem.startsWith(u8, expanded_value, ">(")))
+    blk: {
+        psub_path = try expandProcessSubst(shell, expanded_value);
+        break :blk if (psub_path) |p| p[0..p.len] else expanded_value;
+    } else expanded_value;
     const subst_status = shell.last_cmdsubst_status orelse 0;
     shell.last_cmdsubst_status = null;
 
@@ -3439,7 +3448,7 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
             if (attrs.integer) {
                 // `declare -i n=2+3; n+=4*2` evaluates arithmetic, not
                 // concatenation (#178).
-                const rhs = try arith.evaluateArithSource(shell, expanded_value);
+                const rhs = try arith.evaluateArithSource(shell, assign_value);
                 const lhs = try arith.evaluateArithSource(shell, old);
                 const res = lhs +% rhs;
                 var nb: [32]u8 = undefined;
@@ -3447,8 +3456,8 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
                 break :blk try shell.allocator.dupe(u8, num);
             }
         }
-        break :blk try std.mem.concat(shell.allocator, u8, &.{ old, expanded_value });
-    } else try shell.allocator.dupe(u8, expanded_value);
+        break :blk try std.mem.concat(shell.allocator, u8, &.{ old, assign_value });
+    } else try shell.allocator.dupe(u8, assign_value);
     defer shell.allocator.free(new_value);
     const final_value = try shell.applyVarAttrs(name, new_value);
     // Assigning a scalar to an existing array updates element 0 (#238).
@@ -4887,7 +4896,7 @@ fn evaluateTestPrimary(shell: *Shell, args: []const []const u8, op_nodes: []cons
         } else if (std.mem.eql(u8, op, "=~")) {
             const pat = try patternFromWord(shell, op_nodes[2], .regex);
             defer shell.allocator.free(pat);
-            return matchRegex(shell, pat, left);
+            return matchRegexWithShell(shell, pat, left);
         } else if (std.mem.eql(u8, op, "<")) {
             return std.mem.order(u8, left, right) == .lt;
         } else if (std.mem.eql(u8, op, ">")) {
@@ -5136,17 +5145,53 @@ fn expandUtf8RegexRanges(alloc: std.mem.Allocator, pat: []const u8) ![]u8 {
     return out.toOwnedSlice(alloc);
 }
 
+const c_setlocale = @extern(*const fn (c_int, ?[*:0]const u8) callconv(.c) ?[*:0]const u8, .{ .name = "setlocale" });
+
+fn isUtf8Locale(s: ?[*:0]const u8) bool {
+    const str = std.mem.sliceTo(s orelse return false, 0);
+    var lower: [64]u8 = undefined;
+    const n = @min(str.len, lower.len);
+    for (str[0..n], 0..) |c, i| lower[i] = std.ascii.toLower(c);
+    return std.mem.indexOf(u8, lower[0..n], "utf") != null;
+}
+
+/// Set LC_CTYPE to a UTF-8 locale once (for libc ERE); leaves LC_NUMERIC and
+/// LC_TIME in the C locale so printf formatting is unchanged (#237).
+pub fn ensureUtf8Locale() void {
+    _ = c_setlocale(0, "");
+    if (!isUtf8Locale(c_setlocale(0, null))) {
+        if (!isUtf8Locale(c_setlocale(0, "C.UTF-8"))) {
+            _ = c_setlocale(0, "en_US.UTF-8");
+        }
+    }
+}
+
+var locale_initialized = false;
+
+fn matchRegex(pattern: []const u8, text: []const u8) bool {
+    return matchRegexImpl(null, pattern, text);
+}
+
+fn matchRegexWithShell(shell: *Shell, pattern: []const u8, text: []const u8) bool {
+    return matchRegexImpl(shell, pattern, text);
+}
+
 /// POSIX ERE match for `[[ text =~ pattern ]]`, populating BASH_REMATCH with
-/// the whole match and capture groups (#237).
-fn matchRegex(shell: *Shell, pattern: []const u8, text: []const u8) bool {
+/// the whole match and capture groups when a shell is provided (#237).
+fn matchRegexImpl(shell: ?*Shell, pattern: []const u8, text: []const u8) bool {
+    if (!locale_initialized) {
+        locale_initialized = true;
+        ensureUtf8Locale();
+    }
+    const alloc = if (shell) |s| s.allocator else std.heap.page_allocator;
     var storage: [256]u8 align(16) = undefined;
     const re: *anyopaque = @ptrCast(&storage);
-    const expanded = expandUtf8RegexRanges(shell.allocator, pattern) catch return false;
-    defer shell.allocator.free(expanded);
-    const pat_z = shell.allocator.dupeSentinel(u8, expanded, 0) catch return false;
-    defer shell.allocator.free(pat_z);
-    const text_z = shell.allocator.dupeSentinel(u8, text, 0) catch return false;
-    defer shell.allocator.free(text_z);
+    const expanded = expandUtf8RegexRanges(alloc, pattern) catch return false;
+    defer alloc.free(expanded);
+    const pat_z = alloc.dupeSentinel(u8, expanded, 0) catch return false;
+    defer alloc.free(pat_z);
+    const text_z = alloc.dupeSentinel(u8, text, 0) catch return false;
+    defer alloc.free(text_z);
 
     if (c_regcomp(re, pat_z.ptr, 1) != 0) return false; // REG_EXTENDED
     defer c_regfree(re);
@@ -5169,7 +5214,7 @@ fn matchRegex(shell: *Shell, pattern: []const u8, text: []const u8) bool {
             values[idx] = text[s..e];
         }
     }
-    shell.setArray("BASH_REMATCH", values[0..group_count]) catch {};
+    if (shell) |s| s.setArray("BASH_REMATCH", values[0..group_count]) catch {};
     return true;
 }
 

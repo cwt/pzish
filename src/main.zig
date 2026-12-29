@@ -13,12 +13,8 @@ const session = @import("session.zig");
 const unicode = @import("unicode.zig");
 const eval_mod = @import("eval.zig");
 
-// LC_CTYPE only: makes libc's ERE matcher UTF-8 aware without changing
-// LC_NUMERIC / LC_TIME formatting (pzish's printf expects C-locale numbers).
-const c_setlocale = @extern(*const fn (c_int, ?[*:0]const u8) callconv(.c) ?[*:0]const u8, .{ .name = "setlocale" });
-
 pub fn main(init: std.process.Init) void {
-    _ = c_setlocale(0, "");
+    eval_mod.ensureUtf8Locale();
     compat.setIo(init.io);
     if (init.environ_map.get("ZISH_CODEPOINT_WIDTHS")) |spec| unicode.setWidthOverrides(spec);
     trace.init();
