@@ -328,7 +328,9 @@ pub const posix = struct {
     const libc_kill = @extern(*const fn (c_int, c_int) callconv(.c) c_int, .{ .name = "kill" });
     pub fn pidAlive(pid: pid_t) bool {
         // Signal 0 is a liveness probe, not a valid SIG enum value in Zig 0.17.
-        return libc_kill(pid, 0) == 0 or errno(std.c._errno().*) == .PERM;
+        // errno() expects a -1 syscall return, NOT an errno value (#252).
+        const rc = libc_kill(pid, 0);
+        return rc == 0 or (rc < 0 and std.c._errno().* == @intFromEnum(std.posix.E.PERM));
     }
 
     /// Flush `fd` to storage. std.posix has no fsync binding in 0.16/0.17;
@@ -751,13 +753,17 @@ pub const posix = struct {
     /// on failure the buffer is left as-is, and the O_EXCL create still fails
     /// closed on a collision.
     pub fn randomBytes(buf: []u8) void {
+        @memset(buf, 0); // callers pass undefined stack arrays; never leak them (#252)
         if (builtin.os.tag == .linux) {
             var off: usize = 0;
             while (off < buf.len) {
                 const rc = std.os.linux.getrandom(buf[off..].ptr, buf.len - off, 0);
                 const n: isize = @bitCast(rc);
                 if (n == -@as(isize, @intFromEnum(std.os.linux.E.INTR))) continue; // retry EINTR
-                if (n <= 0) return;
+                if (n <= 0) {
+                    io().random(buf); // fall back to std.Io entropy source
+                    return;
+                }
                 off += @intCast(n);
             }
         } else {
@@ -1140,6 +1146,11 @@ test "compat randomBytes fills entropy" {
     posix.randomBytes(&b);
     try std.testing.expect(!std.mem.eql(u8, &a, &zeros));
     try std.testing.expect(!std.mem.eql(u8, &a, &b));
+}
+
+test "compat pidAlive distinguishes live and dead pids (#252)" {
+    try std.testing.expect(posix.pidAlive(posix.getpid()));
+    try std.testing.expect(!posix.pidAlive(999_999));
 }
 
 test "compat lseek repositions and reads back" {

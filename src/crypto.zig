@@ -93,11 +93,14 @@ pub const CryptoContext = struct {
                 }
             }
         } else {
-            // try to load existing key, or generate new one
-            if (loadKey(&key)) {
+            // try to load existing key, or generate one only when absent (#252).
+            // Any other failure (fd exhaustion, EACCES, truncated key) must be
+            // reported, not silently replaced with a fresh key that orphans
+            // encrypted history.
+            if (loadKey(&key)) |_| {
                 // existing key loaded
-            } else |_| {
-                // generate new random key
+            } else |err| {
+                if (err != error.FileNotFound) return err;
                 compat.io().random(&key);
                 try saveKey(key);
             }
@@ -239,23 +242,44 @@ fn createSecretFile(path: []const u8) !std.Io.File {
     });
 }
 
-/// save key to disk with secure permissions
+/// save key to disk with secure permissions, atomically (#252).
+/// Writing a temp file in the same directory and renaming it over the target
+/// ensures a transient failure never destroys an existing key.
 fn saveKey(key: [KEY_LEN]u8) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
 
     const key_path = try getKeyPath(allocator);
-
-    // ensure directory exists
     try ensureParentDir(key_path);
 
-    // create file with secure permissions
-    const file = try createSecretFile(key_path);
-    defer file.close(compat.io());
+    var kz: [std.fs.max_path_bytes:0]u8 = undefined;
+    const keyp = std.fmt.bufPrintSentinel(&kz, "{s}", .{key_path}, 0) catch return error.NameTooLong;
+    if (posix.statPath(keyp, false)) |st| {
+        if (st.mode & 0o170000 != 0o100000 or st.uid != posix.geteuid()) return error.AccessDenied;
+    }
 
-    try compat.writeAll(file, &key);
-    try file.sync(compat.io()); // ensure it hits disk
+    var rnd: [8]u8 = undefined;
+    compat.posix.randomBytes(&rnd);
+    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp.{x}", .{ key_path, rnd });
+    defer fs.deleteFileAbsolute(compat.io(), tmp_path) catch {};
+
+    var tz: [std.fs.max_path_bytes:0]u8 = undefined;
+    const tmpp = std.fmt.bufPrintSentinel(&tz, "{s}", .{tmp_path}, 0) catch return error.NameTooLong;
+    const fd = try posix.openZ(tmpp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o600);
+    var closed = false;
+    defer if (!closed) posix.close(fd);
+
+    var off: usize = 0;
+    while (off < key.len) {
+        const n = try posix.write(fd, key[off..]);
+        if (n == 0) return error.InputOutput;
+        off += n;
+    }
+    compat.posix.fsync(fd);
+    posix.close(fd);
+    closed = true;
+    try fs.renameAbsolute(tmp_path, key_path, compat.io());
 }
 
 /// prompt for password with echo disabled
