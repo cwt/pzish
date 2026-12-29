@@ -1684,7 +1684,8 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     // wants the command that was run, not its internals.
     const outermost = self.exec_depth == 0;
     const tracing = trace.enabled() and outermost;
-    const trace_start: i64 = if (tracing) compat.monotonicMs() else 0;
+    const trace_start: i64 = if (tracing) compat.milliTimestamp() else 0;
+    const trace_mono: i64 = if (tracing) compat.monotonicMs() else 0;
     self.exec_depth += 1;
     defer self.exec_depth -= 1;
 
@@ -1715,7 +1716,7 @@ pub fn executeCommand(self: *Shell, command: []const u8) !u8 {
     if (tracing) {
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
         const cwd = compat.posix.getcwd(&cwd_buf) catch "";
-        trace.record(self.allocator, trimmed, cwd, exit_code, trace_start, compat.monotonicMs());
+        trace.record(self.allocator, trimmed, cwd, exit_code, trace_start, compat.monotonicMs() - trace_mono);
     }
 
     return exit_code;

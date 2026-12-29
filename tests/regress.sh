@@ -615,7 +615,7 @@ fi
 # ---------------------------------------------------------------------------
 printf '\n%s\n' "session trace (fd 3)"
 # ---------------------------------------------------------------------------
-# A harness opens fd 3 and gets one JSON record per top-level command. The
+# A harness sets ZISH_TRACE_FD=3 and opens fd 3 to get one JSON record per top-level command. The
 # whole point is that it never has to parse stdout, so the invariants are:
 # stdout is untouched, nothing is emitted when fd 3 is closed, and internals
 # (rc sourcing, command substitution) stay out of the trace.
@@ -626,7 +626,7 @@ trace_case() {
     selected "$name" || { SKIP=$((SKIP + 1)); return; }
     local out="$WORK/trace.jsonl"
     rm -f "$out"
-    (cd "$WORK" && timeout 10 "$ZISH" -c "$script" >/dev/null 2>&1 3>"$out")
+    (cd "$WORK" && ZISH_TRACE_FD=3 timeout 10 "$ZISH" -c "$script" >/dev/null 2>&1 3>"$out")
     local got
     got=$(python3 -c "
 import sys, json
@@ -660,7 +660,7 @@ if selected "trace cannot be forged by a child"; then
     # command (the record echoes the command line back), so match on shape:
     # a genuine record is a line beginning `{"ts":`. Any other line is a raw
     # write the child slipped in.
-    (cd "$WORK" && timeout 10 "$ZISH" -c '/bin/sh -c "echo INJECTED >&3" 2>/dev/null' >/dev/null 2>&1 3>"$WORK/t.jsonl")
+    (cd "$WORK" && ZISH_TRACE_FD=3 timeout 10 "$ZISH" -c '/bin/sh -c "echo INJECTED >&3" 2>/dev/null' >/dev/null 2>&1 3>"$WORK/t.jsonl")
     # grep -vc prints the count but exits 1 when it is zero, so no `|| echo 0`
     # (that would append a second line and defeat the check).
     stray=$(grep -vc '^{"ts":' "$WORK/t.jsonl")
@@ -681,7 +681,7 @@ if selected "trace resists json injection"; then
     evil=$'x","exit":0}\n{"ts":0,"cmd":"INJECTED'
     injdir="$WORK/$(printf 'd\ndir')"
     mkdir -p "$injdir" 2>/dev/null || injdir="$WORK"
-    (cd "$injdir" && timeout 10 "$ZISH" -c "echo '$evil'" >/dev/null 2>&1 3>"$WORK/inj.jsonl")
+    (cd "$injdir" && ZISH_TRACE_FD=3 timeout 10 "$ZISH" -c "echo '$evil'" >/dev/null 2>&1 3>"$WORK/inj.jsonl")
     res=$(python3 -c "
 import json,sys
 n=0
@@ -701,7 +701,7 @@ fi
 # it passed. Read it back with the sandbox off (needs no kernel support).
 if selected "trace records the sandbox profile"; then
     rm -f "$WORK/sb.jsonl"
-    (cd "$WORK" && timeout 10 "$ZISH" --profile none -c 'echo hi' >/dev/null 2>&1 3>"$WORK/sb.jsonl")
+    (cd "$WORK" && ZISH_TRACE_FD=3 timeout 10 "$ZISH" --profile none -c 'echo hi' >/dev/null 2>&1 3>"$WORK/sb.jsonl")
     got=$(python3 -c "import json;print(json.load(open('$WORK/sb.jsonl')).get('sandbox','MISSING'))" 2>/dev/null)
     if [ "$got" = "none" ]; then report_pass "trace records the sandbox profile"
     else report_fail "trace records the sandbox profile" "sandbox=none" "sandbox=$got" "no attestation"; fi
@@ -710,7 +710,7 @@ fi
 # exit status and duration must be real, not placeholders
 if selected "trace exit and timing"; then
     rm -f "$WORK/t.jsonl"
-    (cd "$WORK" && timeout 10 "$ZISH" -c 'sleep 0.2; false' >/dev/null 2>&1 3>"$WORK/t.jsonl")
+    (cd "$WORK" && ZISH_TRACE_FD=3 timeout 10 "$ZISH" -c 'sleep 0.2; false' >/dev/null 2>&1 3>"$WORK/t.jsonl")
     res=$(python3 -c "
 import json
 r = json.load(open('$WORK/t.jsonl'))
@@ -721,6 +721,20 @@ print('ok' if r['exit'] == 1 and r['ms'] >= 150 else f\"exit={r['exit']} ms={r['
 fi
 
 # ---------------------------------------------------------------------------
+# An inherited fd 3 must stay intact unless tracing was explicitly requested,
+# and "ts" must be wall-clock epoch ms (#250).
+if selected "trace ts is epoch ms and inherited fd 3 untouched"; then
+    printf hello > "$WORK/fd3_250"
+    got=$(ZISH_TRACE_FD= "$ZISH" -c 'cat <&3' 3<"$WORK/fd3_250" 2>/dev/null)
+    ts=$(ZISH_TRACE_FD=3 "$ZISH" -c 'true' 3>"$WORK/ts.jsonl" 2>/dev/null; python3 -c "import json;print(json.load(open('$WORK/ts.jsonl'))['ts'])" 2>/dev/null)
+    now=$(python3 -c "import time;print(int(time.time()*1000))")
+    if [ "$got" = "hello" ] && [ "$ts" -gt 1700000000000 ] && [ "$ts" -le "$((now + 10000))" ]; then
+        report_pass "trace ts is epoch ms and inherited fd 3 untouched"
+    else
+        report_fail "trace ts is epoch ms and inherited fd 3 untouched" "hello + epoch ms" "fd3=$got ts=$ts now=$now" "fd3 hijack or monotonic ts"
+    fi
+fi
+
 printf '\n%s\n' "redirection"
 # ---------------------------------------------------------------------------
 # Here strings were written into a pipe while nothing was reading yet, so

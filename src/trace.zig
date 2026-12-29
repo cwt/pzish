@@ -9,10 +9,11 @@
 //!
 //! Design notes
 //!
-//! **Off unless asked for.** The trace fd is probed once at startup with
-//! fstat. If it is not open, every call here is a branch on a bool. There is
-//! no config file, no flag, and nothing to disable — a harness that wants the
-//! trace opens the fd, and one that doesn't, doesn't.
+//! **Off unless asked for.** Tracing is enabled only when the caller sets
+//! `ZISH_TRACE_FD` to an open descriptor (> 2), e.g.
+//! `ZISH_TRACE_FD=3 pzish -c 'make test' 3>trace.jsonl`. An inherited fd 3 is
+//! never touched by default, because bash scripts routinely use fd 3 for
+//! `flock`/`exec 3<file` (#250). When off, every call here is a branch on a bool.
 //!
 //! **A separate fd, never stdout.** stdout belongs to the command being run.
 //! Multiplexing structured data onto it is exactly the ANSI-soup problem this
@@ -35,10 +36,6 @@
 const std = @import("std");
 const compat = @import("compat.zig");
 
-/// Default descriptor. 3 is the first fd past stdio, and the conventional
-/// "extra channel" a parent opens for a child. Override with ZISH_TRACE_FD.
-const default_fd: i32 = 3;
-
 var trace_fd: ?i32 = null;
 var probed = false;
 
@@ -54,22 +51,22 @@ pub fn setSandbox(label: []const u8) void {
     sandbox_label = label;
 }
 
-/// Probe for a trace descriptor. Call once, from main, before anything runs.
+/// Probe for an explicitly requested trace descriptor. Call once, from main,
+/// before anything runs. An inherited fd 3 is left alone (#250).
 pub fn init() void {
     if (probed) return;
     probed = true;
 
-    var fd: i32 = default_fd;
-    if (compat.posix.getenv("ZISH_TRACE_FD")) |s| {
-        fd = std.fmt.parseInt(i32, s, 10) catch return;
-        // Refusing stdio here is not paranoia: `ZISH_TRACE_FD=1` would
-        // interleave JSON into the command's own output, which is precisely
-        // the failure this module exists to prevent.
-        if (fd <= 2) return;
-    }
+    const fd: i32 = if (compat.posix.getenv("ZISH_TRACE_FD")) |s|
+        std.fmt.parseInt(i32, s, 10) catch return
+    else
+        return;
+    // Refusing stdio here is not paranoia: `ZISH_TRACE_FD=1` would
+    // interleave JSON into the command's own output, which is precisely
+    // the failure this module exists to prevent.
+    if (fd <= 2) return;
 
-    // fstat fails with EBADF when the descriptor was never opened, which is
-    // the common case — no harness, no trace.
+    // fstat fails with EBADF when the descriptor was never opened.
     _ = compat.posix.fstat(fd) catch return;
 
     // Move the trace channel out of reach of the commands we run.
@@ -258,8 +255,8 @@ pub fn record(
     cmd: []const u8,
     cwd: []const u8,
     exit_code: u8,
-    start_ms: i64,
-    end_ms: i64,
+    start_ms: i64, // wall-clock epoch ms for "ts"
+    elapsed_ms: i64, // monotonic duration for "ms"
 ) void {
     const fd = trace_fd orelse return;
 
@@ -282,7 +279,7 @@ pub fn record(
     line.appendSlice(alloc, "\",\"exit\":") catch return;
     int(&line, alloc, &num, exit_code) catch return;
     line.appendSlice(alloc, ",\"ms\":") catch return;
-    int(&line, alloc, &num, end_ms - start_ms) catch return;
+    int(&line, alloc, &num, elapsed_ms) catch return;
     // A fixed enum of profile names — never attacker input — so it needs no
     // escaping. A harness diffs this against what it requested to confirm the
     // session it launched is the one it is reading.
