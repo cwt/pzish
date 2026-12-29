@@ -350,6 +350,7 @@ pub const Vim = struct {
             },
             // ~ — toggle case under cursor, advance
             '~' => {
+                buf.saveUndo();
                 for (0..count) |_| {
                     if (buf.cursor < buf.len) {
                         const c = buf.text[buf.cursor];
@@ -369,6 +370,7 @@ pub const Vim = struct {
                 var pos = buf.cursor;
                 while (pos < buf.len and buf.text[pos] != '\n') : (pos += 1) {}
                 if (pos < buf.len) {
+                    buf.saveUndo();
                     // delete the newline
                     const old = buf.cursor;
                     buf.cursor = pos;
@@ -404,6 +406,7 @@ pub const Vim = struct {
                 return .need_more;
             },
             's' => {
+                buf.saveUndo();
                 _ = buf.deleteForward();
                 self.mode = .insert;
                 return .mode_changed;
@@ -590,6 +593,7 @@ pub const Vim = struct {
                 return .mode_changed;
             },
             'c', 's' => {
+                buf.saveUndo();
                 const range = self.getVisualRange(buf);
                 self.yankRange(buf, range.start, range.end);
                 _ = buf.deleteByteRange(range.start, range.end);
@@ -1330,6 +1334,7 @@ pub const Vim = struct {
 
     fn pasteAfter(self: *Self, buf: *editor.EditBuffer, count: u16) void {
         if (self.yank_len == 0) return;
+        buf.saveUndo();
         _ = buf.moveRight();
         for (0..count) |_| {
             _ = buf.insertSlice(self.yank_buf[0..self.yank_len]);
@@ -1338,6 +1343,7 @@ pub const Vim = struct {
 
     fn pasteBefore(self: *Self, buf: *editor.EditBuffer, count: u16) void {
         if (self.yank_len == 0) return;
+        buf.saveUndo();
         for (0..count) |_| {
             _ = buf.insertSlice(self.yank_buf[0..self.yank_len]);
         }

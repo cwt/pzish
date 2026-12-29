@@ -135,18 +135,29 @@ fn normalModeAction(char: u8) Action {
 /// Read up to `buf.len` bytes from a nonblocking tty, waiting briefly for
 /// the rest of an escape sequence to arrive (SSH/tmux split CSI sequences).
 fn readEscBytes(fd: posix.fd_t, buf: []u8, wait_ms: i32) usize {
+    if (buf.len == 0) return 0;
+    // One deadline across the whole sequence: split CSI/paste bytes may arrive
+    // after the first poll, and EINTR must retry rather than leak raw bytes
+    // into the edit buffer (#253).
+    const deadline = compat.monotonicMs() + wait_ms;
     var total: usize = 0;
     while (total < buf.len) {
+        const remaining = deadline - compat.monotonicMs();
+        if (wait_ms >= 0 and remaining <= 0) break;
         if (wait_ms >= 0) {
             var pfd = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
-            const pr = compat.posix.pollRaw(&pfd, if (total == 0) wait_ms else 0);
-            if (pr <= 0) break;
+            const pr = compat.posix.pollRaw(&pfd, @intCast(@min(remaining, std.math.maxInt(i32))));
+            if (pr < 0) continue; // EINTR: retry within the remaining budget
+            if (pr == 0 or (pfd[0].revents & posix.POLL.IN) == 0) break;
         }
         const rc = std.posix.system.read(fd, buf[total..].ptr, buf.len - total);
-        if (rc <= 0) break;
-        // EINTR/EAGAIN: retry only within the budget of short polls.
-        total += @intCast(rc);
-        if (total == 0) break;
+        if (rc > 0) {
+            total += @intCast(rc);
+            continue;
+        }
+        const err = compat.posix.errno(rc);
+        if (err == .INTR or err == .AGAIN) continue;
+        break;
     }
     return total;
 }

@@ -63,8 +63,8 @@ pub fn positionCursor(
     // Deferred wrap correction for cursor target. The target is in the same
     // content-row coordinates; when content overflows the viewport, shift it up
     // by the scrolled-off rows so it stays within the visible region.
-    const scrolled_off: u16 = if (height > 0 and render_row > max_visible_row)
-        render_row - max_visible_row
+    const scrolled_off: u16 = if (height > 0 and raw_row > max_visible_row)
+        raw_row - max_visible_row
     else
         0;
     const cursor_deferred = cursor_col == 0 and cursor_row > 0 and cursor_at_end and !cursor_via_newline;
