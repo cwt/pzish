@@ -433,13 +433,20 @@ fn nowSeconds() i64 {
     return feat.realSeconds(g_io);
 }
 
-/// Append a JSON string with minimal escaping (quotes, backslash; control
-/// bytes dropped — ledger lines must stay single-line valid JSON).
+/// Append a single-line JSON string, escaping control bytes rather than
+/// dropping them so identifiers round-trip (#265).
 fn appendJsonStr(out: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
+    const hex = "0123456789abcdef";
     for (s) |c| switch (c) {
         '"' => try out.appendSlice(alloc, "\\\""),
         '\\' => try out.appendSlice(alloc, "\\\\"),
-        else => if (c >= 0x20) try out.append(alloc, c),
+        '\n' => try out.appendSlice(alloc, "\\n"),
+        '\r' => try out.appendSlice(alloc, "\\r"),
+        '\t' => try out.appendSlice(alloc, "\\t"),
+        else => if (c < 0x20) {
+            const esc = [_]u8{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0xf] };
+            try out.appendSlice(alloc, &esc);
+        } else try out.append(alloc, c),
     };
 }
 
@@ -467,11 +474,11 @@ fn ledgerAppend(root: []const u8, name: []const u8, url: []const u8, sha: []cons
         print("gf: warning: could not write ledger\n", .{});
 }
 
-test "appendJsonStr escapes quotes and drops control bytes" {
+test "appendJsonStr escapes quotes and control bytes" {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     defer out.deinit(alloc);
     try appendJsonStr(&out, "a\"b\\c\x1bd");
-    try std.testing.expectEqualStrings("a\\\"b\\\\cd", out.items);
+    try std.testing.expectEqualStrings("a\\\"b\\\\c\\u001bd", out.items);
 }
 
 // ===========================================================================

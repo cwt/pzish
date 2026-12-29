@@ -191,8 +191,11 @@ pub fn publish(io: std.Io, path: []const u8, bytes: []const u8) !void {
         .exclusive = true,
         .permissions = .fromMode(0o600),
     });
+    var complete = false;
+    defer if (!complete) std.Io.Dir.deleteFileAbsolute(io, path) catch {};
     defer file.close(io);
     try file.writeStreamingAll(io, bytes);
+    complete = true;
 }
 
 /// A whole file, with a default cap so no caller has to pick one.
@@ -214,13 +217,17 @@ pub fn writeFileMode(io: std.Io, path: []const u8, bytes: []const u8, mode: std.
 
 /// Append `bytes` to `path`, creating it with `mode` when absent.
 pub fn appendFile(io: std.Io, path: []const u8, bytes: []const u8, mode: std.posix.mode_t) bool {
-    const file = std.Io.Dir.cwd().createFile(io, path, .{
-        .truncate = false,
-        .permissions = .fromMode(mode),
-    }) catch return false;
+    // O_APPEND makes seek-to-end + write atomic across concurrent appenders;
+    // reading length and using positional writes raced (#265).
+    const fd = std.posix.openat(std.posix.AT.FDCWD, path, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .APPEND = true,
+        .CLOEXEC = true,
+    }, mode) catch return false;
+    const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
     defer file.close(io);
-    const end = file.length(io) catch 0;
-    file.writePositionalAll(io, bytes, end) catch return false;
+    file.writeStreamingAll(io, bytes) catch return false;
     return true;
 }
 
@@ -238,6 +245,11 @@ pub fn unlink(io: std.Io, path: []const u8) void {
     } else {
         std.Io.Dir.cwd().deleteFile(io, path) catch {};
     }
+}
+
+/// Remove a file tree (e.g. a compiler output directory), ignoring failure.
+pub fn removeTree(io: std.Io, path: []const u8) void {
+    std.Io.Dir.cwd().deleteTree(io, path) catch {};
 }
 
 /// chmod `path` to `mode`. Returns false on failure.
@@ -465,7 +477,10 @@ pub fn writeTempFile(io: std.Io, buf: []u8, tag: []const u8, bytes: []const u8, 
             else => return null,
         };
         defer file.close(io);
-        file.writeStreamingAll(io, bytes) catch return null;
+        file.writeStreamingAll(io, bytes) catch {
+            std.Io.Dir.cwd().deleteFile(io, path) catch {};
+            return null;
+        };
         return path;
     }
     return null;

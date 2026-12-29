@@ -291,9 +291,9 @@ fn exists(path: []const u8) bool {
 const ExecResult = struct { out: []u8, code: u8 };
 
 /// merge_err folds the child's stderr into the captured output (a compiler
-/// writes diagnostics there); timeout_s > 0 wraps the child in `timeout <n>` so
-/// model-generated code can't hang a build. Defaults reproduce plain stdout capture.
-const ExecOpts = struct { merge_err: bool = false, timeout_s: u32 = 0, stdin: ?[]const u8 = null };
+/// writes diagnostics there). Timeouts are enforced portably inside each
+/// helper feat via std.Io, not by requiring GNU `timeout` (#265).
+const ExecOpts = struct { merge_err: bool = false, stdin: ?[]const u8 = null };
 
 /// Run a helper child through `env`, capturing stdout and the exit code.
 /// Returns null only on a spawn/plumbing failure.
@@ -301,11 +301,6 @@ fn exec(args: []const []const u8, opts: ExecOpts) ?ExecResult {
     var av: std.ArrayListUnmanaged([]const u8) = .empty;
     defer av.deinit(alloc);
     av.append(alloc, "env") catch return null;
-    var tb: [16]u8 = undefined;
-    if (opts.timeout_s > 0) {
-        av.append(alloc, "timeout") catch return null;
-        av.append(alloc, std.fmt.bufPrint(&tb, "{d}", .{opts.timeout_s}) catch return null) catch return null;
-    }
     for (args) |a| av.append(alloc, a) catch return null;
     const r = feat.runCapture(g_io, alloc, av.items, .{
         .stdin = opts.stdin,
@@ -789,7 +784,7 @@ const VResult = struct { status: VStatus, err: []u8 }; // err owned; caller free
 /// Exit → status: 0 ok, 1 fail (diagnostics in err), 4 known-lang-no-toolchain,
 /// 3/other unknown tag (not code we claim to check).
 fn verifyViaFeat(verify_bin: []const u8, tag: []const u8, code: []const u8) VResult {
-    const r = exec(&.{ verify_bin, tag }, .{ .merge_err = true, .timeout_s = 70, .stdin = code }) orelse
+    const r = exec(&.{ verify_bin, tag }, .{ .merge_err = true, .stdin = code }) orelse
         return .{ .status = .skip_unknown, .err = alloc.dupe(u8, "(verify feat spawn failed)") catch (alloc.dupe(u8, "") catch unreachable) };
     const err = alloc.dupe(u8, std.mem.trim(u8, r.out, " \t\r\n")) catch (alloc.dupe(u8, "") catch unreachable);
     alloc.free(r.out);
@@ -860,8 +855,8 @@ fn verifyAndGate(io: std.Io, agent_bin: []const u8, budget_bin: []const u8, veri
                 var rbud_buf: [160]u8 = undefined;
                 const rbud = std.fmt.bufPrint(&rbud_buf, " Keep within ~{d} output tokens (reasoning included, hard-cut) — return the code, minimal reasoning.", .{capSynth(io)}) catch "";
                 const rtmpl = loadPrompt(io, "repair");
-        defer alloc.free(rtmpl);
-        const rprompt = renderTemplate(rtmpl, &.{ .{ "lens", cap_intro }, .{ "lang", tc.tag }, .{ "budget", rbud }, .{ "error", vr.err }, .{ "code", tc.code } });
+                defer alloc.free(rtmpl);
+                const rprompt = renderTemplate(rtmpl, &.{ .{ "lens", cap_intro }, .{ "lang", tc.tag }, .{ "budget", rbud }, .{ "error", vr.err }, .{ "code", tc.code } });
                 defer alloc.free(rprompt);
                 var rmeta_buf: [4096]u8 = undefined;
                 const rmp = std.fmt.bufPrint(&rmeta_buf, "{s}.repair.meta", .{bb_path}) catch "";
@@ -1070,7 +1065,7 @@ fn teamRun(io: std.Io, root_budget: i64, task: []const u8, context: []const u8) 
         qb.appendSlice(alloc, ". Proceed?") catch {};
         emit("{{\"t\":{d},\"ev\":\"await_human\",\"q\":\"{s}\"}}", .{ nowMs(), jclean(qb.items) });
         // ask blocks (its own -t timeout) until the dashboard answers
-        const ans = exec(&.{ ask_bin, "-t", "600", qb.items, "Proceed", "Abort" }, .{}) ;
+        const ans = exec(&.{ ask_bin, "-t", "600", qb.items, "Proceed", "Abort" }, .{});
         if (ans) |r| {
             defer alloc.free(r.out);
             const a = std.mem.trim(u8, r.out, " \t\r\n");

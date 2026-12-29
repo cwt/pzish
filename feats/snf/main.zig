@@ -2,10 +2,13 @@
 //   snf FILE [FILE...]
 // Output: path<TAB>size<TAB>lines<TAB>ext<TAB>magic-hex
 const std = @import("std");
+const feat = @import("lib/feat.zig");
 
 fn countLines(data: []const u8) usize {
     var n: usize = 0;
-    for (data) |c| { if (c == '\n') n += 1; }
+    for (data) |c| {
+        if (c == '\n') n += 1;
+    }
     if (data.len > 0 and data[data.len - 1] != '\n') n += 1;
     return n;
 }
@@ -18,6 +21,7 @@ fn extensionOf(path: []const u8) []const u8 {
 }
 
 pub fn main(init: std.process.Init) void {
+    feat.restoreSigpipe();
     const alloc = init.gpa;
     const argv = init.minimal.args.toSlice(init.arena.allocator()) catch return;
     if (argv.len < 2) return;
@@ -26,8 +30,14 @@ pub fn main(init: std.process.Init) void {
     var w = std.Io.File.stdout().writer(init.io, &ob);
 
     for (argv[1..]) |path| {
-        const data = std.Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(1 << 20)) catch {
-            w.interface.print("{s}\topen\n", .{path}) catch {};
+        if (std.Io.Dir.cwd().statFile(init.io, path, .{})) |st| {
+            if (st.size > 1 << 20) {
+                w.interface.print("{s}\ttoo large\n", .{path}) catch {};
+                continue;
+            }
+        } else |_| {}
+        const data = std.Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(1 << 20)) catch |err| {
+            w.interface.print("{s}\t{s}\n", .{ path, if (err == error.FileTooBig) "too large" else "open" }) catch {};
             continue;
         };
         // true size from stat

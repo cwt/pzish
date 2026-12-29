@@ -56,8 +56,14 @@ pub fn main(init: std.process.Init) void {
         return;
     }
 
-    const lo = std.fmt.parseInt(i64, argv[1], 10) catch 0;
-    const hi = std.fmt.parseInt(i64, if (argv.len > 2) argv[2] else "99", 10) catch 99;
+    const lo = std.fmt.parseInt(i64, argv[1], 10) catch {
+        _ = feat.err(init.io, "rand: MIN must be an integer\n");
+        std.process.exit(feat.EXIT_USAGE);
+    };
+    const hi = std.fmt.parseInt(i64, if (argv.len > 2) argv[2] else "99", 10) catch {
+        _ = feat.err(init.io, "rand: MAX must be an integer\n");
+        std.process.exit(feat.EXIT_USAGE);
+    };
     if (hi < lo) {
         _ = feat.err(init.io, "rand: MAX must be >= MIN\n");
         std.process.exit(feat.EXIT_USAGE);

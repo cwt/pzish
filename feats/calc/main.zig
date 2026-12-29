@@ -20,6 +20,7 @@
 // Deliberately not in v1: exact rationals, units, variables, complex numbers.
 // Each is a real design commitment; adding one later is easy, removing is not.
 const std = @import("std");
+const feat = @import("lib/feat.zig");
 
 const Error = error{ SyntaxError, UnknownName, DivideByZero, Overflow };
 
@@ -214,37 +215,38 @@ pub fn format(v: f64, buf: []u8) []const u8 {
 }
 
 pub fn main(init: std.process.Init) void {
+    feat.restoreSigpipe();
+    const alloc = init.gpa;
     const argv = init.minimal.args.toSlice(init.arena.allocator()) catch return;
 
     var ob: [4096]u8 = undefined;
     var w = std.Io.File.stdout().writer(init.io, &ob);
 
-    var expr_buf: [8192]u8 = undefined;
+    var owned_expr: ?[]u8 = null;
+    defer if (owned_expr) |s| alloc.free(s);
     var expr: []const u8 = undefined;
 
     if (argv.len > 1) {
-        // Join argv so `calc 2 + 3` works as well as `calc '2 + 3'` — the
-        // shell will have split on spaces either way.
-        var n: usize = 0;
+        // Join argv with no fixed cap so long expressions are not truncated.
+        var joined: std.ArrayListUnmanaged(u8) = .empty;
         for (argv[1..], 0..) |a, idx| {
-            if (idx > 0 and n < expr_buf.len) {
-                expr_buf[n] = ' ';
-                n += 1;
-            }
-            if (n + a.len > expr_buf.len) break;
-            @memcpy(expr_buf[n..][0..a.len], a);
-            n += a.len;
+            if (idx > 0) joined.appendSlice(alloc, " ") catch return;
+            joined.appendSlice(alloc, a) catch return;
         }
-        expr = expr_buf[0..n];
+        owned_expr = joined.toOwnedSlice(alloc) catch return;
+        expr = owned_expr.?;
     } else {
         // Never block on a terminal: an agent running `calc` with no argument
         // should get an error, not a hung process.
-        if (std.Io.File.stdin().isTty(init.io) catch false) {
+        if (feat.stdinIsTty(init.io)) {
             fail(init, "calc: no expression (stdin is a terminal)");
             return;
         }
-        const n = std.posix.read(0, &expr_buf) catch 0;
-        expr = std.mem.trim(u8, expr_buf[0..n], " \t\r\n");
+        owned_expr = feat.slurpStdin(alloc, init.io) catch {
+            fail(init, "calc: cannot read stdin");
+            return;
+        };
+        expr = std.mem.trim(u8, owned_expr.?, " \t\r\n");
     }
 
     if (expr.len == 0) {

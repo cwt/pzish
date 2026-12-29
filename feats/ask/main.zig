@@ -65,7 +65,7 @@ fn interrupted() bool {
 }
 
 fn onSignal(sig: std.posix.SIG) callconv(.c) void {
-    interrupted_by.store(@intFromEnum(sig), .release);
+    interrupted_by.store(@backingInt(sig), .release);
 }
 
 /// SIGINT/SIGTERM only set a flag: sleep returns early, the poll loop sees
@@ -150,6 +150,10 @@ const HerdrPane = struct {
         }
         if (!finished) {
             child.kill(init.io);
+            if (child.stdout) |s| {
+                s.close(init.io);
+                child.stdout = null;
+            }
             return;
         }
         if (child.stdout) |s| {

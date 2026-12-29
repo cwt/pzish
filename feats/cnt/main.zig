@@ -5,6 +5,7 @@
 //   cnt -w FILE  count whitespace-delimited words
 // Emits a single integer. That's the whole contract.
 const std = @import("std");
+const feat = @import("lib/feat.zig");
 
 const Want = enum { lines, bytes, words };
 
@@ -20,20 +21,8 @@ fn countIt(io: std.Io, alloc: std.mem.Allocator, path: ?[]const u8, want: Want) 
         data = d;
         owned = d;
     } else {
-        var cap: usize = 8192;
-        var buf = try alloc.alloc(u8, cap);
-        errdefer alloc.free(buf);
-        var len: usize = 0;
-        while (true) {
-            if (len == cap) {
-                cap *= 2;
-                buf = try alloc.realloc(buf, cap);
-            }
-            const n = try std.posix.read(0, buf[len..]);
-            if (n == 0) break;
-            len += n;
-        }
-        data = buf[0..len];
+        const buf = try feat.slurpStdin(alloc, io);
+        data = buf;
         owned = buf;
     }
     defer if (owned) |s| alloc.free(s);
@@ -51,7 +40,10 @@ fn countIt(io: std.Io, alloc: std.mem.Allocator, path: ?[]const u8, want: Want) 
             var in_word = false;
             for (data) |c| {
                 const ws = c == ' ' or c == '\n' or c == '\t' or c == '\r';
-                if (!ws and !in_word) { total += 1; in_word = true; }
+                if (!ws and !in_word) {
+                    total += 1;
+                    in_word = true;
+                }
                 if (ws) in_word = false;
             }
         },
@@ -60,20 +52,30 @@ fn countIt(io: std.Io, alloc: std.mem.Allocator, path: ?[]const u8, want: Want) 
 }
 
 pub fn main(init: std.process.Init) void {
+    feat.restoreSigpipe();
     const alloc = init.gpa;
     const argv = init.minimal.args.toSlice(init.arena.allocator()) catch return;
 
     var want: Want = .lines;
     var path: ?[]const u8 = null;
     for (argv[1..]) |a| {
-        if (std.mem.eql(u8, a, "-b")) { want = .bytes; continue; }
-        if (std.mem.eql(u8, a, "-w")) { want = .words; continue; }
-        if (std.mem.eql(u8, a, "-l")) { want = .lines; continue; }
+        if (std.mem.eql(u8, a, "-b")) {
+            want = .bytes;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "-w")) {
+            want = .words;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "-l")) {
+            want = .lines;
+            continue;
+        }
         if (path == null) path = a;
     }
 
     // Never block an agent on a terminal: check before countIt reads stdin.
-    if (path == null and std.Io.File.stdin().isTty(init.io) catch false) {
+    if (path == null and feat.stdinIsTty(init.io)) {
         var eb: [256]u8 = undefined;
         var ew = std.Io.File.stderr().writer(init.io, &eb);
         ew.interface.writeAll("cnt: no input (stdin is a terminal)\n") catch {};
@@ -81,7 +83,13 @@ pub fn main(init: std.process.Init) void {
         std.process.exit(2);
     }
 
-    const n = countIt(init.io, alloc, path, want) catch return;
+    const n = countIt(init.io, alloc, path, want) catch |err| {
+        var eb: [256]u8 = undefined;
+        var ew = std.Io.File.stderr().writer(init.io, &eb);
+        ew.interface.print("cnt: cannot count {s}: {s}\n", .{ path orelse "stdin", @errorName(err) }) catch {};
+        ew.flush() catch {};
+        std.process.exit(1);
+    };
 
     var ob: [4096]u8 = undefined;
     var nb: [32]u8 = undefined;

@@ -189,6 +189,7 @@ fn check(init: std.process.Init, l: Lang, code: []const u8) u8 {
     defer feat.unlink(init.io, rmeta);
     const od = std.fmt.allocPrint(alloc, "{s}/.zish-verify-{s}.out", .{ home, tag }) catch (alloc.dupe(u8, "/tmp") catch "/tmp");
     defer alloc.free(od);
+    defer feat.removeTree(init.io, od);
 
     // proof oracles can be slow (Kani model-checking, Lean elaboration) — give
     // them room; override with ZISH_VERIFY_TIMEOUT.
