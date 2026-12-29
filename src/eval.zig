@@ -1403,22 +1403,28 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
     // external command with functions/aliases bypassed (command's whole point).
     var skip_functions = false;
 
-    // alias expansion - substitute alias value for command name
-    // but prevent infinite recursion for self-referencing aliases like "alias ls='ls --color=auto'"
+    // Alias expansion: re-lex alias text + remaining args so quoting,
+    // expansions and word boundaries follow bash rules. Self-referencing
+    // aliases (e.g. `alias mosh='mosh --server="env LANG=C.UTF-8 ..."'`) are
+    // expanded once, then executed under the real command name — never by
+    // splitting the alias tail on spaces, which destroyed quoted arguments.
     if (if (name_from_expansion) null else aliasFor(shell, cmd_name)) |alias_value| {
-        // check if alias value starts with the same command (self-reference)
         const first_word_end = std.mem.indexOfScalar(u8, alias_value, ' ') orelse alias_value.len;
         const first_word = alias_value[0..first_word_end];
-
-        // skip expansion if alias is self-referencing (e.g., ls -> ls --color=auto)
-        if (!std.mem.eql(u8, first_word, cmd_name) and shell.alias_depth < 16) {
+        const self_ref = std.mem.eql(u8, first_word, cmd_name);
+        if (shell.alias_depth < 16 and (!self_ref or shell.alias_depth == 0)) {
             shell.alias_depth += 1;
             defer shell.alias_depth -= 1;
-            // build new command: alias_value + remaining args
             var new_cmd: std.ArrayListUnmanaged(u8) = .empty;
             defer new_cmd.deinit(shell.allocator);
 
-            try new_cmd.appendSlice(shell.allocator, alias_value);
+            if (self_ref) {
+                try new_cmd.appendSlice(shell.allocator, cmd_name);
+                if (first_word_end < alias_value.len)
+                    try new_cmd.appendSlice(shell.allocator, alias_value[first_word_end..]);
+            } else {
+                try new_cmd.appendSlice(shell.allocator, alias_value);
+            }
 
             // append remaining arguments, re-quoted: the text is lexed again
             for (cmd_children[1..]) |arg_node| {
@@ -1429,18 +1435,7 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
             // recursively execute the expanded command
             return shell.executeCommand(new_cmd.items);
         }
-        // for self-referencing aliases, we'll add the extra args below
     }
-
-    // get extra args from self-referencing alias (e.g., "--color=auto" from "ls --color=auto")
-    const alias_extra_args = if (if (name_from_expansion) null else aliasFor(shell, cmd_name)) |alias_value| blk: {
-        const first_word_end = std.mem.indexOfScalar(u8, alias_value, ' ') orelse alias_value.len;
-        const first_word = alias_value[0..first_word_end];
-        if (std.mem.eql(u8, first_word, cmd_name) and first_word_end < alias_value.len) {
-            break :blk alias_value[first_word_end + 1 ..]; // args after first space
-        }
-        break :blk @as([]const u8, "");
-    } else "";
 
     // expand glob patterns in arguments
     // IMPORTANT: use dupeZ to create null-terminated strings for execvpeZ
@@ -1466,16 +1461,6 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
         fields.clearRetainingCapacity();
     } else {
         try expanded_args.append(shell.allocator, try shell.allocator.dupeSentinel(u8, cmd_name, 0));
-    }
-
-    // insert alias extra args (e.g., "--color=auto")
-    if (alias_extra_args.len > 0) {
-        var iter = std.mem.splitScalar(u8, alias_extra_args, ' ');
-        while (iter.next()) |arg| {
-            if (arg.len > 0) {
-                try expanded_args.append(shell.allocator, try shell.allocator.dupeSentinel(u8, arg, 0));
-            }
-        }
     }
 
     for (cmd_children[1..]) |arg_node| {

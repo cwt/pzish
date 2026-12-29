@@ -306,6 +306,24 @@ def _(sh):
     expect_soon(sh, "did you mean: git?")
 
 
+@test("self-referencing alias preserves quoted arguments (mosh)")
+def _(sh):
+    d = tempfile.mkdtemp(prefix="zish-alias-")
+    try:
+        stub = os.path.join(d, "mosh")
+        with open(stub, "w") as f:
+            f.write("#!/usr/bin/env python3\nimport sys\nfor a in sys.argv[1:]: print(repr(a))\n")
+        os.chmod(stub, 0o755)
+        sh.send('alias mosh=\'' + stub + ' --no-ssh-pty --server="env LANG=C.UTF-8 LC_ALL=C.UTF-8 mosh-server"\'\r')
+        sh.read()
+        sh.send("mosh -a n6000 -- tmux\r")
+        out = sh.read()
+        assert "'--server=env LANG=C.UTF-8 LC_ALL=C.UTF-8 mosh-server'" in out, f"alias split quoted arg: {out!r}"
+        assert "'--no-ssh-pty'" in out and "'-a'" in out, f"alias args lost: {out!r}"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @test("aliases expand at the interactive prompt")
 def _(sh):
     # Non-interactive shells no longer expand aliases (bash); the prompt must.
