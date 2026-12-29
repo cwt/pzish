@@ -1302,7 +1302,7 @@ pub fn answerSession(shell: *Shell, id: u32, text: []const u8) !u8 {
     };
     const s = &shell.sessions.items[idx];
     if (s.pending_q == null) {
-        try shell.stderr().print("session: {d} has no pending question\n", .{id});
+        try shell.diagnostics().print("session: {d} has no pending question\n", .{id});
         return 1;
     }
     if (!deliverAnswer(shell, s, text)) {
@@ -1329,7 +1329,7 @@ pub fn killSessionById(shell: *Shell, id: u32) !u8 {
 /// id can be ambiguous across shells — that is a loud error, never a guess.
 fn sendRemoteCtl(shell: *Shell, id: u32, line: []const u8) !u8 {
     const alloc = shell.allocator;
-    const err = shell.stderr();
+    const err = shell.diagnostics();
 
     var ctl_path: ?[]u8 = null;
     defer if (ctl_path) |cp| alloc.free(cp);

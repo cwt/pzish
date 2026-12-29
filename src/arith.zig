@@ -641,7 +641,7 @@ const ArithParser = struct {
                 self.shell.variables.get(lv.name) orelse
                     (if (self.shell.unset_names.contains(lv.name)) null else compat.posix.getenv(lv.name)) orelse unset_blk: {
                     if (self.shell.opt_nounset) {
-                        const w = self.shell.stderr();
+                        const w = self.shell.diagnostics();
                         w.print("pzish: {s}: unbound variable\n", .{lv.name}) catch {};
                         w.flush() catch {};
                         return error.UnboundVariable;
@@ -655,7 +655,7 @@ const ArithParser = struct {
     fn storeVar(self: *ArithParser, lv: LValue, value: i64) Error!void {
         if (!self.active) return;
         if (self.shell.isReadonly(lv.name)) {
-            const w = self.shell.stderr();
+            const w = self.shell.diagnostics();
             w.print("pzish: {s}: readonly variable\n", .{lv.name}) catch {};
             w.flush() catch {};
             return error.ReadonlyVariable;

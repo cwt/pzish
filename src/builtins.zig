@@ -284,7 +284,7 @@ fn cd(shell: *Shell, args: []const []const u8) !u8 {
                     'L' => physical = false,
                     'P' => physical = true,
                     else => {
-                        try shell.stderr().print("cd: {s}: invalid option\n", .{a});
+                        try shell.diagnostics().print("cd: {s}: invalid option\n", .{a});
                         return 2;
                     },
                 }
@@ -306,11 +306,11 @@ fn cd(shell: *Shell, args: []const []const u8) !u8 {
         if (std.mem.eql(u8, arg, "-")) {
             const oldpwd = shell.variables.get("OLDPWD") orelse
                 compat.posix.getenv("OLDPWD") orelse {
-                try shell.stderr().writeAll("cd: OLDPWD not set\n");
+                try shell.diagnostics().writeAll("cd: OLDPWD not set\n");
                 return 1;
             };
             if (oldpwd.len > target_buf.len) {
-                try shell.stderr().writeAll("cd: OLDPWD path too long\n");
+                try shell.diagnostics().writeAll("cd: OLDPWD path too long\n");
                 return 1;
             }
             @memcpy(target_buf[0..oldpwd.len], oldpwd);
@@ -321,7 +321,7 @@ fn cd(shell: *Shell, args: []const []const u8) !u8 {
         }
     } else {
         target = (shell.variables.get("HOME") orelse compat.posix.getenv("HOME")) orelse {
-            try shell.stderr().writeAll("cd: HOME not set\n");
+            try shell.diagnostics().writeAll("cd: HOME not set\n");
             return 1;
         };
     }
@@ -338,7 +338,7 @@ fn cd(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     compat.posix.chdir(target) catch {
-        try shell.stderr().print("cd: {s}: no such file or directory\n", .{target});
+        try shell.diagnostics().print("cd: {s}: no such file or directory\n", .{target});
         return 1;
     };
 
@@ -362,7 +362,7 @@ fn pwd(shell: *Shell, args: []const []const u8) !u8 {
             continue;
         }
         if (a.len > 1 and a[0] == '-') {
-            try shell.stderr().print("pwd: {s}: invalid option\n", .{a});
+            try shell.diagnostics().print("pwd: {s}: invalid option\n", .{a});
             return 2;
         }
         break;
@@ -371,13 +371,13 @@ fn pwd(shell: *Shell, args: []const []const u8) !u8 {
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd = if (physical)
         compat.posix.getcwd(&cwd_buf) catch {
-            try shell.stderr().writeAll("pwd: cannot get current directory\n");
+            try shell.diagnostics().writeAll("pwd: cannot get current directory\n");
             return 1;
         }
     else blk: {
         const logical = logicalCwd(shell, &cwd_buf);
         if (logical.len == 0) {
-            try shell.stderr().writeAll("pwd: cannot get current directory\n");
+            try shell.diagnostics().writeAll("pwd: cannot get current directory\n");
             return 1;
         }
         break :blk logical;
@@ -390,7 +390,7 @@ fn dotdot(shell: *Shell) !u8 {
     var old_buf: [std.fs.max_path_bytes]u8 = undefined;
     const old_pwd = logicalCwd(shell, &old_buf);
     compat.posix.chdir("..") catch {
-        try shell.stderr().writeAll("..: cannot go up\n");
+        try shell.diagnostics().writeAll("..: cannot go up\n");
         return 1;
     };
     try updatePwdAfterChdir(shell, old_pwd, "..", false);
@@ -401,7 +401,7 @@ fn dotdotdot(shell: *Shell) !u8 {
     var old_buf: [std.fs.max_path_bytes]u8 = undefined;
     const old_pwd = logicalCwd(shell, &old_buf);
     compat.posix.chdir("../..") catch {
-        try shell.stderr().writeAll("...: cannot go up\n");
+        try shell.diagnostics().writeAll("...: cannot go up\n");
         return 1;
     };
     try updatePwdAfterChdir(shell, old_pwd, "../..", false);
@@ -411,13 +411,13 @@ fn dotdotdot(shell: *Shell) !u8 {
 fn dash(shell: *Shell) !u8 {
     const oldpwd_raw = shell.variables.get("OLDPWD") orelse
         compat.posix.getenv("OLDPWD") orelse {
-        try shell.stderr().writeAll("-: OLDPWD not set\n");
+        try shell.diagnostics().writeAll("-: OLDPWD not set\n");
         return 1;
     };
 
     var target_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (oldpwd_raw.len > target_buf.len) {
-        try shell.stderr().writeAll("-: OLDPWD path too long\n");
+        try shell.diagnostics().writeAll("-: OLDPWD path too long\n");
         return 1;
     }
     @memcpy(target_buf[0..oldpwd_raw.len], oldpwd_raw);
@@ -427,7 +427,7 @@ fn dash(shell: *Shell) !u8 {
     const old_pwd = logicalCwd(shell, &old_buf);
 
     compat.posix.chdir(target) catch {
-        try shell.stderr().print("-: {s}: no such directory\n", .{target});
+        try shell.diagnostics().print("-: {s}: no such directory\n", .{target});
         return 1;
     };
 
@@ -440,7 +440,7 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd = logicalCwd(shell, &cwd_buf);
     if (cwd.len == 0) {
-        try shell.stderr().writeAll("pushd: cannot get current directory\n");
+        try shell.diagnostics().writeAll("pushd: cannot get current directory\n");
         return 1;
     }
 
@@ -448,17 +448,17 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
     if (path_start < args.len and std.mem.eql(u8, args[path_start], "--")) path_start += 1;
     if (path_start >= args.len) {
         if (shell.dir_stack.items.len == 0) {
-            try shell.stderr().writeAll("pushd: no other directory\n");
+            try shell.diagnostics().writeAll("pushd: no other directory\n");
             return 1;
         }
         const top = shell.dir_stack.pop() orelse {
-            try shell.stderr().writeAll("pushd: no other directory\n");
+            try shell.diagnostics().writeAll("pushd: no other directory\n");
             return 1;
         };
         var top_owned = true;
         errdefer if (top_owned) shell.allocator.free(@constCast(top));
         compat.posix.chdir(top) catch {
-            try shell.stderr().print("pushd: {s}: no such directory\n", .{top});
+            try shell.diagnostics().print("pushd: {s}: no such directory\n", .{top});
             shell.dir_stack.append(shell.allocator, top) catch {
                 shell.allocator.free(@constCast(top));
                 return 1;
@@ -478,7 +478,7 @@ pub fn pushd(shell: *Shell, args: []const []const u8) !u8 {
 
     const path = args[path_start];
     compat.posix.chdir(path) catch {
-        try shell.stderr().print("pushd: {s}: no such directory\n", .{path});
+        try shell.diagnostics().print("pushd: {s}: no such directory\n", .{path});
         return 1;
     };
     try updatePwdAfterChdir(shell, cwd, path, false);
@@ -494,12 +494,12 @@ pub fn popd(shell: *Shell, args: []const []const u8) !u8 {
     _ = args;
 
     if (shell.dir_stack.items.len == 0) {
-        try shell.stderr().writeAll("popd: directory stack empty\n");
+        try shell.diagnostics().writeAll("popd: directory stack empty\n");
         return 1;
     }
 
     const path = shell.dir_stack.pop() orelse {
-        try shell.stderr().writeAll("popd: directory stack empty\n");
+        try shell.diagnostics().writeAll("popd: directory stack empty\n");
         return 1;
     };
     defer shell.allocator.free(path);
@@ -508,7 +508,7 @@ pub fn popd(shell: *Shell, args: []const []const u8) !u8 {
     const old_pwd = logicalCwd(shell, &old_buf);
 
     compat.posix.chdir(path) catch {
-        try shell.stderr().print("popd: {s}: no such directory\n", .{path});
+        try shell.diagnostics().print("popd: {s}: no such directory\n", .{path});
         return 1;
     };
     try updatePwdAfterChdir(shell, old_pwd, path, false);
@@ -624,7 +624,7 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
         const valid = base.len > 0 and isValidName(base) and
             (std.mem.indexOfScalar(u8, name, '[') == null or std.mem.endsWith(u8, name, "]"));
         if (!valid) {
-            try shell.stderr().print("printf: `{s}': not a valid identifier\n", .{name});
+            try shell.diagnostics().print("printf: `{s}': not a valid identifier\n", .{name});
             return 2;
         }
         var_name = name;
@@ -634,14 +634,14 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
     if (argv.len >= 2 and argv[1].len > 1 and argv[1][0] == '-' and
         !std.mem.eql(u8, argv[1], "--"))
     {
-        try shell.stderr().print("printf: {s}: invalid option\n", .{argv[1]});
+        try shell.diagnostics().print("printf: {s}: invalid option\n", .{argv[1]});
         return 2;
     }
     // `--` ends options: `printf -- "$fmt" args` must use "$fmt" as the
     // format, not print a literal `--`. Drop it; args[0] stays the name slot.
     const args = if (argv.len >= 2 and std.mem.eql(u8, argv[1], "--")) argv[1..] else argv;
     if (args.len < 2) {
-        try shell.stderr().writeAll("printf: usage: printf [-v var] format [arguments]\n");
+        try shell.diagnostics().writeAll("printf: usage: printf [-v var] format [arguments]\n");
         return 2;
     }
 
@@ -651,14 +651,14 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
     if (var_name) |name| {
         if (std.mem.indexOfScalar(u8, name, '[')) |lb| {
             if (!std.mem.endsWith(u8, name, "]")) {
-                try shell.stderr().print("printf: `{s}': not a valid identifier\n", .{name});
+                try shell.diagnostics().print("printf: `{s}': not a valid identifier\n", .{name});
                 return 2;
             }
             const arr_name = name[0..lb];
             const sub = std.mem.trim(u8, name[lb + 1 .. name.len - 1], " \t");
             const arith = @import("arith.zig");
             const idx = arith.evaluateArithSource(shell, sub) catch {
-                try shell.stderr().print("printf: `{s}': bad array subscript\n", .{name});
+                try shell.diagnostics().print("printf: `{s}': bad array subscript\n", .{name});
                 return 1;
             };
             const pos: usize = if (idx < 0) blk: {
@@ -735,7 +735,7 @@ fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8
         if (arg_idx == pass_start) break; // format has no conversions — avoid infinite loop
     }
     if (invalid) {
-        try shell.stderr().writeAll("printf: invalid number\n");
+        try shell.diagnostics().writeAll("printf: invalid number\n");
     }
     if (invalid or out_of_range) return 1;
     return 0;
@@ -1071,7 +1071,7 @@ fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const 
         if (!parsed.ok) invalid.* = true;
         if (parsed.range) {
             out_of_range.* = true;
-            try shell.stderr().print("printf: {s}: Numerical result out of range\n", .{arg});
+            try shell.diagnostics().print("printf: {s}: Numerical result out of range\n", .{arg});
         }
         n = c_snprintf(&out, out.len, spec_c, @as(c_longlong, parsed.val));
     } else {
@@ -1402,7 +1402,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                 } else {
                     i += 1;
                     if (i >= args.len) {
-                        try shell.stderr().print("read: -{c} requires an argument\n", .{flag});
+                        try shell.diagnostics().print("read: -{c} requires an argument\n", .{flag});
                         return 1;
                     }
                     val = args[i];
@@ -1415,11 +1415,11 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                 'p' => prompt = val,
                 't' => {
                     const secs = std.fmt.parseFloat(f64, val.?) catch {
-                        try shell.stderr().writeAll("read: invalid timeout\n");
+                        try shell.diagnostics().writeAll("read: invalid timeout\n");
                         return 1;
                     };
                     if (!std.math.isFinite(secs) or secs < 0) {
-                        try shell.stderr().writeAll("read: invalid timeout specification\n");
+                        try shell.diagnostics().writeAll("read: invalid timeout specification\n");
                         return 1;
                     }
                     // Clamp in float space before the integer cast: inf/NaN or
@@ -1427,22 +1427,22 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                     if (secs == 0) timeout_ms = 0 else timeout_ms = @intFromFloat(@min(secs * 1000, @as(f64, std.math.maxInt(i32))));
                 },
                 'n' => nchars = std.fmt.parseInt(usize, val.?, 10) catch {
-                    try shell.stderr().writeAll("read: invalid count\n");
+                    try shell.diagnostics().writeAll("read: invalid count\n");
                     return 1;
                 },
                 'N' => exact_chars = std.fmt.parseInt(usize, val.?, 10) catch {
-                    try shell.stderr().writeAll("read: invalid count\n");
+                    try shell.diagnostics().writeAll("read: invalid count\n");
                     return 1;
                 },
                 'd' => delim = if (val.?.len == 0) 0 else val.?[0],
                 'a' => array_var = val,
                 'u' => {
                     stdin_fd = std.fmt.parseInt(compat.posix.fd_t, val.?, 10) catch {
-                        try shell.stderr().print("read: {s}: invalid file descriptor\n", .{val.?});
+                        try shell.diagnostics().print("read: {s}: invalid file descriptor\n", .{val.?});
                         return 1;
                     };
                     if (stdin_fd < 0) {
-                        try shell.stderr().print("read: {s}: invalid file descriptor\n", .{val.?});
+                        try shell.diagnostics().print("read: {s}: invalid file descriptor\n", .{val.?});
                         return 1;
                     }
                 },
@@ -1450,7 +1450,7 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
                 'r' => raw = true,
                 'i' => {}, // initial text for readline (no readline editing in pzish)
                 else => {
-                    try shell.stderr().print("read: -{c}: invalid option\n", .{flag});
+                    try shell.diagnostics().print("read: -{c}: invalid option\n", .{flag});
                     return 1;
                 },
             }
@@ -1461,14 +1461,14 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
     // Validate variable names before reading (bash: `read 123` -> status 1).
     if (array_var) |name| {
         if (!isValidName(name)) {
-            try shell.stderr().print("read: `{s}': not a valid identifier\n", .{name});
+            try shell.diagnostics().print("read: `{s}': not a valid identifier\n", .{name});
             return 1;
         }
     }
     if (varnames_start < args.len) {
         for (args[varnames_start..]) |name| {
             if (!isValidName(name)) {
-                try shell.stderr().print("read: `{s}': not a valid identifier\n", .{name});
+                try shell.diagnostics().print("read: `{s}': not a valid identifier\n", .{name});
                 return 1;
             }
         }
@@ -1481,8 +1481,8 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
             try shell.stdout().writeAll(p);
             shell.stdout().flush() catch {};
         } else {
-            try shell.stderr().writeAll(p);
-            shell.stderr().flush() catch {};
+            try shell.diagnostics().writeAll(p);
+            shell.diagnostics().flush() catch {};
         }
     }
 
@@ -1858,7 +1858,7 @@ fn testCmd(shell: *Shell, args: []const []const u8) !u8 {
     // handle [ ... ] syntax - require and remove trailing ] (#177)
     if (args[0].len == 1 and args[0][0] == '[') {
         if (test_args.len == 0 or !std.mem.eql(u8, test_args[test_args.len - 1], "]")) {
-            try shell.stderr().writeAll("[: missing ]\n");
+            try shell.diagnostics().writeAll("[: missing ]\n");
             return 2;
         }
         test_args = test_args[0 .. test_args.len - 1];
@@ -1885,7 +1885,7 @@ fn exportVar(shell: *Shell, args: []const []const u8) !u8 {
         if (std.mem.indexOfScalar(u8, arg, '=')) |eq_pos| {
             const name = arg[0..eq_pos];
             if (!isValidName(name)) {
-                try shell.stderr().print("export: `{s}': not a valid identifier\n", .{name});
+                try shell.diagnostics().print("export: `{s}': not a valid identifier\n", .{name});
                 return 1;
             }
             try setVar(shell, name, arg[eq_pos + 1 ..]);
@@ -1894,7 +1894,7 @@ fn exportVar(shell: *Shell, args: []const []const u8) !u8 {
             // `export NAME` marks an existing (or future) variable exported
             // without assigning — bash accepts this; it is not an error.
             if (!isValidName(arg)) {
-                try shell.stderr().print("export: `{s}': not a valid identifier\n", .{arg});
+                try shell.diagnostics().print("export: `{s}': not a valid identifier\n", .{arg});
                 return 1;
             }
             try shell.markExported(arg);
@@ -1938,29 +1938,29 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
         }
         const base_name = if (std.mem.indexOfScalar(u8, arg, '[')) |lb| arg[0..lb] else arg;
         if (!isValidName(base_name)) {
-            try shell.stderr().print("pzish: unset: `{s}': not a valid identifier\n", .{base_name});
+            try shell.diagnostics().print("pzish: unset: `{s}': not a valid identifier\n", .{base_name});
             return 1;
         }
         if (shell.isReadonly(base_name)) {
-            try shell.stderr().print("pzish: {s}: readonly variable\n", .{base_name});
+            try shell.diagnostics().print("pzish: {s}: readonly variable\n", .{base_name});
             return 1;
         }
         if (std.mem.indexOfScalar(u8, arg, '[')) |lb| {
             if (!std.mem.endsWith(u8, arg, "]")) {
-                try shell.stderr().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
+                try shell.diagnostics().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
                 return 1;
             }
             const name = arg[0..lb];
             const sub = std.mem.trim(u8, arg[lb + 1 .. arg.len - 1], " \t");
             const idx = arith.evaluateArithSource(shell, sub) catch {
-                try shell.stderr().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
+                try shell.diagnostics().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
                 return 1;
             };
             const pos: usize = if (idx < 0) blk: {
                 const len = shell.arrayHighIndex(name) orelse 0;
                 const back = @as(usize, @intCast(@abs(idx)));
                 if (back > len) {
-                    try shell.stderr().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
+                    try shell.diagnostics().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
                     return 1;
                 }
                 break :blk len - back;
@@ -2040,7 +2040,7 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
                     'r' => readonly_attr = true,
                     'g' => global_attr = true,
                     'n' => {
-                        try shell.stderr().writeAll("pzish: declare: namerefs (-n) are not supported\n");
+                        try shell.diagnostics().writeAll("pzish: declare: namerefs (-n) are not supported\n");
                         return 1;
                     },
                     else => {},
@@ -2055,7 +2055,7 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
         const eq_pos = std.mem.indexOfScalar(u8, arg, '=');
         const name = if (eq_pos) |pos| arg[0..pos] else arg;
         if (!isValidName(name)) {
-            try shell.stderr().print("pzish: declare: `{s}': not a valid identifier\n", .{name});
+            try shell.diagnostics().print("pzish: declare: `{s}': not a valid identifier\n", .{name});
             return 1;
         }
         // Register the variable as local to the current function call so its
@@ -2075,7 +2075,7 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
             continue;
         }
         if (shell.isReadonly(name)) {
-            try shell.stderr().print("pzish: {s}: readonly variable\n", .{name});
+            try shell.diagnostics().print("pzish: {s}: readonly variable\n", .{name});
             return 1;
         }
         try shell.setVarAttrs(name, attrs);
@@ -2111,7 +2111,7 @@ fn readonly(shell: *Shell, args: []const []const u8) !u8 {
         const eq = std.mem.indexOfScalar(u8, arg, '=');
         const name = if (eq) |pos| arg[0..pos] else arg;
         if (!isValidName(name)) {
-            try shell.stderr().print("pzish: readonly: `{s}': not a valid identifier\n", .{name});
+            try shell.diagnostics().print("pzish: readonly: `{s}': not a valid identifier\n", .{name});
             return 1;
         }
         if (eq) |pos| {
@@ -2197,7 +2197,7 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
             const opt_name = args[i];
             i += 1;
             if (!setShellOption(shell, opt_name, enable)) {
-                try shell.stderr().print("set: unknown option: {s}\n", .{opt_name});
+                try shell.diagnostics().print("set: unknown option: {s}\n", .{opt_name});
                 return 1;
             }
             continue;
@@ -2222,19 +2222,19 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
                     },
                     'o' => {
                         if (i >= args.len) {
-                            try shell.stderr().print("set: option requires an argument -- 'o'\n", .{});
+                            try shell.diagnostics().print("set: option requires an argument -- 'o'\n", .{});
                             return 1;
                         }
                         const opt_name = args[i];
                         i += 1;
                         if (!setShellOption(shell, opt_name, enable)) {
-                            try shell.stderr().print("set: unknown option: {s}\n", .{opt_name});
+                            try shell.diagnostics().print("set: unknown option: {s}\n", .{opt_name});
                             return 1;
                         }
                         break;
                     },
                     else => {
-                        try shell.stderr().print("set: invalid option: -{c}\n", .{c});
+                        try shell.diagnostics().print("set: invalid option: -{c}\n", .{c});
                         return 1;
                     },
                 }
@@ -2268,7 +2268,7 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
             shell.ghost.enabled = enabled;
             if (i + 1 < args.len) i += 1;
         } else {
-            try shell.stderr().print("set: unknown option: {s}\n", .{arg});
+            try shell.diagnostics().print("set: unknown option: {s}\n", .{arg});
             return 1;
         }
     }
@@ -2280,7 +2280,7 @@ fn shift(shell: *Shell, args: []const []const u8) !u8 {
     var start: usize = 1;
     if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
     const n: usize = if (start < args.len) std.fmt.parseInt(usize, args[start], 10) catch {
-        try shell.stderr().print("shift: {s}: numeric argument required\n", .{args[start]});
+        try shell.diagnostics().print("shift: {s}: numeric argument required\n", .{args[start]});
         return 2;
     } else 1;
 
@@ -2288,7 +2288,7 @@ fn shift(shell: *Shell, args: []const []const u8) !u8 {
     const argc = std.fmt.parseInt(usize, argc_str, 10) catch 0;
 
     if (n > argc) {
-        try shell.stderr().print("shift: {d}: shift count out of range\n", .{n});
+        try shell.diagnostics().print("shift: {d}: shift count out of range\n", .{n});
         return 1;
     }
 
@@ -2326,14 +2326,14 @@ fn shift(shell: *Shell, args: []const []const u8) !u8 {
 
 fn getopts(shell: *Shell, args: []const []const u8) !u8 {
     if (args.len < 3) {
-        try shell.stderr().writeAll("getopts: usage: getopts optstring name\n");
+        try shell.diagnostics().writeAll("getopts: usage: getopts optstring name\n");
         return 1;
     }
 
     const optstring = args[1];
     const varname = args[2];
     if (!isValidName(varname)) {
-        try shell.stderr().print("getopts: `{s}': not a valid identifier\n", .{varname});
+        try shell.diagnostics().print("getopts: `{s}': not a valid identifier\n", .{varname});
         return 1;
     }
 
@@ -2383,7 +2383,7 @@ fn getopts(shell: *Shell, args: []const []const u8) !u8 {
             var next_buf: [16]u8 = undefined;
             const next_str = std.fmt.bufPrint(&next_buf, "{d}", .{optind}) catch return 1;
             const next_arg = shell.variables.get(next_str) orelse {
-                try shell.stderr().print("getopts: option requires argument -- {c}\n", .{opt});
+                try shell.diagnostics().print("getopts: option requires argument -- {c}\n", .{opt});
                 return 1;
             };
             try setVar(shell, "OPTARG", next_arg);
@@ -2441,7 +2441,7 @@ fn alias(shell: *Shell, args: []const []const u8) !u8 {
             if (shell.aliases.get(arg)) |value| {
                 try shell.stdout().print("alias {s}='{s}'\n", .{ arg, value });
             } else {
-                try shell.stderr().print("alias: {s}: not found\n", .{arg});
+                try shell.diagnostics().print("alias: {s}: not found\n", .{arg});
                 return 1;
             }
         }
@@ -2468,7 +2468,7 @@ fn source(shell: *Shell, args: []const []const u8) !u8 {
     var start: usize = 1;
     if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
     if (start >= args.len) {
-        try shell.stderr().print("{s}: filename argument required\n", .{args[0]});
+        try shell.diagnostics().print("{s}: filename argument required\n", .{args[0]});
         return 1;
     }
     return sourceFileWithArgs(shell, args[0], args[start], args[start + 1 ..]);
@@ -2483,7 +2483,7 @@ pub fn sourceFile(shell: *Shell, filename: []const u8) !u8 {
 
 fn sourceFileWithArgs(shell: *Shell, builtin_name: []const u8, filename: []const u8, extra_args: []const []const u8) !u8 {
     const file = std.Io.Dir.cwd().openFile(compat.io(), filename, .{}) catch {
-        try shell.stderr().print("{s}: {s}: No such file or directory\n", .{ builtin_name, filename });
+        try shell.diagnostics().print("{s}: {s}: No such file or directory\n", .{ builtin_name, filename });
         return 1;
     };
     defer file.close(compat.io());
@@ -2497,13 +2497,13 @@ fn sourceFileWithArgs(shell: *Shell, builtin_name: []const u8, filename: []const
         const n = file.readStreaming(compat.io(), &.{chunk[0..]}) catch |err| switch (err) {
             error.EndOfStream => break,
             else => {
-                try shell.stderr().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
+                try shell.diagnostics().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
                 return 1;
             },
         };
         if (n == 0) break;
         if (content.items.len + n > types.MAX_SCRIPT_LENGTH) {
-            try shell.stderr().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
+            try shell.diagnostics().print("{s}: {s}: Error reading file\n", .{ builtin_name, filename });
             return 1;
         }
         try content.appendSlice(shell.allocator, chunk[0..n]);
@@ -2529,13 +2529,13 @@ fn sourceFileWithArgs(shell: *Shell, builtin_name: []const u8, filename: []const
     defer if (have_args) eval_mod.restorePositionals(shell, saved.items);
 
     var p = parser.Parser.init(content.items, shell.allocator) catch {
-        try shell.stderr().print("{s}: {s}: Parse error\n", .{ builtin_name, filename });
+        try shell.diagnostics().print("{s}: {s}: Parse error\n", .{ builtin_name, filename });
         return 2;
     };
     defer p.deinit();
 
     const tree = p.parse() catch {
-        try shell.stderr().print("{s}: {s}: Syntax error\n", .{ builtin_name, filename });
+        try shell.diagnostics().print("{s}: {s}: Syntax error\n", .{ builtin_name, filename });
         return 2;
     };
 
@@ -2582,7 +2582,7 @@ fn eval(shell: *Shell, args: []const []const u8) !u8 {
 
 fn exec(shell: *Shell, args: []const []const u8) !u8 {
     if (args.len < 2) {
-        try shell.stderr().writeAll("exec: usage: exec command [arguments]\n");
+        try shell.diagnostics().writeAll("exec: usage: exec command [arguments]\n");
         return 1;
     }
 
@@ -2600,7 +2600,7 @@ fn exec(shell: *Shell, args: []const []const u8) !u8 {
             break;
         } else if (std.mem.eql(u8, a, "-a")) {
             if (i + 1 >= args.len) {
-                try shell.stderr().writeAll("exec: -a: option requires an argument\n");
+                try shell.diagnostics().writeAll("exec: -a: option requires an argument\n");
                 return 2;
             }
             i += 1;
@@ -2632,8 +2632,8 @@ fn exec(shell: *Shell, args: []const []const u8) !u8 {
     const err = compat.posix.execvpeZ(path_z.ptr, argv, envp);
     // bash: 127 and "not found" when nothing was found, 126 otherwise.
     const missing = err == error.FileNotFound or err == error.NotDir;
-    shell.stderr().print("exec: {s}: {s}\n", .{ cmd_name, if (missing) "not found" else "cannot execute" }) catch {};
-    shell.stderr().flush() catch {};
+    shell.diagnostics().print("exec: {s}: {s}\n", .{ cmd_name, if (missing) "not found" else "cannot execute" }) catch {};
+    shell.diagnostics().flush() catch {};
     compat.posix.exit(if (missing) 127 else 126);
 }
 
@@ -2661,13 +2661,13 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
             't' => type_only = true,
             'p' => path_only = true,
             else => {
-                try shell.stderr().print("type: -{c}: invalid option\n", .{f});
+                try shell.diagnostics().print("type: -{c}: invalid option\n", .{f});
                 return 2;
             },
         };
     }
     if (i >= args.len) {
-        try shell.stderr().writeAll("type: usage: type [-atp] name [name ...]\n");
+        try shell.diagnostics().writeAll("type: usage: type [-atp] name [name ...]\n");
         return 1;
     }
 
@@ -2714,7 +2714,7 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
             }
         }
         if (!found) {
-            try shell.stderr().print("type: {s}: not found\n", .{name});
+            try shell.diagnostics().print("type: {s}: not found\n", .{name});
             ret = 1;
         }
     }
@@ -2757,7 +2757,7 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
             'p' => print_cmd = true,
             'o' => o_mode = true,
             else => {
-                try shell.stderr().print("shopt: -{c}: invalid option\nshopt: usage: shopt [-opqsu] [optname ...]\n", .{f});
+                try shell.diagnostics().print("shopt: -{c}: invalid option\nshopt: usage: shopt [-opqsu] [optname ...]\n", .{f});
                 return 2;
             },
         };
@@ -2771,7 +2771,7 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
             if (shellOptionOn(shell, n)) |on| {
                 if (set_mode) |want| {
                     if (!setShellOption(shell, n, want)) {
-                        try shell.stderr().print("shopt: {s}: invalid shell option name\n", .{n});
+                        try shell.diagnostics().print("shopt: {s}: invalid shell option name\n", .{n});
                         return 1;
                     }
                 } else if (print_cmd) {
@@ -2783,7 +2783,7 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
                     try shell.stdout().print("{s:<20}\t{s}\n", .{ n, if (on) "on" else "off" });
                 }
             } else {
-                try shell.stderr().print("shopt: {s}: invalid shell option name\n", .{n});
+                try shell.diagnostics().print("shopt: {s}: invalid shell option name\n", .{n});
                 return 1;
             }
         }
@@ -2811,14 +2811,14 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
                     if (o.ptr) |p| {
                         p.* = want;
                     } else if (want) {
-                        try shell.stderr().print("shopt: {s}: not supported by pzish\n", .{o.name});
+                        try shell.diagnostics().print("shopt: {s}: not supported by pzish\n", .{o.name});
                         status = 1;
                     }
                 },
                 .readonly_silent => {}, // bash: shopt -s/-u login_shell is a no-op with status 0
                 .always_on => {
                     if (!want) {
-                        try shell.stderr().print("shopt: {s}: cannot unset (pzish history is always append-only)\n", .{o.name});
+                        try shell.diagnostics().print("shopt: {s}: cannot unset (pzish history is always append-only)\n", .{o.name});
                         status = 1;
                     }
                 },
@@ -2839,7 +2839,7 @@ fn shopt(shell: *Shell, args: []const []const u8) !u8 {
             if (std.mem.eql(u8, n, o.name)) known = true;
         }
         if (!known) {
-            try shell.stderr().print("shopt: {s}: invalid shell option name\n", .{n});
+            try shell.diagnostics().print("shopt: {s}: invalid shell option name\n", .{n});
             status = 1;
         }
     }
@@ -2879,7 +2879,7 @@ fn hash(shell: *Shell, args: []const []const u8) !u8 {
     var status: u8 = 0;
     for (args[start..]) |name| {
         if (shell.lookupCommand(name) == null) {
-            try shell.stderr().print("hash: {s}: not found\n", .{name});
+            try shell.diagnostics().print("hash: {s}: not found\n", .{name});
             status = 1;
         } else {
             shell.resetCommandHit(name);
@@ -2891,7 +2891,7 @@ fn hash(shell: *Shell, args: []const []const u8) !u8 {
 fn history(shell: *Shell, args: []const []const u8) !u8 {
     _ = args;
     const h = shell.history orelse {
-        try shell.stderr().writeAll("history: not available\n");
+        try shell.diagnostics().writeAll("history: not available\n");
         return 1;
     };
 
@@ -2958,7 +2958,7 @@ fn fg(shell: *Shell, args: []const []const u8) !u8 {
     if (args.len > 1) {
         job = shell.job_table.parseJobSpec(args[1]);
         if (job == null) {
-            try shell.stderr().print("fg: {s}: no such job\n", .{args[1]});
+            try shell.diagnostics().print("fg: {s}: no such job\n", .{args[1]});
             return 1;
         }
     } else {
@@ -2967,7 +2967,7 @@ fn fg(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     if (job == null) {
-        try shell.stderr().writeAll("fg: no current job\n");
+        try shell.diagnostics().writeAll("fg: no current job\n");
         return 1;
     }
 
@@ -2998,7 +2998,7 @@ fn bg(shell: *Shell, args: []const []const u8) !u8 {
     if (args.len > 1) {
         job = shell.job_table.parseJobSpec(args[1]);
         if (job == null) {
-            try shell.stderr().print("bg: {s}: no such job\n", .{args[1]});
+            try shell.diagnostics().print("bg: {s}: no such job\n", .{args[1]});
             return 1;
         }
     } else {
@@ -3006,14 +3006,14 @@ fn bg(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     if (job == null) {
-        try shell.stderr().writeAll("bg: no current job\n");
+        try shell.diagnostics().writeAll("bg: no current job\n");
         return 1;
     }
 
     const j = job.?;
 
     if (j.state != .stopped) {
-        try shell.stderr().print("bg: job {d} already in background\n", .{j.id});
+        try shell.diagnostics().print("bg: job {d} already in background\n", .{j.id});
         return 0;
     }
 
@@ -3042,13 +3042,13 @@ fn wait(shell: *Shell, args: []const []const u8) !u8 {
             var pid: compat.posix.pid_t = 0;
             if (spec.len > 0 and spec[0] == '%') {
                 const job = shell.job_table.parseJobSpec(spec) orelse {
-                    try shell.stderr().print("wait: {s}: no such job\n", .{spec});
+                    try shell.diagnostics().print("wait: {s}: no such job\n", .{spec});
                     return 127;
                 };
                 pid = job.pgid;
             } else {
                 pid = std.fmt.parseInt(compat.posix.pid_t, spec, 10) catch {
-                    try shell.stderr().print("wait: {s}: invalid pid\n", .{spec});
+                    try shell.diagnostics().print("wait: {s}: invalid pid\n", .{spec});
                     return 1;
                 };
             }
@@ -3078,7 +3078,7 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
     const end_of_options = start < args.len and std.mem.eql(u8, args[start], "--");
     if (end_of_options) start += 1;
     if (start >= args.len) {
-        try shell.stderr().writeAll("kill: usage: kill [-signal] pid\n");
+        try shell.diagnostics().writeAll("kill: usage: kill [-signal] pid\n");
         return 2;
     }
 
@@ -3088,7 +3088,7 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
     // -l lists signal names, derived from the one authoritative Signal enum
     // (shared with `trap`) so the list can never drift from what's accepted.
     if (args[start].len == 0) {
-        try shell.stderr().print("kill: invalid pid: {s}\n", .{args[start]});
+        try shell.diagnostics().print("kill: invalid pid: {s}\n", .{args[start]});
         return 1;
     }
 
@@ -3096,7 +3096,7 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
         if (start + 1 < args.len) {
             // `kill -l 15` names that signal (#182).
             const num = std.fmt.parseInt(u8, args[start + 1], 10) catch {
-                try shell.stderr().print("kill: {s}: invalid signal specification\n", .{args[start + 1]});
+                try shell.diagnostics().print("kill: {s}: invalid signal specification\n", .{args[start + 1]});
                 return 1;
             };
             inline for (@import("compat.zig").enumFields(Shell.TrapTable.Signal)) |f| {
@@ -3105,7 +3105,7 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
                     return 0;
                 }
             }
-            try shell.stderr().print("kill: {s}: invalid signal specification\n", .{args[start + 1]});
+            try shell.diagnostics().print("kill: {s}: invalid signal specification\n", .{args[start + 1]});
             return 1;
         }
         inline for (@import("compat.zig").enumFields(Shell.TrapTable.Signal), 0..) |f, i| {
@@ -3118,11 +3118,11 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
     // `kill -s TERM pid` (#182)
     if (std.mem.eql(u8, args[start], "-s")) {
         if (start + 2 >= args.len) {
-            try shell.stderr().writeAll("kill: usage: kill -s signal pid\n");
+            try shell.diagnostics().writeAll("kill: usage: kill -s signal pid\n");
             return 2;
         }
         const parsed = Shell.TrapTable.Signal.fromName(args[start + 1]) orelse {
-            try shell.stderr().print("kill: {s}: invalid signal specification\n", .{args[start + 1]});
+            try shell.diagnostics().print("kill: {s}: invalid signal specification\n", .{args[start + 1]});
             return 1;
         };
         sig = @intFromEnum(parsed);
@@ -3135,32 +3135,32 @@ fn kill(shell: *Shell, args: []const []const u8) !u8 {
     if (!end_of_options and args[start][0] == '-') {
         const sig_str = args[start][1..];
         const parsed = Shell.TrapTable.Signal.fromName(sig_str) orelse {
-            try shell.stderr().print("kill: {s}: invalid signal specification\n", .{sig_str});
+            try shell.diagnostics().print("kill: {s}: invalid signal specification\n", .{sig_str});
             return 1;
         };
         sig = @intFromEnum(parsed);
         // Reject pseudo-signals (EXIT/250..252) that std.posix.kill maps to
         // `.INVAL => unreachable` (#158); numeric 0 is a valid signal.
         if (sig >= 250 or std.mem.eql(u8, sig_str, "EXIT")) {
-            try shell.stderr().print("kill: {s}: invalid signal specification\n", .{sig_str});
+            try shell.diagnostics().print("kill: {s}: invalid signal specification\n", .{sig_str});
             return 1;
         }
         pid_start = start + 1;
     }
 
     if (pid_start >= args.len) {
-        try shell.stderr().writeAll("kill: usage: kill [-signal] pid\n");
+        try shell.diagnostics().writeAll("kill: usage: kill [-signal] pid\n");
         return 2;
     }
 
     for (args[pid_start..]) |pid_str| {
         const pid = std.fmt.parseInt(compat.posix.pid_t, pid_str, 10) catch {
-            try shell.stderr().print("kill: invalid pid: {s}\n", .{pid_str});
+            try shell.diagnostics().print("kill: invalid pid: {s}\n", .{pid_str});
             return 1;
         };
         if (std.enums.fromInt(compat.posix.SIG, sig)) |s| {
             compat.posix.kill(pid, s) catch {
-                try shell.stderr().print("kill: {d}: operation not permitted\n", .{pid});
+                try shell.diagnostics().print("kill: {d}: operation not permitted\n", .{pid});
                 return 1;
             };
         }
@@ -3188,7 +3188,7 @@ fn sessionCmd(shell: *Shell, args: []const []const u8) !u8 {
                 json = true;
                 continue;
             }
-            try shell.stderr().print("session: unknown list option: {s}\n", .{arg});
+            try shell.diagnostics().print("session: unknown list option: {s}\n", .{arg});
             return 2;
         }
         try session_mod.listRegistry(shell, json);
@@ -3198,11 +3198,11 @@ fn sessionCmd(shell: *Shell, args: []const []const u8) !u8 {
     const sub = args[1];
     if (std.mem.eql(u8, sub, "answer")) {
         if (args.len < 4) {
-            try shell.stderr().writeAll("session: usage: session answer <id> <text>\n");
+            try shell.diagnostics().writeAll("session: usage: session answer <id> <text>\n");
             return 1;
         }
         const id = std.fmt.parseInt(u32, args[2], 10) catch {
-            try shell.stderr().writeAll("session: invalid session id\n");
+            try shell.diagnostics().writeAll("session: invalid session id\n");
             return 1;
         };
         // join the remaining words back into one answer string
@@ -3217,11 +3217,11 @@ fn sessionCmd(shell: *Shell, args: []const []const u8) !u8 {
 
     if (std.mem.eql(u8, sub, "kill") or std.mem.eql(u8, sub, "log")) {
         if (args.len < 3) {
-            try shell.stderr().print("session: usage: session {s} <id>\n", .{sub});
+            try shell.diagnostics().print("session: usage: session {s} <id>\n", .{sub});
             return 1;
         }
         const id = std.fmt.parseInt(u32, args[2], 10) catch {
-            try shell.stderr().writeAll("session: invalid session id\n");
+            try shell.diagnostics().writeAll("session: invalid session id\n");
             return 1;
         };
         if (sub[0] == 'k') {
@@ -3239,11 +3239,11 @@ fn sessionCmd(shell: *Shell, args: []const []const u8) !u8 {
             try out.print("{s}\n", .{path});
             return 0;
         }
-        try shell.stderr().print("session: no session {d}\n", .{id});
+        try shell.diagnostics().print("session: no session {d}\n", .{id});
         return 1;
     }
 
-    try shell.stderr().writeAll("session: usage: session [list [--json] | answer <id> <text> | kill <id> | log <id>]\n");
+    try shell.diagnostics().writeAll("session: usage: session [list [--json] | answer <id> <text> | kill <id> | log <id>]\n");
     return 1;
 }
 
@@ -3271,7 +3271,7 @@ fn disown(shell: *Shell, args: []const []const u8) !u8 {
                     'r' => running_only = true,
                     'h' => {}, // mark to not receive SIGHUP (no-op for now)
                     else => {
-                        try shell.stderr().print("disown: invalid option: -{c}\n", .{c});
+                        try shell.diagnostics().print("disown: invalid option: -{c}\n", .{c});
                         return 1;
                     },
                 }
@@ -3304,7 +3304,7 @@ fn disown(shell: *Shell, args: []const []const u8) !u8 {
         if (shell.job_table.getCurrentJob()) |job| {
             shell.job_table.removeJob(job.id);
         } else {
-            try shell.stderr().writeAll("disown: no current job\n");
+            try shell.diagnostics().writeAll("disown: no current job\n");
             return 1;
         }
         return 0;
@@ -3317,7 +3317,7 @@ fn disown(shell: *Shell, args: []const []const u8) !u8 {
                 shell.job_table.removeJob(job.id);
             }
         } else {
-            try shell.stderr().print("disown: {s}: no such job\n", .{spec});
+            try shell.diagnostics().print("disown: {s}: no such job\n", .{spec});
             return 1;
         }
     }
@@ -3383,7 +3383,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
                         try shell.stdout().print("trap -- '{s}' {s}\n", .{ cmd, @tagName(sig) });
                     }
                 } else {
-                    try shell.stderr().print("trap: {s}: invalid signal\n", .{sig_name});
+                    try shell.diagnostics().print("trap: {s}: invalid signal\n", .{sig_name});
                     return 1;
                 }
             }
@@ -3397,7 +3397,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
     var cmd_start: usize = 1;
     if (cmd_start < args.len and std.mem.eql(u8, args[cmd_start], "--")) cmd_start += 1;
     if (cmd_start + 1 >= args.len) {
-        try shell.stderr().writeAll("trap: usage: trap [-lp] [cmd] [signal ...]\n");
+        try shell.diagnostics().writeAll("trap: usage: trap [-lp] [cmd] [signal ...]\n");
         return 1;
     }
 
@@ -3416,7 +3416,7 @@ fn trap(shell: *Shell, args: []const []const u8) !u8 {
             try shell.traps.set(shell.allocator, sig, cmd);
             Shell.installSignalDisposition(sig, cmd);
         } else {
-            try shell.stderr().print("trap: {s}: invalid signal\n", .{sig_name});
+            try shell.diagnostics().print("trap: {s}: invalid signal\n", .{sig_name});
             return 1;
         }
     }
@@ -3432,7 +3432,7 @@ fn letBuiltin(shell: *Shell, args: []const []const u8) !u8 {
     var status: u8 = 0;
     for (args[1..]) |expr| {
         const v = arith.evaluateArithSource(shell, expr) catch {
-            try shell.stderr().print("let: {s}: arithmetic error\n", .{expr});
+            try shell.diagnostics().print("let: {s}: arithmetic error\n", .{expr});
             return 1;
         };
         if (v == 0) status = 1;
@@ -3449,7 +3449,7 @@ const libc_setrlimit = @extern(*const fn (c_int, *const RLimit) callconv(.c) c_i
 fn umaskBuiltin(shell: *Shell, args: []const []const u8) !u8 {
     if (args.len > 1) {
         const mode = std.fmt.parseInt(u32, args[1], 8) catch {
-            try shell.stderr().print("umask: {s}: invalid octal mode\n", .{args[1]});
+            try shell.diagnostics().print("umask: {s}: invalid octal mode\n", .{args[1]});
             return 1;
         };
         _ = libc_umask(mode & 0o777);
@@ -3468,21 +3468,21 @@ fn ulimitBuiltin(shell: *Shell, args: []const []const u8) !u8 {
     const RLIMIT_NOFILE = if (builtin.os.tag.isDarwin()) 4 else 7;
     var lim: RLimit = undefined;
     if (libc_getrlimit(RLIMIT_NOFILE, &lim) != 0) {
-        try shell.stderr().writeAll("ulimit: cannot query resource limit\n");
+        try shell.diagnostics().writeAll("ulimit: cannot query resource limit\n");
         return 1;
     }
     if (args.len > 1 and !std.mem.eql(u8, args[1], "-n")) {
-        try shell.stderr().print("ulimit: unsupported option: {s}\n", .{args[1]});
+        try shell.diagnostics().print("ulimit: unsupported option: {s}\n", .{args[1]});
         return 1;
     }
     if (args.len > 2) {
         const n = std.fmt.parseInt(u64, args[2], 10) catch {
-            try shell.stderr().print("ulimit: {s}: invalid number\n", .{args[2]});
+            try shell.diagnostics().print("ulimit: {s}: invalid number\n", .{args[2]});
             return 1;
         };
         lim.cur = n;
         if (libc_setrlimit(RLIMIT_NOFILE, &lim) != 0) {
-            try shell.stderr().writeAll("ulimit: cannot set resource limit\n");
+            try shell.diagnostics().writeAll("ulimit: cannot set resource limit\n");
             return 1;
         }
         return 0;
@@ -3497,7 +3497,7 @@ fn exit(shell: *Shell, args: []const []const u8) !u8 {
     const code: u8 = blk: {
         if (arg_idx < args.len) {
             break :blk parseExitStatus(args[arg_idx]) orelse {
-                try shell.stderr().print("pzish: exit: {s}: numeric argument required\n", .{args[arg_idx]});
+                try shell.diagnostics().print("pzish: exit: {s}: numeric argument required\n", .{args[arg_idx]});
                 break :blk 2;
             };
         }
@@ -3520,12 +3520,12 @@ fn parseExitStatus(s: []const u8) ?u8 {
 
 fn returnCmd(shell: *Shell, args: []const []const u8) !u8 {
     if (shell.function_depth == 0 and shell.source_depth == 0) {
-        try shell.stderr().writeAll("pzish: return: can only `return' from a function or sourced script\n");
+        try shell.diagnostics().writeAll("pzish: return: can only `return' from a function or sourced script\n");
         return 2;
     }
     const code: u8 = if (args.len > 1)
         parseExitStatus(args[1]) orelse blk: {
-            try shell.stderr().print("pzish: return: {s}: numeric argument required\n", .{args[1]});
+            try shell.diagnostics().print("pzish: return: {s}: numeric argument required\n", .{args[1]});
             break :blk 2;
         }
     else
@@ -3542,7 +3542,7 @@ fn builtinCmd(shell: *Shell, args: []const []const u8) !u8 {
     if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
     if (start >= args.len) return 0;
     if (try dispatch(shell, args[start], args[start..])) |rc| return rc;
-    try shell.stderr().print("builtin: {s}: not a shell builtin\n", .{args[start]});
+    try shell.diagnostics().print("builtin: {s}: not a shell builtin\n", .{args[start]});
     return 1;
 }
 
@@ -3606,7 +3606,7 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
                 else
                     try shell.stdout().print("{s}\n", .{path});
             } else {
-                if (verbose) try shell.stderr().print("{s}: not found\n", .{name});
+                if (verbose) try shell.diagnostics().print("{s}: not found\n", .{name});
                 ret = 1;
             }
         }
@@ -3646,7 +3646,7 @@ fn compgenCmd(shell: *Shell, args: []const []const u8) !u8 {
     // bash's compgen takes `-b` as an option and treats `--` as a normal word
     // (completing builtin names starting with "-b"), not an option terminator.
     if (args.len < 2 or !std.mem.eql(u8, args[1], "-b")) {
-        try shell.stderr().writeAll("compgen: usage: compgen -b\n");
+        try shell.diagnostics().writeAll("compgen: usage: compgen -b\n");
         return 2;
     }
     for (table) |b| try shell.stdout().print("{s}\n", .{b.name});
@@ -4126,7 +4126,7 @@ fn formatDuration(ns: f64) [12]u8 {
 
 fn setVar(shell: *Shell, name: []const u8, value: []const u8) !void {
     if (shell.isReadonly(name)) {
-        try shell.stderr().print("pzish: {s}: readonly variable\n", .{name});
+        try shell.diagnostics().print("pzish: {s}: readonly variable\n", .{name});
         return error.ReadonlyVariable;
     }
     // Apply declare attributes, then delegate to the single assignment owner.
