@@ -143,6 +143,7 @@ pub fn expansionEnd(text: []const u8, at: usize) usize {
                     }
                     wlen = 0;
                 }
+                if (ch == '(' and case_state == 2) continue; // optional case-pattern '('
                 if (ch == ')' and case_state == 2) {
                     case_state = 3;
                     continue;

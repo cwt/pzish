@@ -1920,6 +1920,9 @@ in
 rc=1' 0 \
     "'$ZISH' -c 'time [[ a = a ]]; echo rc=\$?; time ! false; echo rc=\$?; time ((1)); echo rc=\$?; time { true; }; echo rc=\$?; time (true); echo rc=\$?; time for i in 1; do echo \$i; done; echo rc=\$?; time if true; then echo y; fi; echo rc=\$?; time f(){ echo in; }; f; ! time true; echo rc=\$?' | grep -v 's total'"
 
+same_as_bash "case leading-( patterns inside nested command substitution (#268)" \
+    'new_dirs=$( ( printf "/a\n/b\n" ) | ( new_dirs=; while read -r p; do case ":$XDG:" in (*":$p:"*) :;; (*) new_dirs=${new_dirs:+${new_dirs}:}$p;; esac; done; echo "$new_dirs" ) ); echo "new_dirs=$new_dirs"'
+
 expect "CLI -s, -n diagnostics, bare -, -v, --rcfile, --noprofile (#249)" '1=foo
 DASH
 n_rc=2

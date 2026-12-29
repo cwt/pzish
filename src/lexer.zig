@@ -250,6 +250,9 @@ pub const Lexer = struct {
                 return false;
             }
             self.flushSubstWord();
+            // `case x in (pat) ...` uses optional '(' before a pattern;
+            // neither that '(' nor the pattern's ')' are substitution parens.
+            if (ch == '(' and self.subst_case_state == .pattern) return true;
             if (ch == ')' and self.subst_case_state == .pattern) {
                 self.subst_case_state = .body;
                 return true;
