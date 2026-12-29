@@ -34,7 +34,6 @@
 // be useful. PATH resolution and environment come from std.process.spawn.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const feat = @import("lib/feat.zig");
 
 const STDOUT = 1;
@@ -46,7 +45,6 @@ const Job = struct {
     child: ?std.process.Child = null,
     out_file: ?std.Io.File = null,
     failed: bool = false,
-    done: bool = false,
 };
 
 // Whether per-job output grouping is available. It needs a writable temp file;
@@ -236,42 +234,6 @@ fn runAll(io: std.Io, alloc: std.mem.Allocator, template: []const []const u8, it
             active += 1;
         }
         if (launched == finished) break;
-        if (builtin.os.tag == .linux) {
-            // Reap whichever child finished, not head-of-line in launch order,
-            // so a slow early job never leaves later children as zombies (#265).
-            const w = std.os.linux;
-            var reaped_any = false;
-            while (true) {
-                var status: u32 = 0;
-                const rc: isize = @bitCast(w.waitpid(-1, @ptrCast(&status), w.W.NOHANG));
-                if (rc <= 0) break;
-                const pid: std.posix.pid_t = @intCast(rc);
-                var idx: usize = 0;
-                while (idx < launched) : (idx += 1) {
-                    if (jobs[idx].child) |c| if (c.id == pid) break;
-                }
-                if (idx >= launched) continue;
-                var j = &jobs[idx];
-                const st: u32 = @bitCast(status);
-                j.failed = (st & 0x7f) != 0 or ((st >> 8) & 0xff) != 0;
-                if (j.child) |*c| c.id = null; // already reaped above
-                j.child = null;
-                if (j.failed) failures += 1;
-                flushJob(io, j);
-                j.done = true;
-                finished += 1;
-                active -= 1;
-                reaped_any = true;
-            }
-            if (!reaped_any and finished < num_jobs and active > 0) {
-                const dur: std.Io.Clock.Duration = .{
-                    .raw = .fromNanoseconds(5 * std.time.ns_per_ms),
-                    .clock = .awake,
-                };
-                dur.sleep(io) catch {};
-            }
-            continue;
-        }
         const j = &jobs[finished];
         if (j.child) |*child| {
             const term = child.wait(io) catch null;
