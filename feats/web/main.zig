@@ -53,27 +53,52 @@ fn curlGet(init: std.process.Init, url: []const u8) ?[]u8 {
         .stderr = .inherit,
     }) catch return null;
     var buf: std.ArrayListUnmanaged(u8) = .empty;
+    var capped = false;
     if (child.stdout) |out_file| {
         var tmp: [65536]u8 = undefined;
         while (buf.items.len < FETCH_CAP) {
-            const n = out_file.readStreaming(init.io, &.{tmp[0..]}) catch break;
+            const want = @min(tmp.len, FETCH_CAP - buf.items.len);
+            const n = out_file.readStreaming(init.io, &.{tmp[0..want]}) catch break;
             if (n == 0) break;
             buf.appendSlice(alloc, tmp[0..n]) catch break;
         }
+        capped = buf.items.len >= FETCH_CAP;
         out_file.close(init.io);
         child.stdout = null;
     }
-    const term = child.wait(init.io) catch return null;
-    // A failed fetch is not an empty page. curl exits non-zero for a DNS
-    // failure, a timeout, or a refused connection, and returning an empty slice
-    // for those made the caller report success with no output — indistinguishable
-    // from a page that really was empty, and unreachable from the feat's own
-    // "fetch failed" path. Fail closed instead.
-    switch (term) {
-        .exited => |code| if (code != 0) return null,
-        else => return null,
+    // Reaching the cap is a bounded prefix, NOT a fetch error: kill/reap curl
+    // promptly instead of letting it SIGPIPE/fail and reporting "fetch failed"
+    // (#259). Child.kill reaps the child, so wait() must not follow it.
+    if (capped) {
+        child.kill(init.io);
+        const capped_result = buf.toOwnedSlice(alloc) catch {
+            buf.deinit(alloc);
+            return null;
+        };
+        return capped_result;
     }
-    return buf.toOwnedSlice(alloc) catch null;
+    const term = child.wait(init.io) catch {
+        buf.deinit(alloc);
+        return null;
+    };
+    // A failed fetch is not an empty page. curl exits non-zero for a DNS
+    // failure, a timeout, or a refused connection, and returning an empty
+    // slice for those made the caller report success with no output.
+    switch (term) {
+        .exited => |code| if (code != 0) {
+            buf.deinit(alloc);
+            return null;
+        },
+        else => {
+            buf.deinit(alloc);
+            return null;
+        },
+    }
+    const result = buf.toOwnedSlice(alloc) catch {
+        buf.deinit(alloc);
+        return null;
+    };
+    return result;
 }
 
 // --- text transforms ---------------------------------------------------------
@@ -129,10 +154,12 @@ fn decodeEntities(s: []const u8) []u8 {
             const Ent = struct { k: []const u8, v: []const u8 };
             const ents = [_]Ent{
                 .{ .k = "&amp;", .v = "&" },   .{ .k = "&lt;", .v = "<" },
-                .{ .k = "&gt;", .v = ">" },     .{ .k = "&quot;", .v = "\"" },
-                .{ .k = "&#39;", .v = "'" },    .{ .k = "&#x27;", .v = "'" },
-                .{ .k = "&nbsp;", .v = " " },   .{ .k = "&mdash;", .v = "—" },
-                .{ .k = "&ndash;", .v = "-" },  .{ .k = "&hellip;", .v = "…" },
+                .{ .k = "&gt;", .v = ">" },    .{ .k = "&quot;", .v = "\"" },
+                .{ .k = "&#39;", .v = "'" },   .{ .k = "&#x27;", .v = "'" },
+                .{ .k = "&nbsp;", .v = " " },
+                .{ .k = "&mdash;", .v = "—" },
+                .{ .k = "&ndash;", .v = "-" },
+                .{ .k = "&hellip;", .v = "…" },
             };
             var matched = false;
             for (ents) |e| {
@@ -195,13 +222,13 @@ fn htmlToText(html: []const u8) []u8 {
     while (i < html.len) {
         if (html[i] == '<') {
             // skip <script…>…</script> and <style…>…</style> wholesale
-            if (findCI(html, "<script", i) == i) {
+            if (std.ascii.startsWithIgnoreCase(html[i..], "<script")) {
                 if (findCI(html, "</script>", i)) |e| {
                     i = e + "</script>".len;
                     continue;
                 } else break;
             }
-            if (findCI(html, "<style", i) == i) {
+            if (std.ascii.startsWithIgnoreCase(html[i..], "<style")) {
                 if (findCI(html, "</style>", i)) |e| {
                     i = e + "</style>".len;
                     continue;
@@ -210,7 +237,7 @@ fn htmlToText(html: []const u8) []u8 {
             // block boundaries → newline
             const blocks = [_][]const u8{ "</p", "<br", "</div", "</li", "</tr", "</h1", "</h2", "</h3", "</h4", "</h5", "</h6", "</section", "</article" };
             for (blocks) |b| {
-                if (findCI(html, b, i) == i) {
+                if (std.ascii.startsWithIgnoreCase(html[i..], b)) {
                     s.append(alloc, '\n') catch {};
                     break;
                 }
