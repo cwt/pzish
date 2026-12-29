@@ -1121,7 +1121,9 @@ fn setPipeStatus(shell: *Shell, status: u8) void {
     }
     var b: [4]u8 = undefined;
     const s = std.fmt.bufPrint(&b, "{d}", .{status}) catch "0";
-    shell.setArray("PIPESTATUS", &.{s}) catch {};
+    shell.setArray("PIPESTATUS", &.{s}) catch |err| {
+        shell.diagnostics().print("pzish: PIPESTATUS: {}\n", .{err}) catch {};
+    };
 }
 
 pub fn evaluateCommand(shell: *Shell, node: *const ast.AstNode) !u8 {
@@ -1202,7 +1204,7 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
 
         if (shell.isReadonly(name)) {
             shell.allocator.free(expanded);
-            try shell.stderr().print("pzish: {s}: readonly variable\n", .{name});
+            try shell.diagnostics().print("pzish: {s}: readonly variable\n", .{name});
             return 1;
         }
         prefix[i].name = name;
@@ -1259,11 +1261,11 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
         defer expanded.deinit(shell.allocator);
         const arg = std.mem.trim(u8, expanded.slice, " \t\n\r");
         const n = std.fmt.parseInt(u32, arg, 10) catch {
-            try shell.stderr().print("pzish: {s}: {s}: numeric argument required\n", .{ raw_cmd, arg });
+            try shell.diagnostics().print("pzish: {s}: {s}: numeric argument required\n", .{ raw_cmd, arg });
             return error.InvalidLoopArg;
         };
         if (n == 0) {
-            try shell.stderr().print("pzish: {s}: {s}: loop count out of range\n", .{ raw_cmd, arg });
+            try shell.diagnostics().print("pzish: {s}: {s}: loop count out of range\n", .{ raw_cmd, arg });
             if (shell.loop_depth > 0) shell.loop_break = 1;
             return error.InvalidLoopCount;
         }
@@ -1801,7 +1803,7 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
     // expanded_args holds [:0]const u8, so only the pointer array is allocated —
     // sized to the command, because a glob expands past any fixed bound.
     var argv_store = argv_mod.fromSentinel(shell.allocator, expanded_args.items) catch {
-        try shell.stderr().writeAll("pzish: argument list too long\n");
+        try shell.diagnostics().writeAll("pzish: argument list too long\n");
         return 1;
     };
     defer argv_store.deinit();
@@ -2297,7 +2299,9 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
     }
 
     // Expose the per-stage exit statuses as $PIPESTATUS.
-    if (!shell.forked_child) shell.setArray("PIPESTATUS", pstat_vals) catch {};
+    if (!shell.forked_child) shell.setArray("PIPESTATUS", pstat_vals) catch |err| {
+        shell.diagnostics().print("pzish: PIPESTATUS: {}\n", .{err}) catch {};
+    };
 
     // pipefail: return first non-zero status if any command failed
     return if (shell.opt_pipefail and pipefail_status != 0) pipefail_status else last_status;
@@ -2378,7 +2382,7 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
         // COMMAND with exit 1 and a diagnostic — it must not abort the whole
         // shell/script.
         applyRedirect(shell, chain.items[idx], &saver) catch |err| {
-            shell.stderr().print("pzish: {s}\n", .{redirectErrorText(err)}) catch {};
+            shell.diagnostics().print("pzish: {s}\n", .{redirectErrorText(err)}) catch {};
             saver.restoreAll();
             return 1;
         };
@@ -2406,7 +2410,7 @@ pub fn evaluateRedirect(shell: *Shell, node: *const ast.AstNode) !u8 {
     if (shell.stdout().flush()) |_| {} else |err| {
         shell.stdout().end = 0;
         shell.stdout_writer.err = null;
-        shell.stderr().print("pzish: write error: {s}\n", .{
+        shell.diagnostics().print("pzish: write error: {s}\n", .{
             writeErrorText(shell.stdout_writer.write_file_err orelse err),
         }) catch {};
         out_status = 1;
@@ -3351,7 +3355,7 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     const base_name = if (name.len > 0 and name[name.len - 1] == '+') name[0 .. name.len - 1] else name;
     const arr_base = if (std.mem.indexOfScalar(u8, base_name, '[')) |lb| base_name[0..lb] else base_name;
     if (shell.isReadonly(arr_base)) {
-        try shell.stderr().print("pzish: {s}: readonly variable\n", .{arr_base});
+        try shell.diagnostics().print("pzish: {s}: readonly variable\n", .{arr_base});
         return 1;
     }
 
@@ -3368,7 +3372,7 @@ pub fn evaluateAssignment(shell: *Shell, node: *const ast.AstNode) !u8 {
     const index_name = name; // trailing '+' already stripped above
     if (expand_mod.splitSubscript(index_name)) |sub| {
         const index = (try expand_mod.subscriptIndex(shell, sub.name, sub.index)) orelse {
-            const w = shell.stderr();
+            const w = shell.diagnostics();
             w.print("pzish: {s}: bad array subscript\n", .{name}) catch {};
             w.flush() catch {};
             // Reported, so the boundary fails the command quietly — bash makes
@@ -4002,7 +4006,7 @@ const FieldBuilder = struct {
             } else if (self.shell.opt_nullglob) {
                 // no match, no field
             } else if (self.shell.opt_failglob) {
-                try self.shell.stderr().print("pzish: no match: {s}\n", .{self.pat.items});
+                try self.shell.diagnostics().print("pzish: no match: {s}\n", .{self.pat.items});
                 return error.GlobNoMatch;
             } else {
                 try self.out.append(self.shell.allocator, try self.shell.allocator.dupe(u8, self.cur.items));
@@ -4319,7 +4323,7 @@ fn appendGlobbedField(shell: *Shell, word: []const u8, out: *std.ArrayList([]con
         }
         if (shell.opt_nullglob) return;
         if (shell.opt_failglob) {
-            try shell.stderr().print("pzish: no match: {s}\n", .{word});
+            try shell.diagnostics().print("pzish: no match: {s}\n", .{word});
             return error.GlobNoMatch;
         }
     }
@@ -5741,7 +5745,7 @@ pub fn callFunction(shell: *Shell, name: []const u8, args: []const []const u8) !
     if (shell.variables.get("FUNCNEST")) |limit_str| {
         const limit = std.fmt.parseInt(usize, std.mem.trim(u8, limit_str, " \t"), 10) catch 0;
         if (limit > 0 and shell.function_depth >= limit) {
-            try shell.stderr().print("pzish: {s}: maximum function nesting level exceeded ({d})\n", .{ name, limit });
+            try shell.diagnostics().print("pzish: {s}: maximum function nesting level exceeded ({d})\n", .{ name, limit });
             return 1;
         }
     }
@@ -6171,7 +6175,7 @@ fn featRootsDiagnose(shell: *Shell) void {
     const nroots = featRoots(shell, &root_bufs, &roots);
     var i: usize = 0;
     while (i < nroots) : (i += 1) {
-        shell.stderr().print("pzish:   searched: {s}\n", .{roots[i]}) catch {};
+        shell.diagnostics().print("pzish:   searched: {s}\n", .{roots[i]}) catch {};
     }
 }
 
@@ -6179,21 +6183,21 @@ fn featRootsDiagnose(shell: *Shell) void {
 /// `label` is what the caller was asked to run — a script path, or `feat need`.
 pub fn scriptDepsDiagnose(shell: *Shell, label: []const u8, d: *const ScriptDeps) void {
     if (d.unknown) |line| {
-        shell.stderr().print("pzish: {s}: unknown zish directive: {s}\n", .{ label, line }) catch {};
-        shell.stderr().writeAll("pzish:   known directives: zish-deps:\n") catch {};
+        shell.diagnostics().print("pzish: {s}: unknown zish directive: {s}\n", .{ label, line }) catch {};
+        shell.diagnostics().writeAll("pzish:   known directives: zish-deps:\n") catch {};
     }
     var i: usize = 0;
     while (i < d.nmissing) : (i += 1) {
-        shell.stderr().print("pzish: {s}: missing feat dependency: {s}\n", .{ label, d.missing[i] }) catch {};
+        shell.diagnostics().print("pzish: {s}: missing feat dependency: {s}\n", .{ label, d.missing[i] }) catch {};
     }
     i = 0;
     while (i < d.nextra) : (i += 1) {
-        shell.stderr().print("pzish: {s}: extra feat dependency: {s} — extra feats are never auto-used by a script\n", .{ label, d.extra[i] }) catch {};
+        shell.diagnostics().print("pzish: {s}: extra feat dependency: {s} — extra feats are never auto-used by a script\n", .{ label, d.extra[i] }) catch {};
     }
     // Roots are the answer to "missing"; a misspelled directive has its own.
     if (d.nmissing == 0 and d.nextra == 0) return;
     featRootsDiagnose(shell);
-    shell.stderr().writeAll("pzish:   install the feat into one of those, or set ZISH_FEAT_PATH to a registry that has it\n") catch {};
+    shell.diagnostics().writeAll("pzish:   install the feat into one of those, or set ZISH_FEAT_PATH to a registry that has it\n") catch {};
 }
 
 /// Check what an executable's own header declares, before exec'ing it. A
@@ -6221,7 +6225,7 @@ fn checkExecutableDeps(shell: *Shell, path: []const u8) u8 {
 ///     feat need web jget || exit 1
 fn featNeedCommand(shell: *Shell, args: []const []const u8) !u8 {
     if (args.len == 0 or args.len > MaxScriptDeps) {
-        try shell.stderr().writeAll(feat_usage);
+        try shell.diagnostics().writeAll(feat_usage);
         return 2;
     }
     var d = ScriptDeps{};
@@ -6247,7 +6251,7 @@ fn featDepsReport(shell: *Shell, path: []const u8) !u8 {
                 // not a failure to read it (see history_log.zig).
                 error.EndOfStream => break,
                 else => {
-                    try shell.stderr().print("feat: cannot read stdin: {}\n", .{err});
+                    try shell.diagnostics().print("feat: cannot read stdin: {}\n", .{err});
                     return 1;
                 },
             };
@@ -6257,7 +6261,7 @@ fn featDepsReport(shell: *Shell, path: []const u8) !u8 {
         return try featDepsPrint(shell, buf[0..n]);
     }
     const content = std.Io.Dir.cwd().readFileAlloc(compat.io(), path, shell.allocator, .limited(1024 * 1024)) catch |err| {
-        try shell.stderr().print("feat: cannot read '{s}': {}\n", .{ path, err });
+        try shell.diagnostics().print("feat: cannot read '{s}': {}\n", .{ path, err });
         return 1;
     };
     defer shell.allocator.free(content);
@@ -6595,7 +6599,7 @@ fn featCmd(shell: *Shell, args: []const []const u8) !u8 {
     }
     if (std.mem.eql(u8, sub, "deps")) {
         if (args.len < 3) {
-            try shell.stderr().writeAll(feat_usage);
+            try shell.diagnostics().writeAll(feat_usage);
             return 2;
         }
         return try featDepsReport(shell, args[2]);
@@ -6620,8 +6624,8 @@ fn featCmd(shell: *Shell, args: []const []const u8) !u8 {
                 try shell.stdout().writeAll(feat_usage);
                 return 0;
             } else {
-                try shell.stderr().print("feat: unknown list option: {s}\n", .{arg});
-                try shell.stderr().writeAll(feat_usage);
+                try shell.diagnostics().print("feat: unknown list option: {s}\n", .{arg});
+                try shell.diagnostics().writeAll(feat_usage);
                 return 2;
             }
         }
@@ -6658,8 +6662,8 @@ fn featCmd(shell: *Shell, args: []const []const u8) !u8 {
         }
         return try featExec(shell, resolved.tier, resolved.bin, args[3..]);
     }
-    try shell.stderr().print("feat: unknown subcommand: {s}\n", .{sub});
-    try shell.stderr().writeAll(feat_usage);
+    try shell.diagnostics().print("feat: unknown subcommand: {s}\n", .{sub});
+    try shell.diagnostics().writeAll(feat_usage);
     return 2;
 }
 

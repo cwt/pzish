@@ -49,7 +49,7 @@ pub const Color = enum(u8) {
         writer: *std.Io.Writer,
     ) std.Io.Writer.Error!void {
         var buf: [6]u8 = undefined;
-        const slice = std.fmt.bufPrint(&buf, "\x1b[{d}m", .{@intFromEnum(self)}) catch unreachable;
+        const slice = std.fmt.bufPrint(&buf, "\x1b[{d}m", .{@intFromEnum(self)}) catch "\x1b[0m";
         return writer.writeAll(slice);
     }
 };
@@ -80,7 +80,7 @@ pub const Style = enum(u8) {
         writer: *std.Io.Writer,
     ) std.Io.Writer.Error!void {
         var buf: [6]u8 = undefined;
-        const slice = std.fmt.bufPrint(&buf, "\x1b[{d}m", .{@intFromEnum(self)}) catch unreachable;
+        const slice = std.fmt.bufPrint(&buf, "\x1b[{d}m", .{@intFromEnum(self)}) catch "\x1b[0m";
         return writer.writeAll(slice);
     }
 };

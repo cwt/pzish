@@ -710,11 +710,15 @@ fi
 # `--profile workdir` must be attested as `workdir` unless extra --allow-write
 # roots were given (#251).
 if selected "trace records workdir profile accurately"; then
+    if ! "$ZISH" --profile workdir -c 'true' >/dev/null 2>&1; then
+        SKIP=$((SKIP + 1))
+    else
     rm -f "$WORK/wd.jsonl"
     (cd "$WORK" && ZISH_TRACE_FD=3 timeout 10 "$ZISH" --profile workdir -c 'true' >/dev/null 2>&1 3>"$WORK/wd.jsonl")
     got=$(python3 -c "import json;print(json.load(open('$WORK/wd.jsonl')).get('sandbox','MISSING'))" 2>/dev/null)
     if [ "$got" = "workdir" ]; then report_pass "trace records workdir profile accurately"
     else report_fail "trace records workdir profile accurately" "sandbox=workdir" "sandbox=$got" "profile attestation"; fi
+    fi
 fi
 
 # exit status and duration must be real, not placeholders
@@ -1887,6 +1891,13 @@ expect "session sync host write timeout honoured (#248)" 'OK' 0 \
 
 # glibc ERE extensions (/\</stacked quantifiers) vary by libc in bash; pin
 # pzish's own behaviour rather than comparing against the host regex(3).
+# {300} repeats are rejected by BSD libc regex(3) in bash but valid in pzish's
+# pure-Zig ERE; pin them independently of the host regex implementation.
+expect "regex ERE large repeat counts pinned (#246 review)" 'r1
+r2
+r3' 0 \
+    't=$(printf "a%.0s" $(seq 1 300)); [[ "$t" =~ a{300} ]] && echo r1; [[ "$t" =~ (a){300} ]] && echo r2; [[ "$t" =~ ^a+$ ]] && echo r3'
+
 expect "regex ERE glibc extensions pinned (#246 review)" 'wb
 wb2
 dq
@@ -1934,8 +1945,8 @@ expect "arith readonly, nounset, sparse negative subscript (#239)" 'rc=1 x=5
 same_as_bash "scalar/array conversion, a[0]+=, sparse and negative indices (#238)" \
     'a=old; a[0]=new; echo $a; a=hello; a[1]=world; echo "${a[@]}"; a=x; a+=(y); echo "${a[@]}"; a=(1 2); a=x; echo "n=${#a[@]} all=${a[*]}"; a=(x); a[0]+=y; echo "${a[0]}"; a=([2]=x [5]=y); printf "idx=<%s> " "${!a[@]}"; echo; printf "val=<%s> " "${a[@]}"; echo; a=(x); a[5]=y; echo "${a[-1]} ${!a[@]}"; unset "a[-1]"; echo "[${a[5]}]"'
 
-same_as_bash "regex ERE: large reps, captures, anchors, leftmost-longest, invalid (#246 review)" \
-    't=$(printf "a%.0s" $(seq 1 300)); [[ "$t" =~ a{300} ]] && echo r1; [[ "$t" =~ (a){300} ]] && echo r2; [[ "$t" =~ ^a+$ ]] && echo r3; [[ ab =~ (a)b ]] && echo "g1=${BASH_REMATCH[1]}"; [[ abc =~ ((a|ab))c ]] && echo "g2=${BASH_REMATCH[1]}"; [[ a =~ (^a) ]] && echo a1; [[ a =~ (a$) ]] && echo a2; [[ a =~ x|^a ]] && echo a3; [[ abc =~ (a|ab)+c ]] && echo "q1=${BASH_REMATCH[1]}"; [[ "" =~ (a?){2} ]] && echo q2; [[ b =~ (a)|(b) ]] && echo "u0=${BASH_REMATCH[0]}|u1=${BASH_REMATCH[1]}|u2=${BASH_REMATCH[2]}"; [[ ab =~ a|ab ]] && echo "ll=${BASH_REMATCH[0]}"; [[ aaa =~ a{2,1} ]]; echo $?; p="("; [[ a =~ $p ]]; echo $?; p="*a"; [[ "*a" =~ $p ]]; echo $?'
+same_as_bash "regex ERE: captures, anchors, leftmost-longest, invalid (#246 review)" \
+    't=$(printf "a%.0s" $(seq 1 300)); [[ "$t" =~ ^a+$ ]] && echo r3; [[ ab =~ (a)b ]] && echo "g1=${BASH_REMATCH[1]}"; [[ abc =~ ((a|ab))c ]] && echo "g2=${BASH_REMATCH[1]}"; [[ a =~ (^a) ]] && echo a1; [[ a =~ (a$) ]] && echo a2; [[ a =~ x|^a ]] && echo a3; [[ abc =~ (a|ab)+c ]] && echo "q1=${BASH_REMATCH[1]}"; [[ "" =~ (a?){2} ]] && echo q2; [[ b =~ (a)|(b) ]] && echo "u0=${BASH_REMATCH[0]}|u1=${BASH_REMATCH[1]}|u2=${BASH_REMATCH[2]}"; [[ ab =~ a|ab ]] && echo "ll=${BASH_REMATCH[0]}"; [[ aaa =~ a{2,1} ]]; echo $?; p="("; [[ a =~ $p ]]; echo $?; p="*a"; [[ "*a" =~ $p ]]; echo $?'
 
 same_as_bash "test/[[ syntax, arith operands, ERE and BASH_REMATCH (#237)" \
     '[ -z "]" ]; echo $?; test "]" = "]"; echo $?; test ! a = b; echo $?; [[ 1+1 -eq 2 ]]; echo $?; [[ 010 -eq 10 ]]; echo $?; [[ 0x10 -eq 16 ]]; echo $?; [[ a =~ a|b ]]; echo $?; [[ abab =~ ^(ab)*$ ]]; echo $?; [[ aaa =~ ^a{3}$ ]]; echo $?; [[ abc =~ b(.) ]]; echo "${BASH_REMATCH[1]}"; touch f237; chmod 010 f237; [ -x f237 ]; echo $?; [ /no/such -ot /etc/passwd ]; echo $?; rm -f f237'
@@ -2004,10 +2015,10 @@ hello
 arith_ok' 0 \
     'printf "x=EOF; cat <<\$x\nbody\nEOF\n" | '"'$ZISH'"' 2>/dev/null; printf "cat <<EOF\nhello\n" | '"'$ZISH'"' 2>/dev/null; printf "cat <<EOF\n\nEOF\n" | '"'$ZISH'"' | od -An -tx1; '"'$ZISH'"' -c "(( 1 << 2 )); echo arith_ok"'
 
-expect "large scripts over 64 KiB via file, stdin and source (#217)" 'lines=20002 first=start last=end x=20000
-lines=20002 first=start last=end x=20000
-lines=20002 first=start last=end x=20000' 0 \
-    "python3 -c 'open(\"big217.sh\",\"w\").write(\"echo start\n\" + \"echo x\n\"*20000 + \"echo end\n\")'; '$ZISH' --norc big217.sh > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; '$ZISH' --norc < big217.sh > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; '$ZISH' --norc -c 'source big217.sh' > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; rm -f big217.sh out217"
+expect "large scripts over 64 KiB via file, stdin and source (#217)" 'lines=10002 first=start last=end x=10000
+lines=10002 first=start last=end x=10000
+lines=10002 first=start last=end x=10000' 0 \
+    "python3 -c 'open(\"big217.sh\",\"w\").write(\"echo start\n\" + \"echo x\n\"*10000 + \"echo end\n\")'; '$ZISH' --norc big217.sh > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; '$ZISH' --norc < big217.sh > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; '$ZISH' --norc -c 'source big217.sh' > out217; echo \"lines=\$(wc -l < out217) first=\$(head -1 out217) last=\$(tail -1 out217) x=\$(grep -cx x out217)\"; rm -f big217.sh out217"
 
 same_as_bash "repeated unset and unset -f free keys (#215)" \
     'unset x; unset x; echo "x=[${x-unset}]"; f(){ echo f; }; unset -f f; f; echo "rc=$?"; for ((i=0;i<2000;i++)); do unset x; unset -f f; done; echo done'

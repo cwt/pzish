@@ -885,7 +885,7 @@ pub fn run(self: *Shell) !void {
             try self.handleResize();
         }
 
-        try self.log(last_action);
+        self.log(last_action);
 
         last_action = try self.readNextAction();
         // Drain queued keystrokes before repainting: coalescing redraws keeps
@@ -916,12 +916,17 @@ pub inline fn stdout(self: *Shell) *std.Io.Writer {
     return &self.stdout_writer.interface;
 }
 
-/// Diagnostics writer (fd 2). Flushes any pending buffered stdout first so a
-/// preceding line of normal output still appears before the error, then writes
-/// straight through (the stderr writer is unbuffered). Builtins send every
-/// error here, matching bash — so `cmd 2>/dev/null` silences them and
-/// `x=$(cmd)` does not capture them.
+/// Unbuffered stderr writer (fd 2). A pure getter with no side effects (#256).
+/// Builtins send every error here, matching bash — so `cmd 2>/dev/null`
+/// silences them and `x=$(cmd)` does not capture them.
 pub inline fn stderr(self: *Shell) *std.Io.Writer {
+    return &self.stderr_writer.interface;
+}
+
+/// Diagnostics writer: flushes buffered stdout first so a preceding line of
+/// normal output still appears before the error. Callers that print diagnostics
+/// use this explicit name rather than relying on a getter side effect (#256).
+pub inline fn diagnostics(self: *Shell) *std.Io.Writer {
     self.stdout_writer.interface.flush() catch {};
     return &self.stderr_writer.interface;
 }
@@ -1002,6 +1007,10 @@ pub fn exitWithTrap(self: *Shell, code: u8) noreturn {
     self.exit_code = code;
     self.runExitTrap();
     self.stdout().flush() catch {};
+    if (self.log_file) |file| {
+        file.close(compat.io());
+        self.log_file = null;
+    }
     std.process.exit(self.exit_code);
 }
 
@@ -1262,10 +1271,16 @@ fn handleResize(self: *Shell) !void {
     }
 }
 
-fn log(self: *Shell, last_action: Action) !void {
+fn log(self: *Shell, last_action: Action) void {
     if (self.log_file) |file| {
         var buff: [4096]u8 = undefined;
-        const slice = try std.fmt.bufPrint(
+        // Bound command/search text so a long line can never overflow buff and
+        // abort interactive mode when --debug-log-file is active (#256).
+        const cmd = self.edit_buf.slice();
+        const cmd_end = cmd.len -| (cmd.len -% @min(cmd.len, 512));
+        const search = self.search_buffer[0..self.search_len];
+        const search_end = search.len -| (search.len -% @min(search.len, 256));
+        const slice = std.fmt.bufPrint(
             buff[0..],
             "\x1b[H\x1b[J" ++
                 "State:\n" ++
@@ -1279,14 +1294,14 @@ fn log(self: *Shell, last_action: Action) !void {
                 "\tsearch_buffer: '{s}'\n" ++
                 "\tlast_action: '{}'\n",
             .{
-                self.edit_buf.cursor,  @tagName(self.vim_mode),
-                self.history_index,    self.edit_buf.len,
-                self.search_mode,      self.search_len,
-                self.edit_buf.slice(), self.search_buffer[0..self.search_len],
+                self.edit_buf.cursor, @tagName(self.vim_mode),
+                self.history_index,   self.edit_buf.len,
+                self.search_mode,     self.search_len,
+                cmd[0..cmd_end],      search[0..search_end],
                 last_action,
             },
-        );
-        try compat.writeAll(file, slice);
+        ) catch return;
+        compat.writeAll(file, slice) catch {};
     }
 }
 
@@ -1759,7 +1774,7 @@ pub fn notifyBackgroundJobs(self: *Shell) void {
         // Through the shell's stderr writer (flushes pending stdout first) so the
         // notice lands cleanly before the next prompt, consistent with builtin
         // diagnostics.
-        self.stderr().writeAll(line) catch {};
+        self.diagnostics().writeAll(line) catch {};
     }
 
     self.job_table.cleanupDoneJobs();
@@ -1898,7 +1913,7 @@ pub fn setVarAttrs(self: *Shell, name: []const u8, attrs: VarAttrs) !void {
 pub fn requestLoopControl(self: *Shell, comptime kind: enum { break_loop, continue_loop }, n: u32) anyerror!u8 {
     if (self.loop_depth == 0) {
         const word = if (kind == .break_loop) "break" else "continue";
-        self.stderr().print("pzish: {s}: only meaningful in a `for', `while', or `until' loop\n", .{word}) catch {};
+        self.diagnostics().print("pzish: {s}: only meaningful in a `for', `while', or `until' loop\n", .{word}) catch {};
         return 0;
     }
     const depth: u32 = @intCast(@min(self.loop_depth, std.math.maxInt(u32)));
@@ -2068,7 +2083,7 @@ pub const MAX_ARRAY_INDEX: usize = 1_000_000;
 /// Set single array element
 pub fn setArrayElement(self: *Shell, name: []const u8, index: usize, value: []const u8) !void {
     if (index > MAX_ARRAY_INDEX) {
-        self.stderr().print("pzish: {s}: bad array subscript\n", .{name}) catch {};
+        self.diagnostics().print("pzish: {s}: bad array subscript\n", .{name}) catch {};
         return;
     }
     if (self.arrays.getPtr(name)) |arr| {
@@ -2223,13 +2238,13 @@ pub fn executeCommandInternal(self: *Shell, command: []const u8) !u8 {
     // Diagnostics go to stderr: `x=$(eval 'bad(')` must not capture them.
     // Bash exits 2 on syntax/parse errors (including inside eval).
     var cmd_parser = parser.Parser.init(command, self.allocator) catch |err| {
-        try self.stderr().print("pzish: parse error: {}\n", .{err});
+        try self.diagnostics().print("pzish: parse error: {}\n", .{err});
         return 2;
     };
     defer cmd_parser.deinit();
 
     const ast_root = cmd_parser.parse() catch |err| {
-        try self.stderr().print("pzish: parse error: {}\n", .{err});
+        try self.diagnostics().print("pzish: parse error: {}\n", .{err});
         return 2;
     };
     self.current_cmd_seq +%= 1;

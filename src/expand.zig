@@ -612,7 +612,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                     i += 1; // consume )
 
                     // Execute command and capture output
-                    const cmd_output = executeCommandAndCapture(sh, command) catch "";
+                    const cmd_output = captureSubstitution(sh, command);
                     defer if (cmd_output.len > 0) sh.allocator.free(cmd_output);
                     try result.appendSlice(sh.allocator, std.mem.trimEnd(u8, cmd_output, "\n"));
                     continue;
@@ -1377,7 +1377,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                 i = end;
 
                 // Execute command and capture output
-                const cmd_output = executeCommandAndCapture(sh, command) catch "";
+                const cmd_output = captureSubstitution(sh, command);
                 defer if (cmd_output.len > 0) sh.allocator.free(cmd_output);
                 try result.appendSlice(sh.allocator, std.mem.trimEnd(u8, cmd_output, "\n"));
             } else {
@@ -1419,6 +1419,14 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
 // behave exactly as in an interactive session, and only fall back to /bin/sh
 // when the internal path errors.
 // ---------------------------------------------------------------------------
+
+/// Log capture failures instead of silently returning empty output (#256).
+fn captureSubstitution(sh: *Shell, command: []const u8) []const u8 {
+    return executeCommandAndCapture(sh, command) catch |err| {
+        sh.diagnostics().print("pzish: command substitution: {}\n", .{err}) catch {};
+        return "";
+    };
+}
 
 pub fn executeCommandAndCapture(sh: *Shell, command: []const u8) ![]const u8 {
     // Execute a command and capture its output using pzish's own evaluator so

@@ -1027,25 +1027,27 @@ def _(sh):
 
 @test("vi undo covers ~, s, visual c and p (#253)")
 def _(sh):
-    vi_edit(sh, "echo abc", "0~u")
-    sh.send("\n")
-    expect_soon(sh, "abc")
+    # Pace individual keys: CI runners can deliver a whole burst before the
+    # editor finishes handling the previous action, which made `u` race the
+    # preceding edit.
+    def check(typed, keys, return_to_normal=False):
+        sh.send(typed)
+        sh.read(quiet_for=0.2, timeout=2.0)
+        vi_normal(sh)
+        for k in keys:
+            sh.send(k)
+            sh.read(quiet_for=0.12, timeout=2.0)
+        if return_to_normal:
+            vi_normal(sh)
+            sh.send("u")
+            sh.read(quiet_for=0.12, timeout=2.0)
+        sh.send("\n")
+        expect_soon(sh, "abc")
 
-    vi_edit(sh, "echo abc", "0ylpu")
-    sh.send("\n")
-    expect_soon(sh, "abc")
-
-    vi_edit(sh, "echo abc", "0s")
-    vi_normal(sh)
-    sh.send("u")
-    sh.send("\n")
-    expect_soon(sh, "abc")
-
-    vi_edit(sh, "echo abc", "0vc")
-    vi_normal(sh)
-    sh.send("u")
-    sh.send("\n")
-    expect_soon(sh, "abc")
+    check("echo abc", ["0", "~", "u"])
+    check("echo abc", ["0", "y", "l", "p", "u"])
+    check("echo abc", ["0", "s"], return_to_normal=True)
+    check("echo abc", ["0", "v", "c"], return_to_normal=True)
 
 
 @test("u undoes a change, Ctrl-R redoes it")
