@@ -299,6 +299,9 @@ pub fn hostSessionFeat(shell: *Shell, bin_path: []const u8, args: []const []cons
     };
     defer compat.posix.close(sp.w);
     defer compat.posix.close(sp.r);
+    // Nonblocking so writeFrame's poll + partial writes honour
+    // WRITE_TIMEOUT_MS even for frames larger than the pipe capacity (#248).
+    setNonblock(sp.w);
     if (!sendHello(sp.w, caps)) {
         reapSessionChild(sp.pid);
         return 1;
@@ -917,6 +920,9 @@ fn spawnToolChild(shell: *Shell, cmd: []const u8) !ToolChild {
     }
 
     // === PARENT ===
+    // Mirror the child's setpgid so kill(-pid, SIGKILL) during teardown cannot
+    // race ahead of the child forming its own process group (#248).
+    _ = compat.posix.setpgid(pid, pid) catch {};
     return .{ .pid = pid, .pidfd = compat.posix.pidfdOpen(pid), .cap_fd = cap_fd };
 }
 

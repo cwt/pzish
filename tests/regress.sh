@@ -1858,6 +1858,9 @@ after' 0 \
 same_as_bash "globstar dotfiles/dirs_only, !(pat) prefix, empty brace items (#243)" \
     'rm -rf gt243; mkdir -p gt243/sub; touch gt243/.hid gt243/a gt243/sub/.h2 gt243/sub/b; (cd gt243; shopt -s globstar; printf "<%s>\n" **; printf "<%s>\n" **/; [[ xb == !(a)b ]]; echo $?; set -- {a,}; echo $#; set -- {,}; echo $#; echo x{,}y); rm -rf gt243'
 
+expect "session sync host write timeout honoured (#248)" 'OK' 0 \
+    "bash '$PWD/tests/session_timeout_check.sh' '$ZISH'"
+
 expect "EXIT trap on errors/override and wait with multiple pids (#245)" 'bye
 rc=127
 rc=42
