@@ -286,6 +286,13 @@ fn expandBracesWithDepth(allocator: std.mem.Allocator, input: []const u8, depth:
             for (sub_results[took..]) |s| allocator.free(s);
         }
         for (sub_results) |sub| {
+            // Bash drops a wholly empty brace-expansion result (`{a,}` -> a,
+            // `{,}` -> nothing), while keeping empty parts of `x{,}y` (#243).
+            if (sub.len == 0 and prefix.len == 0 and suffix.len == 0 and exp.len == 0) {
+                allocator.free(sub);
+                took += 1;
+                continue;
+            }
             // enforce total result limit
             if (results.items.len >= BRACE_MAX_RESULTS) {
                 allocator.free(sub);

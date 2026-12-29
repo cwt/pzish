@@ -292,7 +292,8 @@ fn expandRecursiveGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: 
     const sp = star_star_idx orelse return error.InvalidPattern;
     const prefix = pattern[0..sp];
     // `**/x`: the suffix is a filename, so it must not keep the '/'
-    const suffix = std.mem.trimStart(u8, pattern[sp + 2 ..], "/");
+    const dirs_only_glob = std.mem.endsWith(u8, pattern, "**/");
+    const suffix = std.mem.trim(u8, pattern[sp + 2 ..], "/");
 
     // Expand wildcard components in the prefix as directories.
     const starts = if (hasActiveGlobChars(prefix)) blk: {
@@ -365,7 +366,7 @@ fn expandRecursiveGlob(allocator: std.mem.Allocator, pattern: []const u8, opts: 
                 }
             }
         } else {
-            try walkRecursive(allocator, &results, dir_path, suffix, 0, opts, false);
+            try walkRecursive(allocator, &results, dir_path, suffix, 0, opts, dirs_only_glob);
         }
     }
 
@@ -411,7 +412,7 @@ fn walkRecursive(
         // (length-guarded like the same check in expandGlob — indexing [0] on an
         // empty name is an out-of-bounds read)
         if (entry.name.len > 0 and entry.name[0] == '.' and
-            file_pattern.len > 0 and file_pattern[0] != '.' and !opts.dotglob)
+            (file_pattern.len == 0 or file_pattern[0] != '.') and !opts.dotglob)
         {
             continue;
         }
@@ -434,7 +435,10 @@ fn walkRecursive(
                 entry.name
             else
                 full_path;
-            const result = try allocator.dupe(u8, path_to_emit);
+            const result = if (dirs_only and file_pattern.len == 0)
+                try std.fmt.allocPrint(allocator, "{s}/", .{path_to_emit})
+            else
+                try allocator.dupe(u8, path_to_emit);
             errdefer allocator.free(result);
             try results.append(allocator, result);
         }
@@ -873,17 +877,22 @@ fn tryExtGlob(pattern: []const u8, p: usize, text: []const u8, t: usize, depth: 
             n += 1;
         }
     } else if (op == '!') {
-        // Bash `!(pat)` matches any text NOT matched by pat (not just one
-        // character), including the empty string (#181).
+        // Bash `!(pat)` consumes the longest prefix NOT matched by pat, so
+        // `!(a)b` matches `xb` (#243). Offer every non-excluded end position.
         const c = extAlternativeEnds(body, text, t, &cand, cand.len, depth, nocase);
-        var whole_matched = false;
-        for (cand[0..c]) |e| if (e == text.len) {
-            whole_matched = true;
-            break;
-        };
-        if (!whole_matched) {
-            ends[n] = text.len;
-            n += 1;
+        var e = t;
+        while (e <= text.len) {
+            var excluded = false;
+            for (cand[0..c]) |ce| if (ce == e) {
+                excluded = true;
+                break;
+            };
+            if (!excluded and n < ends.len) {
+                ends[n] = e;
+                n += 1;
+            }
+            if (e == text.len) break;
+            e += decodeUtf8At(text, e).len;
         }
     } else {
         // *(...) / +(...) : collect all repetition lengths at every step so
