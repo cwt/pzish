@@ -2,6 +2,45 @@
 
 pzish keeps its own `pzish-v<semver>` release line (fork baseline: upstream `zish 0.26.4`). The `v0.26.x` entries below are upstream history.
 
+## pzish-v0.3.0
+
+### added
+- `time` is now a reserved-word pipeline prefix: `time [[ ]]`, `time !`,
+  compound commands, loops, functions and pipelines all time and return the
+  wrapped status; `time -p` uses POSIX format and benchmark options
+  (`-n/-w/-H/-q/-v`) stay on the builtin path (#267).
+- CLI options `-s`, `-n` (syntax-check with diagnostics and a 16 MiB stdin
+  cap), `-v`, `--rcfile`, `--noprofile` and bare `-` are honored (#249).
+- `declare -g`, `set -E` / `errtrace`, full `BASH_REMATCH` group spans,
+  nested brace expansion, extglob-aware pattern substitution, and
+  `${@:0}` / array modifier fixes (#232, #235, #236, #237, #238, #243, #244).
+- Pure-Zig UTF-8 ERE regex engine for `[[ =~ ]]`, independent of the OS
+  locale, with leftmost-longest alternation, invalid-pattern status 2 and
+  glibc word-boundary extensions (#237).
+
+### changed
+- **Breaking for trace harnesses:** session tracing is now opt-in via
+  `ZISH_TRACE_FD`; an inherited fd 3 is left untouched, and `"ts"` is wall
+  clock epoch ms rather than monotonic uptime (#250). `workdir` sandbox
+  attestation is accurate (#251).
+- Self-referencing aliases re-lex their text and arguments so quoted values
+  survive; `mosh`-style `--server="env LANG=..."` aliases now work.
+- Single ownership consolidated for positional parameters, array element
+  expansion, child environment, heredoc preprocessing, feat binary
+  resolution and feat stdin/JSON helpers (#255, #266).
+- Debug log truncation, explicit diagnostics writer (pure `stderr()` getter),
+  stat-based PATH cache, no per-command history fsync, stack pipeline
+  buffers, and exact-sized stdin buffers (#256, #257, #261).
+
+### fixed
+- 65 reported issues (#204–#268) covering leaks, fd safety, signal/trap
+  propagation, redirections, arithmetic, parameter expansion, globbing,
+  completion, line editing, interactive error recovery, pty/job control,
+  session feats, parser quote/case-aware scanners and feat security
+  (hardened tar extraction, atomic key saves, bounded JSON/bus/web/budget
+  state, argv bounds checks).
+- Full CI green on Zig 0.16.0 and 0.17.1 across Linux, macOS and BSD.
+
 ## pzish-v0.2.2
 
 ### changed
