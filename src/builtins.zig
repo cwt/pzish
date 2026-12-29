@@ -3067,31 +3067,32 @@ fn wait(shell: *Shell, args: []const []const u8) !u8 {
         return @import("jobs.zig").JobTable.decodeStatus(result.status).code;
     }
     if (start < args.len) {
-        // Wait for specific job/pid
-        const spec = args[start];
-        var pid: compat.posix.pid_t = 0;
-
-        if (spec.len > 0 and spec[0] == '%') {
-            // Job spec (%N, %+, %-, %%) — shared resolver
-            const job = shell.job_table.parseJobSpec(spec) orelse {
-                try shell.stderr().print("wait: {s}: no such job\n", .{spec});
-                return 127;
-            };
-            pid = job.pgid;
-        } else {
-            pid = std.fmt.parseInt(compat.posix.pid_t, spec, 10) catch {
-                try shell.stderr().print("wait: {s}: invalid pid\n", .{spec});
-                return 1;
-            };
+        // Wait for each job/pid operand; bash returns the status of the last
+        // one (#245).
+        var last_status: u8 = 0;
+        for (args[start..]) |spec| {
+            var pid: compat.posix.pid_t = 0;
+            if (spec.len > 0 and spec[0] == '%') {
+                const job = shell.job_table.parseJobSpec(spec) orelse {
+                    try shell.stderr().print("wait: {s}: no such job\n", .{spec});
+                    return 127;
+                };
+                pid = job.pgid;
+            } else {
+                pid = std.fmt.parseInt(compat.posix.pid_t, spec, 10) catch {
+                    try shell.stderr().print("wait: {s}: invalid pid\n", .{spec});
+                    return 1;
+                };
+            }
+            const result = compat.posix.waitpid(pid, 0);
+            if (result.pid > 0) {
+                shell.job_table.markProcessStatus(result.pid, result.status);
+                last_status = @import("jobs.zig").JobTable.decodeStatus(result.status).code;
+            } else {
+                last_status = 127; // unknown pid (bash: `wait 999999` -> 127)
+            }
         }
-
-        // Wait for specific process/group
-        const result = compat.posix.waitpid(pid, 0);
-        if (result.pid > 0) {
-            shell.job_table.markProcessStatus(result.pid, result.status);
-            return @import("jobs.zig").JobTable.decodeStatus(result.status).code;
-        }
-        return 127; // unknown pid (bash: `wait 999999` -> 127)
+        return last_status;
     } else {
         // Wait for all background jobs
         while (true) {

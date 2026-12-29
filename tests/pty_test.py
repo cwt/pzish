@@ -2179,6 +2179,23 @@ def _(sh):
         shutil.rmtree(rc_home, ignore_errors=True)
 
 
+@test("EXIT trap runs on interactive Ctrl-D EOF (#245)")
+def _(sh):
+    sh.sendline("trap 'echo BYE_TRAP' EXIT")
+    small = Shell()
+    try:
+        small.read()
+        small.send("trap 'echo BYE_TRAP' EXIT\r")
+        small.read(quiet_for=0.3, timeout=3.0)
+        small.send("\x04")
+        small.read(quiet_for=0.3, timeout=3.0)
+        small.send("\x04")
+        out = small.read(quiet_for=0.4, timeout=4.0)
+        assert "BYE_TRAP" in out, f"EXIT trap skipped on Ctrl-D: {out!r}"
+    finally:
+        small.close()
+
+
 @test("shopt promptvars expands variables in PS1 when on, literal when off (#198)")
 def _(sh):
     sh.sendline("PV_TAG=hello; PS1='[$PV_TAG]> '")

@@ -300,17 +300,14 @@ pub fn main(init: std.process.Init) void {
         shell_instance.setPositionals(name, args);
         const exit_code = shell_instance.executeCommand(command) catch |err| {
             // Unbound-variable / ${x:?} errors were already reported by expansion.
-            if (err == error.ParameterNotSet or err == error.UnboundVariable) std.process.exit(127);
+            if (err == error.ParameterNotSet or err == error.UnboundVariable) shell_instance.exitWithTrap(127);
             // Already reported, with the expression named (arith.report).
             if (!arith.reported(err)) std.debug.print("pzish: error executing command: {}\n", .{err});
-            shell_instance.stdout().flush() catch {};
-            std.process.exit(1);
+            shell_instance.exitWithTrap(1);
         };
 
         // Run any EXIT trap, then flush before exit.
-        shell_instance.runExitTrap();
-        shell_instance.stdout().flush() catch {};
-        std.process.exit(exit_code);
+        shell_instance.exitWithTrap(exit_code);
     } else if (res.positionals.len > 0) {
         // script file mode
         shell_instance.runScriptFile(res.positionals[0], res.positionals[1..]);
@@ -319,8 +316,9 @@ pub fn main(init: std.process.Init) void {
         shell_instance.expand_aliases = true;
         shell_instance.run() catch |err| {
             std.debug.print("pzish: error in interactive mode: {}\n", .{err});
-            std.process.exit(1);
+            shell_instance.exitWithTrap(1);
         };
+        shell_instance.exitWithTrap(shell_instance.exit_code);
     } else {
         shell_instance.runStdinScript();
     }

@@ -906,7 +906,7 @@ pub fn run(self: *Shell) !void {
     self.setCursorStyle(.default) catch {};
     self.stdout().flush() catch {};
     if (self.history) |h| h.sync();
-    std.process.exit(self.last_exit_code);
+    self.exitWithTrap(self.last_exit_code);
 }
 
 pub inline fn stdout(self: *Shell) *std.Io.Writer {
@@ -1004,6 +1004,15 @@ pub fn setPositionals(self: *Shell, name: ?[]const u8, args: []const []const u8)
 /// in eval) are finished with this process once the script has run, and
 /// sharing the owner is what makes the fallback behave like a script
 /// invocation rather than merely resemble one.
+/// Run the EXIT trap on every non-interactive exit path and exit with its
+/// resulting status (`exit N` inside the trap can override the status, #245).
+pub fn exitWithTrap(self: *Shell, code: u8) noreturn {
+    self.exit_code = code;
+    self.runExitTrap();
+    self.stdout().flush() catch {};
+    std.process.exit(self.exit_code);
+}
+
 pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []const u8) noreturn {
     self.setPositionals(script_path, args);
 
@@ -1015,7 +1024,7 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
             error.AccessDenied, error.IsDir, error.NotDir => 126,
             else => 1,
         };
-        std.process.exit(code);
+        self.exitWithTrap(code);
     };
     defer self.allocator.free(content);
 
@@ -1026,7 +1035,7 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
     const sample_end = std.mem.indexOfScalar(u8, content[0..@min(content.len, 80)], '\n') orelse @min(content.len, 80);
     if (std.mem.indexOfScalar(u8, content[0..sample_end], 0) != null) {
         std.debug.print("pzish: {s}: cannot execute binary file\n", .{script_path});
-        std.process.exit(126);
+        self.exitWithTrap(126);
     }
 
     // `# zish-deps:` in the leading comment block: a script that declares its
@@ -1037,7 +1046,7 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
     if (!deps.ok()) {
         eval.scriptDepsDiagnose(self, script_path, &deps);
         self.stdout().flush() catch {};
-        std.process.exit(127);
+        self.exitWithTrap(127);
     }
 
     const exit_code = self.executeCommand(content) catch |err| {
@@ -1045,11 +1054,9 @@ pub fn runScriptFile(self: *Shell, script_path: []const u8, args: []const []cons
         // bash makes it fatal to a non-interactive shell, and so do we.
         if (!arith.reported(err)) std.debug.print("pzish: error executing script: {}\n", .{err});
         self.stdout().flush() catch {};
-        std.process.exit(1);
+        self.exitWithTrap(1);
     };
-    self.runExitTrap();
-    self.stdout().flush() catch {};
-    std.process.exit(exit_code);
+    self.exitWithTrap(exit_code);
 }
 
 /// Non-interactive execution of commands from stdin until EOF (#160).
@@ -1060,26 +1067,24 @@ pub fn runStdinScript(self: *Shell) noreturn {
     while (true) {
         const n = compat.readAll(std.Io.File.stdin(), &chunk) catch |err| {
             std.debug.print("pzish: error reading stdin: {}\n", .{err});
-            std.process.exit(1);
+            self.exitWithTrap(1);
         };
         if (n == 0) break;
         buf.appendSlice(self.allocator, chunk[0..n]) catch {
             std.debug.print("pzish: stdin script too large\n", .{});
-            std.process.exit(1);
+            self.exitWithTrap(1);
         };
         if (buf.items.len > 16 * 1024 * 1024) {
             std.debug.print("pzish: stdin script too large\n", .{});
-            std.process.exit(1);
+            self.exitWithTrap(1);
         }
     }
     const exit_code = self.executeCommand(buf.items) catch |err| {
         if (!arith.reported(err)) std.debug.print("pzish: error executing stdin: {}\n", .{err});
         self.stdout().flush() catch {};
-        std.process.exit(1);
+        self.exitWithTrap(1);
     };
-    self.runExitTrap();
-    self.stdout().flush() catch {};
-    std.process.exit(exit_code);
+    self.exitWithTrap(exit_code);
 }
 
 // cursor styles for vim modes
