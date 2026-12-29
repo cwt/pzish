@@ -77,7 +77,14 @@ pub fn slurpStdin(alloc: std.mem.Allocator, io: std.Io) ![]u8 {
         if (n == 0) break;
         len += n;
     }
-    return buf[0..len];
+    // Return an exact-sized allocation so callers can always `alloc.free(data)`;
+    // a shorter sub-slice of an 8192-capacity buffer leaks or corrupts GPA (#261).
+    if (len == 0) {
+        alloc.free(buf);
+        return alloc.dupe(u8, "");
+    }
+    const exact = try alloc.realloc(buf, len);
+    return exact;
 }
 
 /// Whether stdin is a terminal.

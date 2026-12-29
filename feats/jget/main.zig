@@ -169,7 +169,7 @@ pub fn main(init: std.process.Init) void {
             std.process.exit(feat.EXIT_FAIL);
         };
     };
-    defer if (file != null) alloc.free(data);
+    defer alloc.free(data);
 
     const v = walk(data, p) orelse std.process.exit(feat.EXIT_FAIL);
     if (quiet) return;
@@ -178,26 +178,24 @@ pub fn main(init: std.process.Init) void {
         _ = feat.out(init.io, v);
         _ = feat.out(init.io, "\n");
     } else if (v.len >= 2 and v[0] == '"' and v[v.len - 1] == '"') {
-        // unescape the escapes that matter for a single line of output
-        var buf: [8192]u8 = undefined;
-        var n: usize = 0;
-        var j: usize = 1;
-        while (j + 1 < v.len and n < buf.len) : (j += 1) {
-            if (v[j] == '\\' and j + 1 < v.len - 1) {
-                j += 1;
-                buf[n] = switch (v[j]) {
-                    'n' => '\n',
-                    't' => '\t',
-                    'r' => '\r',
-                    else => v[j],
-                };
-            } else {
-                buf[n] = v[j];
-            }
-            n += 1;
+        // Use the JSON parser so \uXXXX, surrogate pairs and all standard
+        // escapes decode correctly, with no fixed output cap (#261).
+        const parsed = std.json.parseFromSlice(std.json.Value, alloc, v, .{}) catch {
+            _ = feat.out(init.io, v);
+            _ = feat.out(init.io, "\n");
+            return;
+        };
+        defer parsed.deinit();
+        switch (parsed.value) {
+            .string => |s| {
+                _ = feat.out(init.io, s);
+                _ = feat.out(init.io, "\n");
+            },
+            else => {
+                _ = feat.out(init.io, v);
+                _ = feat.out(init.io, "\n");
+            },
         }
-        _ = feat.out(init.io, buf[0..n]);
-        _ = feat.out(init.io, "\n");
     } else {
         _ = feat.out(init.io, v);
         _ = feat.out(init.io, "\n");
