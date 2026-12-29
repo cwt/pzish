@@ -266,7 +266,7 @@ pub fn handleTabCompletion(self: *Shell) !void {
     }
 
     // check for subcommand completion (e.g., docker run, cargo build)
-    if (word.len > 0 and word[0] != '-' and !is_command_position) {
+    if ((word.len == 0 or word[0] != '-') and !is_command_position) {
         if (try trySubcommandCompletion(self, cmd, word_result)) return;
     }
 
@@ -276,7 +276,7 @@ pub fn handleTabCompletion(self: *Shell) !void {
     }
 
     // check for SSH host completion (ssh/scp/rsync + non-flag argument)
-    if (!is_command_position and word.len > 0 and word[0] != '-' and word[0] != '/' and word[0] != '.') {
+    if (!is_command_position and (word.len == 0 or (word[0] != '-' and word[0] != '/' and word[0] != '.'))) {
         if (try tryHostCompletion(self, cmd, word_result)) return;
     }
 
@@ -286,23 +286,23 @@ pub fn handleTabCompletion(self: *Shell) !void {
     }
 
     // check for make/just target completion
-    if (!is_command_position and word.len > 0 and word[0] != '-') {
+    if (!is_command_position and (word.len == 0 or word[0] != '-')) {
         if (try tryMakeCompletion(self, cmd, word_result)) return;
         if (try tryJustCompletion(self, cmd, word_result)) return;
     }
 
     // check for systemctl unit completion
-    if (!is_command_position and word.len > 0 and word[0] != '-') {
+    if (!is_command_position and (word.len == 0 or word[0] != '-')) {
         if (try trySystemctlCompletion(self, cmd, word_result)) return;
     }
 
     // check for docker container/image completion
-    if (!is_command_position and word.len > 0 and word[0] != '-') {
+    if (!is_command_position and (word.len == 0 or word[0] != '-')) {
         if (try tryDockerCompletion(self, cmd, word_result)) return;
     }
 
     // project-aware completions: zig build targets, cargo bins, npm scripts
-    if (!is_command_position and word.len > 0 and word[0] != '-') {
+    if (!is_command_position and (word.len == 0 or word[0] != '-')) {
         if (try tryProjectCompletion(self, cmd, word_result)) return;
     }
 
@@ -1200,8 +1200,12 @@ fn tryCommandCompletion(self: *Shell, word_result: WordResult) !bool {
         }
     }
 
-    // search PATH directories for matching executables
-    const path_env = compat.getEnvVarOwned(self.allocator, "PATH") catch {
+    // search PATH directories for matching executables, using the shell's
+    // PATH (not the inherited process environ) (#247).
+    const path_env = (if (self.variables.get("PATH")) |p|
+        self.allocator.dupe(u8, p)
+    else
+        compat.getEnvVarOwned(self.allocator, "PATH")) catch {
         if (matches.items.len > 0) {
             return if (matches.items.len == 1)
                 try applySingleCompletion(self, matches.items[0], word_result)
@@ -2652,16 +2656,23 @@ fn showCompletionMatches(self: *Shell, matches: *std.ArrayList([]const u8), word
     }
 
     const common_prefix_len = commonPrefixLen(matches.items);
+    var prefix_inserted_len: usize = 0;
+    var wr = word_result;
 
     if (common_prefix_len > pattern.len) {
         const common_prefix = matches.items[0][0..common_prefix_len];
+        prefix_inserted_len = common_prefix.len;
         const comp_str = common_prefix[pattern.len..];
         // escape special characters for shell
         const escaped = try escapeForShell(self.allocator, comp_str);
         defer self.allocator.free(escaped);
-        self.edit_buf.cursor = @intCast(word_result.end);
+        self.edit_buf.cursor = @intCast(wr.end);
         const inserted = self.edit_buf.insertSlice(escaped);
         if (inserted > 0) {
+            // Completion mode records word_end/original_len/pattern_len; keep
+            // them consistent with the inserted common prefix so subsequent
+            // cycling restores the original buffer and tail (#247).
+            wr.end += inserted;
             try self.renderLine();
         }
         return true;
@@ -2687,9 +2698,9 @@ fn showCompletionMatches(self: *Shell, matches: *std.ArrayList([]const u8), word
     self.completion.index = self.completion.matches.items.len;
     self.completion.raw = false;
     self.completion.word_start = word_result.start;
-    self.completion.word_end = word_result.end;
+    self.completion.word_end = wr.end;
     self.completion.original_len = self.edit_buf.len;
-    self.completion.pattern_len = pattern.len;
+    self.completion.pattern_len = if (prefix_inserted_len > 0) prefix_inserted_len else pattern.len;
 
     try self.renderLine();
     try displayCompletions(self);
@@ -2732,6 +2743,7 @@ pub fn exitCompletionMode(self: *Shell) void {
     }
 
     self.completion.mode = false;
+    self.completion.raw = false;
     self.completion.index = 0;
     self.completion.pattern_len = 0;
     self.completion.menu_lines = 0;
@@ -3057,7 +3069,7 @@ pub fn updateGhostText(self: *Shell) void {
     var cand_idxs: [MAX_CANDIDATES]usize = undefined;
     var cand_count: u8 = 0;
 
-    for (0..items.len) |i| {
+    for (0..@min(items.len, 500)) |i| {
         const idx = items.len - 1 - i;
         const entry = items[idx];
         if (entry.exit_code == 127) continue; // don't ghost a command-not-found line
@@ -3103,7 +3115,6 @@ pub fn updateGhostText(self: *Shell) void {
                     si -= 1;
                 }
             }
-            if (i > 500) break;
         }
     }
 
@@ -3143,7 +3154,7 @@ pub fn updateGhostText(self: *Shell) void {
         var seg_best_idx: ?usize = null;
         var seg_best_freq: u16 = 0;
         var seg_best_ts: u32 = 0;
-        for (0..items.len) |i| {
+        for (0..@min(items.len, 500)) |i| {
             const idx = items.len - 1 - i;
             const entry = items[idx];
             const command = h.getCommand(entry);
@@ -3155,7 +3166,6 @@ pub fn updateGhostText(self: *Shell) void {
                     seg_best_freq = entry.frequency;
                     seg_best_ts = entry.timestamp;
                 }
-                if (i > 500) break;
             }
         }
         if (seg_best_idx) |idx| {

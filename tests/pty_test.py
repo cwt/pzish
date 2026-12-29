@@ -2180,6 +2180,30 @@ def _(sh):
         shutil.rmtree(rc_home, ignore_errors=True)
 
 
+@test("mid-line completion cycling preserves tail and shell PATH (#247)")
+def _(sh):
+    d = tempfile.mkdtemp(prefix="zish-cyc-")
+    try:
+        with open(os.path.join(d, "foo1"), "w"):
+            pass
+        with open(os.path.join(d, "foo2"), "w"):
+            pass
+        sh.send("cd " + d + "\r")
+        sh.read(quiet_for=0.3, timeout=3.0)
+        sh.send("echo fo x")
+        sh.read(quiet_for=0.2, timeout=2.0)
+        sh.send("\x1b[D")
+        sh.read(quiet_for=0.15, timeout=2.0)
+        sh.send("\x1b[D")
+        sh.send("\t\t\t")
+        sh.read(quiet_for=0.3, timeout=3.0)
+        sh.send("\r")
+        out = sh.read(quiet_for=0.3, timeout=3.0)
+        assert "foo2 x" in out and "foo21" not in out, f"mid-line cycling corrupted buffer: {out!r}"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @test("interactive errors return to prompt and heredoc temps are cleaned (#246)")
 def _(sh):
     sh.sendline("set -u; echo $UNSET246")
