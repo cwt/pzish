@@ -337,8 +337,22 @@ pub const Parser = struct {
     // valid identifier ([A-Za-z_][A-Za-z0-9_]*), optionally with a '+' (append) or
     // an array subscript name[..]. Otherwise it's an ordinary command word — e.g.
     // `a-b=c cmd` runs the command `a-b=c`, it is not an assignment.
+    /// Index of the first '=' outside QUOTE_BEGIN..QUOTE_END regions (`a\=b`).
+    fn unquotedEquals(text: []const u8) ?usize {
+        var i: usize = 0;
+        while (i < text.len) {
+            if (text[i] == lexer.QUOTE_BEGIN) {
+                i = (std.mem.indexOfScalarPos(u8, text, i + 1, lexer.QUOTE_END) orelse text.len) + 1;
+                continue;
+            }
+            if (text[i] == '=') return i;
+            i += 1;
+        }
+        return null;
+    }
+
     fn isAssignmentWord(text: []const u8) bool {
-        const eq = std.mem.indexOfScalar(u8, text, '=') orelse return false;
+        const eq = unquotedEquals(text) orelse return false;
         if (eq == 0) return false;
         // strip a trailing '+' (the += append form)
         var name_end = eq;
@@ -399,7 +413,7 @@ pub const Parser = struct {
                     // Check if this word is an assignment (contains =)
                     // Only treat as assignment if no command words yet
                     if (words.items.len == 0 and isAssignmentWord(self.current_token.value)) {
-                        const eq_pos = std.mem.indexOfScalar(u8, self.current_token.value, '=').?;
+                        const eq_pos = unquotedEquals(self.current_token.value).?;
                         const token = self.current_token;
 
                         const name = token.value[0..eq_pos];

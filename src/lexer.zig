@@ -758,6 +758,11 @@ pub const Lexer = struct {
                             return self.makeTokenValue(.Word, "]");
                         },
                         '>' => {
+                            if (self.peekN(1) == @as(u8, '(') and self.pos > self.token_start) {
+                                // Glued `>(` after word text (`x=>(cmd)`).
+                                self.state = .word;
+                                continue;
+                            }
                             _ = self.advance();
                             if (self.peek() == @as(u8, '(')) {
                                 // >( process substitution - collect until matching )
@@ -787,6 +792,11 @@ pub const Lexer = struct {
                             return self.makeTokenValue(.RedirectOutput, ">");
                         },
                         '<' => {
+                            if (self.peekN(1) == @as(u8, '(') and self.pos > self.token_start) {
+                                // Glued `<(` after word text (`x=<(cmd)`).
+                                self.state = .word;
+                                continue;
+                            }
                             _ = self.advance();
                             if (self.peek() == @as(u8, '(')) {
                                 // <( process substitution - collect until matching )
@@ -954,6 +964,18 @@ pub const Lexer = struct {
                             self.state = .normal;
                             return self.makeToken(.Word);
                         }
+                        continue;
+                    }
+
+                    // Glued process substitution in a word (`x=<(echo hi)`, #242).
+                    if ((ch == '<' or ch == '>') and self.peekN(1) == @as(u8, '(')) {
+                        if (self.use_buf) {
+                            self.bufAppend(ch);
+                            self.bufAppend('(');
+                        }
+                        _ = self.advance();
+                        _ = self.advance();
+                        self.paren_depth += 1;
                         continue;
                     }
 
@@ -1467,7 +1489,9 @@ pub const Lexer = struct {
                     }
                     const ch = c.?;
                     if (ch == '\n') {
-                        // line continuation - skip backslash-newline
+                        // line continuation - skip backslash-newline; it must
+                        // not suppress keyword classification of the next word.
+                        self.escaped_word = false;
                         _ = self.advance();
                         if (self.use_buf) {
                             // already building a token in buffer, continue in word mode
@@ -1503,7 +1527,7 @@ pub const Lexer = struct {
                             // A backslash-quoted character that brace expansion,
                             // globbing or splitting would otherwise act on is
                             // marked as a one-byte quoted region (`\{a,b\}`, `\*`).
-                            '{', '}', ',', '*', '?', '[', ']', '~', ' ', '\t', '!' => {
+                            '{', '}', ',', '*', '?', '[', ']', '~', ' ', '\t', '!', '=' => {
                                 self.bufAppend(QUOTE_BEGIN);
                                 self.bufAppend(ch);
                                 self.bufAppend(QUOTE_END);
