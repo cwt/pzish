@@ -86,11 +86,8 @@ pub fn init() void {
     if (compat.posix.dupHighCloexec(@intCast(fd))) |high| {
         _ = compat.posix.close(fd);
         // Never block the shell if the trace reader stops draining, and never
-        // die from SIGPIPE if it closes fd 3 (#136).
-        const flags_raw = std.posix.system.fcntl(high, compat.posix.F.GETFL, @as(usize, 0));
-        const flags: usize = if (@TypeOf(flags_raw) == c_int) @intCast(flags_raw) else flags_raw;
-        const NONBLOCK: usize = @as(u32, @bitCast(compat.posix.O{ .NONBLOCK = true }));
-        _ = std.posix.system.fcntl(high, compat.posix.F.SETFL, flags | NONBLOCK);
+        // die from SIGPIPE if it closes fd 3 (#136); ignore fcntl errors safely.
+        compat.posix.setNonblock(high);
         trace_fd = high;
     } else |_| {
         // Could not relocate it (out of descriptors, or no available dup-with-

@@ -83,6 +83,11 @@ pub fn monotonicMs() i64 {
     return @intCast(@divFloor(nowNs(.awake), std.time.ns_per_ms));
 }
 
+/// Monotonic nanoseconds for high-resolution elapsed timing.
+pub fn monotonicNs() i128 {
+    return @intCast(nowNs(.awake));
+}
+
 /// std.time.nanoTimestamp().
 pub fn nanoTimestamp() i128 {
     return @intCast(nowNs(.real));
@@ -567,6 +572,13 @@ pub const posix = struct {
         Unexpected,
     };
 
+    /// Set O_NONBLOCK on `fd`, ignoring failures. Shared by session/trace (#284).
+    pub fn setNonblock(fd: fd_t) void {
+        const flags = fcntl(fd, @intCast(F.GETFL), 0) catch return;
+        const nb: usize = @as(u32, @bitCast(O{ .NONBLOCK = true }));
+        _ = fcntl(fd, @intCast(F.SETFL), flags | nb) catch {};
+    }
+
     pub fn fcntl(fd: fd_t, cmd: i32, arg: usize) FcntlError!usize {
         while (true) {
             const rc = system.fcntl(fd, cmd, arg);
@@ -868,10 +880,13 @@ pub const posix = struct {
     pub fn getcwd(out_buffer: []u8) GetCwdError![]u8 {
         // libc getcwd returns a pointer (NULL on failure), not the -1 sentinel
         // std.posix.errno expects, so read errno via the libc accessor here.
-        const c_err = if (std.c.getcwd(out_buffer.ptr, out_buffer.len)) |_| 0 else std.c._errno().*;
-        const err: E = std.enums.fromInt(E, c_err) orelse .SUCCESS;
+        if (std.c.getcwd(out_buffer.ptr, out_buffer.len)) |_| {
+            return mem.sliceTo(out_buffer, 0);
+        }
+        const c_err = std.c._errno().*;
+        const err: E = std.enums.fromInt(E, c_err) orelse return error.Unexpected;
         switch (err) {
-            .SUCCESS => return mem.sliceTo(out_buffer, 0),
+            .SUCCESS => return error.Unexpected, // NULL pointer is never success
             .FAULT => unreachable,
             .INVAL => unreachable,
             .NOENT => return error.CurrentWorkingDirectoryUnlinked,
@@ -1028,8 +1043,9 @@ pub const posix = struct {
         return err;
     }
 
-    pub fn toPosixPath(file_path: []const u8) error{NameTooLong}![PATH_MAX - 1:0]u8 {
+    pub fn toPosixPath(file_path: []const u8) error{ NameTooLong, InvalidCharacter }![PATH_MAX - 1:0]u8 {
         var path_with_null: [PATH_MAX - 1:0]u8 = undefined;
+        if (mem.indexOfScalar(u8, file_path, 0) != null) return error.InvalidCharacter;
         if (file_path.len >= PATH_MAX) return error.NameTooLong;
         @memcpy(path_with_null[0..file_path.len], file_path);
         path_with_null[file_path.len] = 0;
@@ -1191,6 +1207,10 @@ test "compat terminal helpers reject non-ttys and work on /dev/tty when present"
 // (.path/.dir), .pgid, request_resource_usage_statistics, Child.wait/kill.
 // Runs natively wherever this test suite runs; cross-compiles for non-Linux.
 // ---------------------------------------------------------------------------
+
+test "compat toPosixPath rejects embedded NUL (#284)" {
+    try std.testing.expectError(error.InvalidCharacter, posix.toPosixPath("a\x00b"));
+}
 
 test "compat spawn probe: pipe, ignore, file and inherit stdio" {
     const io_ = io();

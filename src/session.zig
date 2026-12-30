@@ -260,12 +260,6 @@ fn setCloexec(fd: compat.posix.fd_t) void {
     compat.posix.setCloexec(fd) catch {};
 }
 
-fn setNonblock(fd: compat.posix.fd_t) void {
-    const flags = compat.posix.fcntl(fd, @intCast(compat.posix.F.GETFL), 0) catch return;
-    const nb: usize = @as(u32, @bitCast(compat.posix.O{ .NONBLOCK = true }));
-    _ = compat.posix.fcntl(fd, @intCast(compat.posix.F.SETFL), flags | nb) catch {};
-}
-
 // ---------------------------------------------------------------------------
 // sync host — blocking loop (non-interactive contexts)
 // ---------------------------------------------------------------------------
@@ -301,7 +295,7 @@ pub fn hostSessionFeat(shell: *Shell, bin_path: []const u8, args: []const []cons
     defer compat.posix.close(sp.r);
     // Nonblocking so writeFrame's poll + partial writes honour
     // WRITE_TIMEOUT_MS even for frames larger than the pipe capacity (#248).
-    setNonblock(sp.w);
+    compat.posix.setNonblock(sp.w);
     if (!sendHello(sp.w, caps)) {
         reapSessionChild(sp.pid);
         return 1;
@@ -356,9 +350,9 @@ fn writeSyncMeta(shell: *Shell, id: u32, name: []const u8, ctx: *const SyncCtx) 
     b.appendSlice(alloc, ",\"out\":") catch return;
     b.appendSlice(alloc, std.fmt.bufPrint(&num, "{d}", .{ctx.out_tok}) catch "0") catch return;
     b.appendSlice(alloc, "}\n") catch return;
-    const fd = compat.posix.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600) catch return;
+    const fd = compat.posix.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true, .NOFOLLOW = true }, 0o600) catch return;
     defer compat.posix.close(fd);
-    _ = compat.posix.write(fd, b.items) catch {};
+    writeAllFd(fd, b.items);
 }
 
 /// Dispatch one frame in sync mode. Returns true when the session should end.
@@ -373,8 +367,8 @@ fn handleSyncFrame(shell: *Shell, line: []const u8, w: compat.posix.fd_t, caps: 
     if (std.mem.eql(u8, t, "usage")) {
         const in_delta: u64 = @intCast(@max(0, objInt(parsed.value, "in") orelse 0));
         const out_delta: u64 = @intCast(@max(0, objInt(parsed.value, "out") orelse 0));
-        ctx.in_tok += in_delta;
-        ctx.out_tok += out_delta;
+        ctx.in_tok +|= in_delta;
+        ctx.out_tok +|= out_delta;
         logUsage(shell, ctx.transcript_fd, "usage", in_delta, out_delta);
         return false;
     }
@@ -434,8 +428,8 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
         compat.posix.close(sp.r);
         reapSessionChild(sp.pid);
     };
-    setNonblock(sp.r);
-    setNonblock(sp.w);
+    compat.posix.setNonblock(sp.r);
+    compat.posix.setNonblock(sp.w);
     if (!sendHello(sp.w, caps)) {
         try shell.stdout().print("pzish: session hello failed\n", .{});
         return 1; // defer owns fd close + child reap
@@ -460,11 +454,7 @@ pub fn launchSession(shell: *Shell, name: []const u8, bin_path: []const u8, args
         if (ctl.fd >= 0) compat.posix.close(ctl.fd);
         if (ctl.w_fd >= 0) compat.posix.close(ctl.w_fd);
         if (ctl.path) |p| {
-            const pz = alloc.dupeSentinel(u8, p, 0) catch null;
-            if (pz) |z| {
-                std.Io.Dir.deleteFileAbsolute(compat.io(), z[0 .. z.len - 1]) catch {};
-                alloc.free(z);
-            }
+            std.Io.Dir.deleteFileAbsolute(compat.io(), p) catch {};
             alloc.free(p);
         }
     };
@@ -1120,12 +1110,10 @@ fn ctlIsSafeFifo(dir_path: []const u8, ctl: []const u8) bool {
     const name = safeCtlFilename(dir_path, ctl) orelse return false;
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const full = std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ dir_path, name }) catch return false;
-    const st = std.Io.Dir.cwd().statFile(compat.io(), full, .{}) catch return false;
-    if (st.kind != .named_pipe) return false;
     var zbuf: [std.fs.max_path_bytes]u8 = undefined;
     const fullz = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{full}, 0) catch return false;
     const pst = compat.posix.statPath(fullz, false) orelse return false;
-    return pst.uid == compat.posix.geteuid();
+    return (pst.mode & 0o170000) == 0o010000 and pst.uid == compat.posix.geteuid();
 }
 
 /// Remove a registry record and its control FIFO. They are keyed by the record,
@@ -1467,7 +1455,7 @@ pub fn shutdownAll(shell: *Shell) void {
 fn reapSessionChild(pid: compat.posix.pid_t) void {
     // done/EOF is end-of-session by protocol: a child that lingers after it is
     // wedged or hostile. Never block the interactive loop waiting for it.
-    const res = compat.posix.waitpid(pid, std.posix.W.NOHANG);
+    const res = compat.posix.waitpid(pid, compat.posix.W.NOHANG);
     if (res.pid == pid or res.pid == -1) return; // reaped (or nothing to reap)
     _ = compat.posix.kill(pid, compat.posix.SIG.KILL) catch {};
     _ = compat.posix.waitpid(pid, 0); // SIGKILL is unblockable; returns promptly
@@ -1612,10 +1600,10 @@ const SigpipeGuard = struct {
 fn writeFrame(fd: compat.posix.fd_t, bytes: []const u8) bool {
     const guard = SigpipeGuard.begin();
     defer guard.end();
-    const deadline = compat.milliTimestamp() + WRITE_TIMEOUT_MS;
+    const deadline = compat.monotonicMs() + WRITE_TIMEOUT_MS;
     var off: usize = 0;
     while (off < bytes.len) {
-        const remaining = deadline - compat.milliTimestamp();
+        const remaining = deadline - compat.monotonicMs();
         if (remaining <= 0) return false; // one monotonic deadline, not per chunk
         var pfd = [_]compat.posix.pollfd{.{ .fd = fd, .events = compat.posix.POLL.OUT, .revents = 0 }};
         const prc = compat.posix.pollRaw(&pfd, @intCast(@min(remaining, std.math.maxInt(i32))));
