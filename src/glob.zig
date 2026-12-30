@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const compat = @import("compat.zig");
+const unicode_case = @import("unicode_case.zig");
 
 pub const GlobOptions = struct {
     dotglob: bool = false,
@@ -1092,8 +1093,8 @@ fn matchOne(pattern: []const u8, p_idx: usize, text: []const u8, t_idx: usize, n
     // Literal UTF-8 character.
     const p = decodeUtf8At(pattern, p_idx);
     const t = decodeUtf8At(text, t_idx);
-    const pc = if (nocase and p.valid) std.ascii.toLower(@intCast(@min(p.cp, 0x7f))) else p.cp;
-    const tc = if (nocase and t.valid) std.ascii.toLower(@intCast(@min(t.cp, 0x7f))) else t.cp;
+    const pc = if (nocase and p.valid) unicode_case.toLower(p.cp) else p.cp;
+    const tc = if (nocase and t.valid) unicode_case.toLower(t.cp) else t.cp;
     if (p.valid != t.valid or pc != tc) return null;
     return p_idx + p.len;
 }
