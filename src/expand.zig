@@ -500,10 +500,12 @@ fn applyArrayElementModifier(sh: *Shell, elem: []const u8, input: []const u8, st
         const pat = try operandWord(sh, input[i..pe], true);
         defer sh.allocator.free(pat);
         var rep: []const u8 = "";
+        var rep_owned: ?[]u8 = null;
+        defer if (rep_owned) |r| sh.allocator.free(r);
         if (pe < input.len and input[pe] == '/') {
             const re = findParamOperandEnd(input, pe + 1, false);
-            rep = try operandWord(sh, input[pe + 1 .. re], false);
-            defer sh.allocator.free(rep);
+            rep_owned = try operandWord(sh, input[pe + 1 .. re], false);
+            rep = rep_owned.?;
         }
         const replaced = try paramexp.patternReplaceAnchored(sh.allocator, elem, pat, rep, replace_all, anchor);
         defer sh.allocator.free(replaced);
@@ -906,7 +908,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                     else
                         " ";
                     var joined: std.ArrayList(u8) = .empty;
-                    errdefer joined.deinit(sh.allocator);
+                    defer joined.deinit(sh.allocator);
                     if (sh.getArrayAll(arr_name)) |elements| {
                         const total: i64 = @intCast(elements.len);
                         const start: i64 = if (slice_off < 0) @max(0, total + slice_off) else @min(slice_off, total);
@@ -971,7 +973,7 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                     else
                         " ";
                     var joined: std.ArrayList(u8) = .empty;
-                    errdefer joined.deinit(sh.allocator);
+                    defer joined.deinit(sh.allocator);
                     const count = std.fmt.parseInt(usize, sh.variables.get("#") orelse "0", 10) catch 0;
                     var k: usize = 1;
                     while (k <= count) : (k += 1) {
