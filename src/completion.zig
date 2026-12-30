@@ -1237,11 +1237,9 @@ fn tryCommandCompletion(self: *Shell, word_result: WordResult) !bool {
             if (!std.mem.startsWith(u8, entry.name, pattern)) continue;
             if (seen.contains(entry.name)) continue;
 
-            // check if executable
-            const full_path = std.fs.path.join(self.allocator, &.{ path_dir, entry.name }) catch continue;
-            defer self.allocator.free(full_path);
-
-            const stat = std.Io.Dir.cwd().statFile(compat.io(), full_path, .{}) catch continue;
+            // check if executable via the already-open directory fd: zero
+            // allocation and no TOCTOU path rebuild per PATH entry (#293).
+            const stat = dir.statFile(compat.io(), entry.name, .{}) catch continue;
             if (stat.permissions.toMode() & 0o111 == 0) continue;
 
             const owned = self.allocator.dupe(u8, entry.name) catch continue;
