@@ -396,7 +396,10 @@ fn sha256File(init: std.process.Init, path: []const u8) ?[]const u8 {
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     var buf: [64 * 1024]u8 = undefined;
     while (true) {
-        const n = file.readStreaming(init.io, &.{buf[0..]}) catch return null;
+        const n = file.readStreaming(init.io, &.{buf[0..]}) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return null,
+        };
         if (n == 0) break;
         hasher.update(buf[0..n]);
     }
