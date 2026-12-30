@@ -711,7 +711,7 @@ fn printfTo(shell: *Shell, writer: *std.Io.Writer, args: []const []const u8) !u8
                         if (arg_idx < args.len) arg_idx += 1;
                         const pv = printfParseInt(p, true);
                         spec.precision = if (printfCharConst(p)) |cp|
-                            @intCast(cp)
+                            @min(@as(usize, @intCast(cp)), 65536)
                         else if (pv.ok and pv.val >= 0)
                             @min(@as(usize, @intCast(pv.val)), 65536)
                         else
@@ -986,7 +986,7 @@ fn printfFormatTime(writer: anytype, fmt: []const u8, arg: []const u8) !void {
 /// sign is folded into `left_align` rather than becoming a bogus huge width.
 fn applyStarWidth(spec: *PrintfSpec, text: []const u8) void {
     if (printfCharConst(text)) |cp| {
-        spec.width = @intCast(cp);
+        spec.width = @min(@as(usize, @intCast(cp)), 65536);
         return;
     }
     const t = std.mem.trim(u8, text, " \t\n\r");
@@ -1054,8 +1054,11 @@ fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const 
     var out: [512]u8 = undefined;
     const spec_c: [*:0]const u8 = @ptrCast(&fmt);
     var n: c_int = 0;
+    var fval: f64 = 0;
+    var ival: c_longlong = 0;
+    var uval: c_ulonglong = 0;
     if (is_float) {
-        const val: f64 = if (printfCharConst(arg)) |cp|
+        fval = if (printfCharConst(arg)) |cp|
             @floatFromInt(cp)
         else blk: {
             const trimmed = std.mem.trim(u8, arg, " \t\n\r");
@@ -1064,7 +1067,7 @@ fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const 
                 break :blk2 @as(f64, 0.0);
             };
         };
-        n = c_snprintf(&out, out.len, spec_c, val);
+        n = c_snprintf(&out, out.len, spec_c, fval);
     } else if (spec.specifier == 'd' or spec.specifier == 'i') {
         const parsed = printfParseInt(arg, true);
         if (!parsed.ok) invalid.* = true;
@@ -1072,14 +1075,32 @@ fn printfCFormat(shell: *Shell, spec: PrintfSpec, writer: anytype, arg: []const 
             out_of_range.* = true;
             try shell.diagnostics().print("printf: {s}: Numerical result out of range\n", .{arg});
         }
-        n = c_snprintf(&out, out.len, spec_c, @as(c_longlong, parsed.val));
+        ival = parsed.val;
+        n = c_snprintf(&out, out.len, spec_c, ival);
     } else {
         const parsed = printfParseInt(arg, false);
         if (!parsed.ok) invalid.* = true;
         if (parsed.range) out_of_range.* = true;
-        n = c_snprintf(&out, out.len, spec_c, @as(c_ulonglong, @bitCast(parsed.val)));
+        uval = @bitCast(parsed.val);
+        n = c_snprintf(&out, out.len, spec_c, uval);
     }
-    if (n > 0) try writer.writeAll(out[0..@min(@as(usize, @intCast(n)), out.len - 1)]);
+    if (n < 0) return;
+    const needed: usize = @intCast(n);
+    if (needed < out.len) {
+        try writer.writeAll(out[0..needed]);
+        return;
+    }
+    // Wide numeric fields exceed the 512-byte stack buffer; format into an
+    // exactly sized heap buffer instead of silently truncating (#276).
+    const big = try shell.allocator.alloc(u8, needed + 1);
+    defer shell.allocator.free(big);
+    const n2 = if (is_float)
+        c_snprintf(big.ptr, big.len, spec_c, fval)
+    else if (spec.specifier == 'd' or spec.specifier == 'i')
+        c_snprintf(big.ptr, big.len, spec_c, ival)
+    else
+        c_snprintf(big.ptr, big.len, spec_c, uval);
+    if (n2 > 0) try writer.writeAll(big[0..@min(@as(usize, @intCast(n2)), needed)]);
 }
 
 fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []const u8, invalid: *bool, out_of_range: *bool) !bool {
@@ -1139,7 +1160,6 @@ fn printfFormatArg(shell: *Shell, writer: anytype, spec: PrintfSpec, arg: []cons
             //  - otherwise        -> backslash-escape shell metacharacters in place
             if (arg.len == 0) {
                 try cap.writer.writeAll("''");
-                return false;
             }
             var has_ctrl = false;
             for (arg) |c| {
