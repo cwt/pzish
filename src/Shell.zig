@@ -1884,7 +1884,9 @@ pub fn rebaseAllocators(self: *Shell, allocator: std.mem.Allocator) void {
 /// Reset every inherited trap in a forked child (subshells do not inherit
 /// parent trap handlers, apart from ignored signals) (#172).
 pub fn clearTraps(self: *Shell) void {
-    self.traps.deinit();
+    // Forked child: inherited handler strings belong to the parent's heap copy;
+    // drop the pointers without freeing them through the child's arena (#274).
+    @memset(&self.traps.handlers, null);
     self.traps.allocator = self.allocator;
 }
 
