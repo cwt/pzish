@@ -1643,7 +1643,7 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
                 if (shell.history) |h| {
                     // generate new random key
                     var new_key: [32]u8 = undefined;
-                    compat.io().random(&new_key);
+                    try compat.io().randomSecure(&new_key);
 
                     // re-encrypt history with new key
                     try h.reEncryptWithKey(new_key);

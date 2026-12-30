@@ -20,6 +20,7 @@ pub const CryptoContext = struct {
 
     pub fn init(allocator: std.mem.Allocator) !CryptoContext {
         var key: [KEY_LEN]u8 = undefined;
+        defer std.crypto.secureZero(u8, &key);
 
         // check if password mode is enabled (and not bypassed)
         const bypass_password = posix.getenv("ZISH_BYPASS_PASSWORD") != null;
@@ -83,8 +84,8 @@ pub const CryptoContext = struct {
                             _ = compat.posix.write(stdout_fd, "History reset. Starting fresh.\n") catch {};
 
                             // generate new random key
-                            compat.io().random(&key);
-                            try saveKey(key);
+                            try compat.io().randomSecure(&key);
+                            try saveKey(&key);
                             break;
                         } else {
                             return error.TooManyFailedAttempts;
@@ -101,8 +102,8 @@ pub const CryptoContext = struct {
                 // existing key loaded
             } else |err| {
                 if (err != error.FileNotFound) return err;
-                compat.io().random(&key);
-                try saveKey(key);
+                try compat.io().randomSecure(&key);
+                try saveKey(&key);
             }
         }
 
@@ -140,7 +141,7 @@ pub const CryptoContext = struct {
 
         // generate random nonce
         var nonce: [NONCE_LEN]u8 = undefined;
-        compat.io().random(&nonce);
+        try compat.io().randomSecure(&nonce);
 
         // copy nonce to output
         @memcpy(result[0..NONCE_LEN], &nonce);
@@ -210,7 +211,7 @@ fn loadKey(key: *[KEY_LEN]u8) !void {
 
 /// save key to disk with secure permissions (public version for chpw)
 pub fn saveKeyDirect(key: [KEY_LEN]u8) !void {
-    try saveKey(key);
+    try saveKey(&key);
 }
 
 /// Create the parent directory chain for an absolute file path. A fresh HOME
@@ -221,47 +222,20 @@ fn ensureParentDir(file_path: []const u8) !void {
     }
 }
 
-/// Create a 0600 secret file without following a planted symlink.
-fn createSecretFile(path: []const u8) !std.Io.File {
+/// Atomically write a 0600 secret file without following a planted symlink:
+/// temp file + fsync + rename, preserving the old file on any failure (#283).
+fn writeSecretAtomic(allocator: std.mem.Allocator, path: []const u8, bytes: []const u8) !void {
+    try ensureParentDir(path);
+
     var pz: [std.fs.max_path_bytes:0]u8 = undefined;
     const pathz = std.fmt.bufPrintSentinel(&pz, "{s}", .{path}, 0) catch return error.NameTooLong;
-    // Replace an existing regular file owned by us before O_EXCL create so
-    // chpw -r, history reset and salt regeneration work (#144); refuse symlinks,
-    // FIFOs and files owned by someone else (no symlink-following).
     if (posix.statPath(pathz.ptr, false)) |st| {
-        if (st.mode & 0o170000 == 0o100000) {
-            if (st.uid != posix.geteuid()) return error.AccessDenied;
-            fs.deleteFileAbsolute(compat.io(), pathz) catch return error.AccessDenied;
-        } else {
-            return error.AccessDenied;
-        }
-    }
-    return fs.createFileAbsolute(compat.io(), path, .{
-        .exclusive = true,
-        .permissions = .fromMode(0o600),
-    });
-}
-
-/// save key to disk with secure permissions, atomically (#252).
-/// Writing a temp file in the same directory and renaming it over the target
-/// ensures a transient failure never destroys an existing key.
-fn saveKey(key: [KEY_LEN]u8) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const key_path = try getKeyPath(allocator);
-    try ensureParentDir(key_path);
-
-    var kz: [std.fs.max_path_bytes:0]u8 = undefined;
-    const keyp = std.fmt.bufPrintSentinel(&kz, "{s}", .{key_path}, 0) catch return error.NameTooLong;
-    if (posix.statPath(keyp, false)) |st| {
         if (st.mode & 0o170000 != 0o100000 or st.uid != posix.geteuid()) return error.AccessDenied;
     }
 
     var rnd: [8]u8 = undefined;
     compat.posix.randomBytes(&rnd);
-    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp.{x}", .{ key_path, rnd });
+    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp.{x}", .{ path, rnd });
     defer fs.deleteFileAbsolute(compat.io(), tmp_path) catch {};
 
     var tz: [std.fs.max_path_bytes:0]u8 = undefined;
@@ -271,15 +245,24 @@ fn saveKey(key: [KEY_LEN]u8) !void {
     defer if (!closed) posix.close(fd);
 
     var off: usize = 0;
-    while (off < key.len) {
-        const n = try posix.write(fd, key[off..]);
+    while (off < bytes.len) {
+        const n = try posix.write(fd, bytes[off..]);
         if (n == 0) return error.InputOutput;
         off += n;
     }
     compat.posix.fsync(fd);
     posix.close(fd);
     closed = true;
-    try fs.renameAbsolute(tmp_path, key_path, compat.io());
+    try fs.renameAbsolute(tmp_path, path, compat.io());
+}
+
+/// save key to disk with secure permissions, atomically (#252, #283).
+fn saveKey(key: *const [KEY_LEN]u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const key_path = try getKeyPath(allocator);
+    try writeSecretAtomic(allocator, key_path, key);
 }
 
 /// prompt for password with echo disabled
@@ -357,7 +340,11 @@ fn getPasswordModePath(allocator: std.mem.Allocator) ![]u8 {
 fn validateKey(key: [KEY_LEN]u8, allocator: std.mem.Allocator) bool {
     const history_dir = getHistoryDirPath(allocator) catch return true; // assume valid if can't check
     defer allocator.free(history_dir);
+    return validateKeyIn(history_dir, key, allocator);
+}
 
+/// Like validateKey but against an explicit history directory (unit-testable).
+fn validateKeyIn(history_dir: []const u8, key: [KEY_LEN]u8, allocator: std.mem.Allocator) bool {
     const log_path = std.fmt.allocPrint(allocator, "{s}/current.log.enc", .{history_dir}) catch return true;
     defer allocator.free(log_path);
 
@@ -365,13 +352,12 @@ fn validateKey(key: [KEY_LEN]u8, allocator: std.mem.Allocator) bool {
     const file = fs.openFileAbsolute(compat.io(), log_path, .{}) catch return true;
     defer file.close(compat.io());
 
-    // read header using proper struct to handle alignment
-    var header: history_log.EntryHeader = undefined;
-    const header_bytes = std.mem.asBytes(&header);
-    const bytes_read = compat.readAll(file, header_bytes) catch return false;
-    if (bytes_read < @sizeOf(history_log.EntryHeader)) return true; // empty/incomplete file is valid
-
-    // validate header magic
+    // Read the fixed 40-byte wire header and decode with the single wire
+    // owner (EntryHeader.fromBytes); never reinterpret a plain Zig struct (#283).
+    var header_bytes: [history_log.HEADER_SIZE]u8 = undefined;
+    const bytes_read = compat.readAll(file, &header_bytes) catch return false;
+    if (bytes_read < history_log.HEADER_SIZE) return true; // empty/incomplete file is valid
+    const header = history_log.EntryHeader.fromBytes(header_bytes);
     header.validate() catch return false;
 
     if (header.entry_len == 0) return false;
@@ -385,13 +371,15 @@ fn validateKey(key: [KEY_LEN]u8, allocator: std.mem.Allocator) bool {
 
     // create crypto context with the key
     var ctx = CryptoContext{ .key = key, .allocator = allocator };
+    defer ctx.deinit();
 
     // AAD (shared owner: EntryHeader.aad(), see history_log.zig)
     const aad_buf = header.aad();
 
     // try to decrypt
     const plaintext = ctx.decrypt(encrypted, &aad_buf) catch return false;
-    allocator.free(plaintext);
+    defer allocator.free(plaintext);
+    defer std.crypto.secureZero(u8, plaintext);
 
     return true;
 }
@@ -466,16 +454,10 @@ fn loadOrGenerateSalt(allocator: std.mem.Allocator) ![16]u8 {
 
     // generate new salt
     var salt: [16]u8 = undefined;
-    compat.io().random(&salt);
+    try compat.io().randomSecure(&salt);
 
-    // save to disk
-    try ensureParentDir(salt_path);
-
-    const file = try createSecretFile(salt_path);
-    defer file.close(compat.io());
-
-    try compat.writeAll(file, &salt);
-    try file.sync(compat.io());
+    // save atomically to disk (#283)
+    try writeSecretAtomic(allocator, salt_path, &salt);
 
     return salt;
 }
@@ -560,4 +542,42 @@ test "key persists across context recreations" {
 
         try std.testing.expectEqualStrings(plaintext, decrypted);
     }
+}
+
+test "validateKey decodes the wire header and checks the key (#283)" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = try posix.getcwd(&cwd_buf);
+    const log_dir = try std.fmt.allocPrint(allocator, "{s}/.zig-cache/tmp/{s}/history.d", .{ cwd, tmp.sub_path[0..] });
+    defer allocator.free(log_dir);
+    try tmp.dir.createDirPath(compat.io(), "history.d");
+
+    var key_a: [KEY_LEN]u8 = undefined;
+    var key_b: [KEY_LEN]u8 = undefined;
+    @memset(&key_a, 0x33);
+    @memset(&key_b, 0x44);
+    var ctx_a = try CryptoContext.initWithKey(allocator, key_a);
+    defer ctx_a.deinit();
+
+    var header = std.mem.zeroes(history_log.EntryHeader);
+    header.magic = "ZENT".*;
+    header.version = 1;
+    header.sequence = 1;
+    const plaintext = "secret history";
+    const encrypted = try ctx_a.encrypt(plaintext, &header.aad());
+    defer allocator.free(encrypted);
+    header.entry_len = @intCast(encrypted.len);
+
+    const log_path = try std.fmt.allocPrint(allocator, "{s}/current.log.enc", .{log_dir});
+    defer allocator.free(log_path);
+    const file = try fs.createFileAbsolute(compat.io(), log_path, .{ .truncate = true });
+    defer file.close(compat.io());
+    const header_bytes = header.toBytes();
+    try compat.writeAll(file, &header_bytes);
+    try compat.writeAll(file, encrypted);
+
+    try std.testing.expect(validateKeyIn(log_dir, key_a, allocator));
+    try std.testing.expect(!validateKeyIn(log_dir, key_b, allocator));
 }

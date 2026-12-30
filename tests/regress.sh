@@ -1923,6 +1923,27 @@ rc=1' 0 \
 same_as_bash "case leading-( patterns inside nested command substitution (#268)" \
     'new_dirs=$( ( printf "/a\n/b\n" ) | ( new_dirs=; while read -r p; do case ":$XDG:" in (*":$p:"*) :;; (*) new_dirs=${new_dirs:+${new_dirs}:}$p;; esac; done; echo "$new_dirs" ) ); echo "new_dirs=$new_dirs"'
 
+same_as_bash "array modifier replacement does not use freed operand (#269)" \
+    'a=(foo bar); echo "${a[@]/foo/baz}"; echo "${a[*]/bar/qux}"'
+
+expect "lexer: >16 KiB word with a quoted suffix does not panic (#270)" '17002' 0 \
+    "f=big270.sh; printf 'echo ' > \$f; head -c 17000 /dev/zero | tr '\\0' a >> \$f; printf '\"b\"\n' >> \$f; '$ZISH' \$f | wc -c | tr -d ' '; rm -f \$f"
+
+expect "regex: non-Latin-1 UTF-8 with \\w does not panic (#271)" 'match
+ascii' 0 \
+    'x="ก"; p="\w"; [[ "$x" =~ $p ]] && echo match || echo nomatch; [[ "abc" =~ $p ]] && echo ascii'
+
+same_as_bash "append to unset array creates it (#272)" \
+    'unset a; a+=(x); echo "${a[@]}"; unset b; b+=(); echo "n=${#b[@]}"'
+
+same_as_bash "declare -i on existing variable keeps value and does not crash (#273)" \
+    'x="a=1,b=2,c=3,d=4,e=5,f=6,g=7,h=8,i=9,j=10,k=11,l=12,m=13,n=14,o=15,p=16,q=17,r=18,s=19,t=20"; declare -i x; echo "$x"'
+
+same_as_bash "heredoc after quoted (( (#277)" \
+    'echo "(("; cat <<EOF
+hello
+EOF'
+
 expect "CLI -s, -n diagnostics, bare -, -v, --rcfile, --noprofile (#249)" '1=foo
 DASH
 n_rc=2
