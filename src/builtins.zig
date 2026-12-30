@@ -2089,15 +2089,10 @@ fn local(shell: *Shell, args: []const []const u8) !u8 {
                 try setVar(shell, name, rhs);
             }
         } else {
-            // `local x` without '=' leaves an unset variable unset (bash),
-            // while `local -i x` initializes it to 0.
-            if (shell.variables.getPtr(name)) |ptr| {
-                const transformed = try shell.applyVarAttrs(name, ptr.*);
-                shell.allocator.free(ptr.*);
-                ptr.* = transformed;
-            } else if (attrs.integer) {
-                try setVar(shell, name, "0");
-            }
+            // Bare `declare -i x` / `local -x x` only records attributes; it
+            // does not re-evaluate or initialize an existing/unset value
+            // (bash), and holding a map pointer across applyVarAttrs was a
+            // use-after-free on rehash (#273).
         }
         if (export_attr) try shell.markExported(name);
         if (readonly_attr) _ = try shell.markReadonly(name);
