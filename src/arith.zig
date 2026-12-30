@@ -57,6 +57,7 @@ fn evalSource(sh: *Shell, expr: []const u8) SourceError!i64 {
         error.DivideByZero => return error.DivideByZero,
         error.ArithRecursion => return error.ArithRecursion,
         error.ExponentLessThanZero => return error.ExponentLessThanZero,
+        error.ReadonlyVariable => return error.ReadonlyVariable,
         else => return 0,
     };
     defer sh.allocator.free(expanded);

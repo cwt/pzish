@@ -4976,13 +4976,8 @@ fn checkVarSet(shell: *Shell, operand: []const u8) bool {
     if (std.mem.indexOfScalar(u8, operand, '[')) |lb| {
         if (operand.len < lb + 2 or operand[operand.len - 1] != ']') return false;
         const arr_name = operand[0..lb];
-        const len = shell.getArrayLen(arr_name) orelse return false;
         const idx = arith.evaluateArithSource(shell, operand[lb + 1 .. operand.len - 1]) catch return false;
-        const pos: usize = if (idx < 0) blk: {
-            const back = @as(usize, @intCast(@abs(idx)));
-            if (back > len) break :blk 0;
-            break :blk len - back;
-        } else @intCast(idx);
+        const pos = shell.resolveArraySubscript(arr_name, idx) orelse return false;
         return shell.getArrayElement(arr_name, pos) != null;
     }
     return shell.variables.contains(operand) or shell.arrays.contains(operand) or

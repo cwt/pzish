@@ -312,7 +312,7 @@ fn parseSubscriptArith(sh: *Shell, input: []const u8, i: *usize) arith.SourceErr
         const significant = std.mem.trimStart(u8, raw, "0");
         if (significant.len > 19) return std.math.maxInt(i64);
     }
-    return arith.evaluateArithSource(sh, raw) catch 0;
+    return try arith.evaluateArithSource(sh, raw);
 }
 
 /// Find the end of a ${VAR<op>...} operand, respecting nested `${...}` and
@@ -830,11 +830,11 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                     // ${@:offset} / ${@:offset:len} - positional-parameter slice.
                     if (i < input.len and input[i] == ':') {
                         i += 1;
-                        const offset = parseSubscriptArith(sh, input, &i) catch 0;
+                        const offset = try parseSubscriptArith(sh, input, &i);
                         var length: ?i64 = null;
                         if (i < input.len and input[i] == ':') {
                             i += 1;
-                            length = parseSubscriptArith(sh, input, &i) catch 0;
+                            length = try parseSubscriptArith(sh, input, &i);
                         }
                         if (i < input.len and input[i] == '}') i += 1;
                         try appendPositionalSlice(sh, &result, offset, length);
@@ -890,10 +890,10 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                     var slice_len: ?i64 = null;
                     if (i < input.len and input[i] == ':') {
                         i += 1;
-                        slice_off = parseSubscriptArith(sh, input, &i) catch 0;
+                        slice_off = try parseSubscriptArith(sh, input, &i);
                         if (i < input.len and input[i] == ':') {
                             i += 1;
-                            slice_len = parseSubscriptArith(sh, input, &i) catch 0;
+                            slice_len = try parseSubscriptArith(sh, input, &i);
                         }
                     }
                     const mod_pos = i;
@@ -1111,12 +1111,12 @@ pub fn allocOpt(sh: *Shell, input: []const u8, expand_tilde: bool, quoted: bool)
                     // operators, NOT substring; a negative offset must be written as `${VAR: -n}`
                     // (with a space) or `${VAR:(-n)}`.
                     i += 1;
-                    const offset: i64 = if (i < input.len and input[i] == ':') 0 else parseSubscriptArith(sh, input, &i) catch 0;
+                    const offset: i64 = if (i < input.len and input[i] == ':') 0 else try parseSubscriptArith(sh, input, &i);
 
                     var length: ?i64 = null;
                     if (i < input.len and input[i] == ':') {
                         i += 1;
-                        length = parseSubscriptArith(sh, input, &i) catch 0;
+                        length = try parseSubscriptArith(sh, input, &i);
                     }
                     if (i < input.len and input[i] == '}') i += 1;
 

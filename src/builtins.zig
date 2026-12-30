@@ -660,12 +660,10 @@ fn printf(shell: *Shell, argv_in: []const []const u8) !u8 {
                 try shell.diagnostics().print("printf: `{s}': bad array subscript\n", .{name});
                 return 1;
             };
-            const pos: usize = if (idx < 0) blk: {
-                const len = shell.getArrayLen(arr_name) orelse 0;
-                const back = @as(usize, @intCast(@abs(idx)));
-                if (back > len) break :blk std.math.maxInt(usize);
-                break :blk len - back;
-            } else @intCast(idx);
+            const pos = shell.resolveArraySubscript(arr_name, idx) orelse {
+                try shell.diagnostics().print("printf: `{s}': bad array subscript\n", .{name});
+                return 1;
+            };
             try shell.setArrayElement(arr_name, pos, captured.written());
         } else {
             try setVar(shell, name, captured.written());
@@ -1975,15 +1973,10 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
                 try shell.diagnostics().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
                 return 1;
             };
-            const pos: usize = if (idx < 0) blk: {
-                const len = shell.arrayHighIndex(name) orelse 0;
-                const back = @as(usize, @intCast(@abs(idx)));
-                if (back > len) {
-                    try shell.diagnostics().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
-                    return 1;
-                }
-                break :blk len - back;
-            } else @intCast(idx);
+            const pos = shell.resolveArraySubscript(name, idx) orelse {
+                try shell.diagnostics().print("pzish: unset: `{s}': bad array subscript\n", .{arg});
+                return 1;
+            };
             shell.unsetArrayElement(name, pos);
             continue;
         }

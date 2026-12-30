@@ -2072,6 +2072,20 @@ pub fn arrayIndices(self: *const Shell, name: []const u8, out: *std.ArrayListUnm
 /// rather than hanging/OOMing on a sparse index like `a[1000000000000]=x`.
 pub const MAX_ARRAY_INDEX: usize = 1_000_000;
 
+/// Resolve a possibly-negative array subscript against the current array
+/// bounds, returning null for an out-of-range/invalid index (#281).
+pub fn resolveArraySubscript(self: *const Shell, name: []const u8, idx: i64) ?usize {
+    if (idx < 0) {
+        const len = self.arrayHighIndex(name) orelse return null;
+        const mag: u128 = @intCast(-@as(i128, idx));
+        if (mag > len) return null;
+        return len - @as(usize, @intCast(mag));
+    }
+    const pos = std.math.cast(usize, idx) orelse return null;
+    if (pos > MAX_ARRAY_INDEX) return null;
+    return pos;
+}
+
 /// Set single array element
 pub fn setArrayElement(self: *Shell, name: []const u8, index: usize, value: []const u8) !void {
     if (index > MAX_ARRAY_INDEX) {
