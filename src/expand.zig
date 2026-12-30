@@ -1526,7 +1526,7 @@ fn captureForked(sh: *Shell, command: []const u8) !struct { output: []const u8, 
     const pid = try compat.posix.fork();
     if (pid == 0) {
         var child_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-        sh.allocator = child_arena.allocator();
+        sh.rebaseAllocators(child_arena.allocator());
         sh.clearTraps();
         // A command-substitution subshell is never the foreground job: keep it
         // in the parent's pgroup and let nested commands stay there too. Without

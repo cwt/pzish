@@ -868,7 +868,7 @@ fn spawnToolChild(shell: *Shell, cmd: []const u8) !ToolChild {
     if (pid == 0) {
         // === CHILD === (mirrors evaluateBackground's child, minus job table)
         var child_arena = eval.forkChildArena();
-        shell.allocator = child_arena.allocator();
+        shell.rebaseAllocators(child_arena.allocator());
         // own process group + default signals, NO terminal handover
         jobs.launchProcess(0, 0, false, compat.posix.STDIN_FILENO);
         // Close every session's fds: they are CLOEXEC, but a builtin-only

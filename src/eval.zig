@@ -355,7 +355,7 @@ fn expandProcessSubst(shell: *Shell, arg: []const u8) !?[:0]const u8 {
         // No setpgid/tcsetpgrp here, so no SIGTTOU ordering hazard.
         jobs.resetChildSignals();
         var child_arena = forkChildArena();
-        shell.allocator = child_arena.allocator();
+        shell.rebaseAllocators(child_arena.allocator());
 
         if (use_dev_fd) {
             if (is_input) {
@@ -2226,7 +2226,7 @@ pub fn evaluatePipeline(shell: *Shell, node: *const ast.AstNode) !u8 {
             // to run `child` and nothing else, so `child` — and only `child` —
             // may exec in place.
             var child_arena = forkChildArena();
-            shell.allocator = child_arena.allocator();
+            shell.rebaseAllocators(child_arena.allocator());
             shell.clearTraps();
             shell.forked_child = true;
             shell.exec_in_place_node = child;
@@ -4528,7 +4528,7 @@ pub fn evaluateSubshell(shell: *Shell, node: *const ast.AstNode) !u8 {
         // (Session.setupChild owns the ordered dance).
         fg_session.setupChild();
         var child_arena = forkChildArena();
-        shell.allocator = child_arena.allocator();
+        shell.rebaseAllocators(child_arena.allocator());
         shell.clearTraps();
         shell.forked_child = true;
         // Only the body itself may exec in place. When the body is a compound
@@ -4584,7 +4584,7 @@ pub fn evaluateBackground(shell: *Shell, node: *const ast.AstNode) !u8 {
         // thread. See forkChildArena for why this is an arena and not
         // page_allocator directly.
         var child_arena = forkChildArena();
-        shell.allocator = child_arena.allocator();
+        shell.rebaseAllocators(child_arena.allocator());
 
         // set up process group for job control
         jobs.launchProcess(0, 0, false, compat.posix.STDIN_FILENO);

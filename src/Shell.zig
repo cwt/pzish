@@ -1861,6 +1861,26 @@ pub fn clearUnset(self: *Shell, name: []const u8) void {
     if (self.unset_names.fetchRemove(name)) |kv| self.allocator.free(kv.key);
 }
 
+/// Point every managed container at `allocator` after a fork (the child must
+/// allocate/free through its arena, never the parent's allocator) (#274).
+pub fn rebaseAllocators(self: *Shell, allocator: std.mem.Allocator) void {
+    self.allocator = allocator;
+    self.aliases.allocator = allocator;
+    self.alias_lines.allocator = allocator;
+    self.unset_names.allocator = allocator;
+    self.variables.allocator = allocator;
+    self.exported.allocator = allocator;
+    self.arrays.allocator = allocator;
+    self.functions.allocator = allocator;
+    self.readonly_names.allocator = allocator;
+    self.var_attrs.allocator = allocator;
+    self.path_cache.allocator = allocator;
+    var arr_it = self.arrays.iterator();
+    while (arr_it.next()) |entry| entry.value_ptr.alloc = allocator;
+    if (self.traps.allocator != null) self.traps.allocator = allocator;
+    self.job_table.allocator = allocator;
+}
+
 /// Reset every inherited trap in a forked child (subshells do not inherit
 /// parent trap handlers, apart from ignored signals) (#172).
 pub fn clearTraps(self: *Shell) void {
