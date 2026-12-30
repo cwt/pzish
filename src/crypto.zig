@@ -187,18 +187,15 @@ pub const CryptoContext = struct {
 };
 
 /// get path to key file: ~/.config/zish/key
-fn getKeyPath(allocator: std.mem.Allocator) ![]u8 {
+fn keyPathBuf(buf: []u8) ![]const u8 {
     const home = posix.getenv("HOME") orelse return error.NoHomeDir;
-    return std.fmt.allocPrint(allocator, "{s}/.config/zish/key", .{home});
+    return std.fmt.bufPrint(buf, "{s}/.config/zish/key", .{home});
 }
 
 /// load existing key from disk
 fn loadKey(key: *[KEY_LEN]u8) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const key_path = try getKeyPath(allocator);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const key_path = try keyPathBuf(&path_buf);
 
     const file = try fs.openFileAbsolute(compat.io(), key_path, .{});
     defer file.close(compat.io());
@@ -224,7 +221,7 @@ fn ensureParentDir(file_path: []const u8) !void {
 
 /// Atomically write a 0600 secret file without following a planted symlink:
 /// temp file + fsync + rename, preserving the old file on any failure (#283).
-fn writeSecretAtomic(allocator: std.mem.Allocator, path: []const u8, bytes: []const u8) !void {
+fn writeSecretAtomic(path: []const u8, bytes: []const u8) !void {
     try ensureParentDir(path);
 
     var pz: [std.fs.max_path_bytes:0]u8 = undefined;
@@ -235,7 +232,8 @@ fn writeSecretAtomic(allocator: std.mem.Allocator, path: []const u8, bytes: []co
 
     var rnd: [8]u8 = undefined;
     compat.posix.randomBytes(&rnd);
-    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp.{x}", .{ path, rnd });
+    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const tmp_path = std.fmt.bufPrint(&tmp_buf, "{s}.tmp.{x}", .{ path, rnd }) catch return error.NameTooLong;
     defer fs.deleteFileAbsolute(compat.io(), tmp_path) catch {};
 
     var tz: [std.fs.max_path_bytes:0]u8 = undefined;
@@ -258,11 +256,9 @@ fn writeSecretAtomic(allocator: std.mem.Allocator, path: []const u8, bytes: []co
 
 /// save key to disk with secure permissions, atomically (#252, #283).
 fn saveKey(key: *const [KEY_LEN]u8) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    const key_path = try getKeyPath(allocator);
-    try writeSecretAtomic(allocator, key_path, key);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const key_path = try keyPathBuf(&path_buf);
+    try writeSecretAtomic(key_path, key);
 }
 
 /// prompt for password with echo disabled
@@ -457,7 +453,7 @@ fn loadOrGenerateSalt(allocator: std.mem.Allocator) ![16]u8 {
     try compat.io().randomSecure(&salt);
 
     // save atomically to disk (#283)
-    try writeSecretAtomic(allocator, salt_path, &salt);
+    try writeSecretAtomic(salt_path, &salt);
 
     return salt;
 }

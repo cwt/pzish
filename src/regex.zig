@@ -428,24 +428,34 @@ fn execAtomQuant(root: []const u8, atom: []const u8, rest: []const u8, cont: ?[]
     };
     const min = if (q.kind == .plus) @max(q.min, 1) else q.min;
 
-    // Small counts stay on the stack; `{300}` and long `*`/`+` runs use a
-    // heap slice sized to the actual repetition bound (no fixed 257 cap).
-    var stack_ends: [65]usize = undefined;
-    const heap: []usize = if (max_rep + 1 > stack_ends.len)
-        std.heap.page_allocator.alloc(usize, max_rep + 1) catch return null
-    else
-        &.{};
-    defer if (heap.len > 0) std.heap.page_allocator.free(heap);
-    const ends: []usize = if (heap.len > 0) heap else stack_ends[0 .. max_rep + 1];
-
-    ends[0] = pos;
+    // Count matches first, then allocate only for the repetitions that
+    // actually matched: a non-matching atom on a huge text no longer triggers
+    // a page-sized mmap/munmap per start offset (#288).
     var count: usize = 0;
-    while (count < max_rep and ends[count] < text.len) : (count += 1) {
-        const ch = glob.decodeUtf8At(text, ends[count]);
+    var p = pos;
+    while (count < max_rep and p < text.len) : (count += 1) {
+        const ch = glob.decodeUtf8At(text, p);
         if (!atomMatches(atom, ch)) break;
-        ends[count + 1] = ends[count] + ch.len;
+        p += ch.len;
     }
     if (count < min) return null;
+
+    var stack_ends: [65]usize = undefined;
+    const heap: ?[]usize = if (count + 1 > stack_ends.len)
+        std.heap.page_allocator.alloc(usize, count + 1) catch return null
+    else
+        null;
+    defer if (heap) |h| std.heap.page_allocator.free(h);
+    const ends: []usize = heap orelse stack_ends[0 .. count + 1];
+
+    ends[0] = pos;
+    p = pos;
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        const ch = glob.decodeUtf8At(text, p);
+        p += ch.len;
+        ends[i + 1] = p;
+    }
     var n = count;
     while (true) {
         const saved = snapshot(caps);
