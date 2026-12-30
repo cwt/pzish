@@ -235,7 +235,8 @@ fn atomLen(pat: []const u8) usize {
 }
 
 fn isWordChar(ch: glob.Utf8Char) bool {
-    return ch.valid and (ch.cp == '_' or std.ascii.isAlphanumeric(@as(u8, @intCast(ch.cp))) or ch.cp >= 0x80);
+    return ch.valid and (ch.cp >= 0x80 or ch.cp == '_' or
+        (ch.cp < 0x80 and std.ascii.isAlphanumeric(@intCast(ch.cp))));
 }
 
 fn isWordAt(text: []const u8, pos: usize) bool {
