@@ -1,6 +1,5 @@
 // builtins.zig - all shell builtin commands
 const std = @import("std");
-const builtin = @import("builtin");
 const Shell = @import("Shell.zig");
 const argv_mod = @import("argv.zig");
 const lexer = @import("lexer.zig");
@@ -3435,11 +3434,6 @@ fn letBuiltin(shell: *Shell, args: []const []const u8) !u8 {
     return status;
 }
 
-const libc_umask = @extern(*const fn (u32) callconv(.c) u32, .{ .name = "umask" });
-const RLimit = extern struct { cur: u64, max: u64 };
-const libc_getrlimit = @extern(*const fn (c_int, *RLimit) callconv(.c) c_int, .{ .name = "getrlimit" });
-const libc_setrlimit = @extern(*const fn (c_int, *const RLimit) callconv(.c) c_int, .{ .name = "setrlimit" });
-
 /// `umask [mode]` — print or set the process file-creation mask (#183).
 fn umaskBuiltin(shell: *Shell, args: []const []const u8) !u8 {
     if (args.len > 1) {
@@ -3447,25 +3441,24 @@ fn umaskBuiltin(shell: *Shell, args: []const []const u8) !u8 {
             try shell.diagnostics().print("umask: {s}: invalid octal mode\n", .{args[1]});
             return 1;
         };
-        _ = libc_umask(mode & 0o777);
+        _ = compat.posix.umask(@intCast(mode & 0o777));
         return 0;
     }
-    const old = libc_umask(0);
-    _ = libc_umask(old);
+    const old = compat.posix.umask(0);
+    _ = compat.posix.umask(old);
     var buf: [16]u8 = undefined;
-    const s = std.fmt.bufPrint(&buf, "{o:0>4}", .{old & 0o777}) catch "0000";
+    const s = std.fmt.bufPrint(&buf, "{o:0>4}", .{@as(u32, @intCast(old)) & 0o777}) catch "0000";
     try shell.stdout().print("{s}\n", .{s});
     return 0;
 }
 
 /// `ulimit [-n] [N]` — get/set the open-file descriptor limit (#183).
 fn ulimitBuiltin(shell: *Shell, args: []const []const u8) !u8 {
-    const RLIMIT_NOFILE = if (builtin.os.tag.isDarwin()) 4 else 7;
-    var lim: RLimit = undefined;
-    if (libc_getrlimit(RLIMIT_NOFILE, &lim) != 0) {
+    // std.posix owns the platform-correct RLIMIT_NOFILE constant (#275).
+    var lim = std.posix.getrlimit(.NOFILE) catch {
         try shell.diagnostics().writeAll("ulimit: cannot query resource limit\n");
         return 1;
-    }
+    };
     if (args.len > 1 and !std.mem.eql(u8, args[1], "-n")) {
         try shell.diagnostics().print("ulimit: unsupported option: {s}\n", .{args[1]});
         return 1;
@@ -3475,11 +3468,14 @@ fn ulimitBuiltin(shell: *Shell, args: []const []const u8) !u8 {
             try shell.diagnostics().print("ulimit: {s}: invalid number\n", .{args[2]});
             return 1;
         };
-        lim.cur = n;
-        if (libc_setrlimit(RLIMIT_NOFILE, &lim) != 0) {
+        lim.cur = std.math.cast(std.posix.rlim_t, n) orelse {
+            try shell.diagnostics().writeAll("ulimit: number too large\n");
+            return 1;
+        };
+        std.posix.setrlimit(.NOFILE, lim) catch {
             try shell.diagnostics().writeAll("ulimit: cannot set resource limit\n");
             return 1;
-        }
+        };
         return 0;
     }
     try shell.stdout().print("{d}\n", .{lim.cur});

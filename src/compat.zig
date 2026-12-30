@@ -339,6 +339,12 @@ pub const posix = struct {
         _ = system.fsync(fd);
     }
 
+    /// Process file-creation mask (umask(2)); the argument/return type is the
+    /// platform mode_t so macOS/BSD u16 ABIs stay correct (#275).
+    pub fn umask(mode: std.c.mode_t) std.c.mode_t {
+        return std.c.umask(mode);
+    }
+
     /// Create a directory with mode `mode` (mkdir(2)); existing directories and
     /// other failures return false, matching the ignored-result call sites.
     pub fn mkdir(pathz: [*:0]const u8, mode: mode_t) bool {
