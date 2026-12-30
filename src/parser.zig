@@ -52,7 +52,6 @@ pub const Parser = struct {
     current_token: lexer.Token,
     peek_token: lexer.Token,
     recursion_depth: types.RecursionDepth,
-    in_timed: bool = false, // inside a `time` pipeline; prevent re-wrapping
     /// Length of the text being parsed. Every list item — command, pipeline
     /// stage, argument — consumes at least one input byte, so this bounds each
     /// construct's count without rejecting anything a real program can contain.
@@ -253,8 +252,9 @@ pub const Parser = struct {
         }
 
         // `time` is a reserved word prefixing a pipeline, not a builtin taking
-        // argv (#267). Extended benchmark options keep the builtin path.
-        if (!self.in_timed and self.current_token.ty == .Word and
+        // argv (#267). Nested `time time ...` works because each prefix consumes
+        // its own token; extended benchmark options keep the builtin path.
+        if (self.current_token.ty == .Word and
             std.mem.eql(u8, self.current_token.value, "time") and
             !self.isBenchOption())
         {
@@ -265,9 +265,14 @@ pub const Parser = struct {
                 posix = true;
                 try self.nextToken();
             }
-            self.in_timed = true;
-            defer self.in_timed = false;
-            const timed_cmd = try self.parsepipeline();
+            const at_end = switch (self.current_token.ty) {
+                .Eof, .NewLine, .Semicolon, .Background, .And, .Or, .RightParen, .RightBrace, .Done, .Fi, .Else, .Elif, .Esac, .Then, .DoubleSemi, .SemiAnd, .SemiSemiAnd => true,
+                else => false,
+            };
+            const timed_cmd = if (at_end)
+                try self.builder.createnode(.list, "", &[_]*const ast.AstNode{}, time_tok.line, time_tok.column)
+            else
+                try self.parsepipeline();
             const timed = try self.builder.createtimed(timed_cmd, posix, time_tok.line, time_tok.column);
             return if (negate) self.builder.createnegate(timed, timed.line, timed.column) else timed;
         }

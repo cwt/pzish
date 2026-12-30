@@ -575,10 +575,11 @@ fn evaluateTimed(shell: *Shell, node: *const ast.AstNode) anyerror!u8 {
 }
 
 fn printTimed(shell: *Shell, posix: bool, wall_s: f64) void {
+    // Bash writes both timing forms to stderr, never into command substitution.
     if (posix) {
         shell.diagnostics().print("real {d:.2}\nuser 0.00\nsys 0.00\n", .{wall_s}) catch {};
     } else {
-        shell.stdout().print("0.00s user 0.00s sys 0 KB {d:.3}s total\n", .{wall_s}) catch {};
+        shell.diagnostics().print("0.00s user 0.00s sys 0 KB {d:.3}s total\n", .{wall_s}) catch {};
     }
 }
 
