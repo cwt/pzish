@@ -223,7 +223,8 @@ test "BiDi overrides and ESC ESC resync (#141)" {
 }
 
 test "isSafeText accepts long safe text (#285)" {
-    const long = "a" ** 1024;
-    if (!isSafeText(long)) return error.TestUnexpectedResult;
+    var long_buf: [1024]u8 = undefined;
+    @memset(&long_buf, 'a');
+    if (!isSafeText(&long_buf)) return error.TestUnexpectedResult;
     if (isSafeText("a\x1b[2Jb")) return error.TestUnexpectedResult;
 }
