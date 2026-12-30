@@ -335,17 +335,33 @@ pub const AstBuilder = struct {
     pub fn traverse(root: *const AstNode, visitor: *const astvisitor, _: u8) !void {
         // Store one frame per *depth* level (with the next child index), so
         // wide nodes like a 20,000-command list do not exhaust the stack.
+        // Grow onto the heap for long &&/|| chains instead of capping depth (#297).
         const Frame = struct { node: *const AstNode, next: usize = 0 };
-        var stack: [1024]Frame = undefined;
+        var stack_buf: [1024]Frame = undefined;
+        var heap: ?[]Frame = null;
+        defer if (heap) |h| std.heap.page_allocator.free(h);
+        var stack: []Frame = stack_buf[0..];
         stack[0] = .{ .node = root };
         var len: usize = 1;
         while (len > 0) {
             const top = &stack[len - 1];
             if (top.next == 0) try visitor.visit(top.node);
             if (top.next < top.node.children.len) {
-                if (len >= stack.len) return error.traversaltooDeep;
                 const child = top.node.children[top.next];
                 top.next += 1;
+                if (len >= stack.len) {
+                    const new_cap = stack.len * 2;
+                    if (heap) |h| {
+                        const grown = std.heap.page_allocator.realloc(h, new_cap) catch return error.OutOfMemory;
+                        heap = grown;
+                        stack = grown;
+                    } else {
+                        const grown = std.heap.page_allocator.alloc(Frame, new_cap) catch return error.OutOfMemory;
+                        @memcpy(grown[0..len], stack[0..len]);
+                        heap = grown;
+                        stack = grown;
+                    }
+                }
                 stack[len] = .{ .node = child };
                 len += 1;
             } else {

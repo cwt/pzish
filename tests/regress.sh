@@ -1907,6 +1907,13 @@ nq' 0 \
 same_as_bash "lexer/parser: quote/case-aware substitutions, braces, [[ RHS, keywords (#242)" \
     '(( x = $(printf 5; true $'"'"' '"'"') )); echo x=$x; echo $(( $(printf 5; true $'"'"' '"'"') + 1 )); echo $(case x in x) echo hi;; esac); cat <(case x in x) echo hi;; esac); [[ abc == $(echo abc) ]] && echo yes; [[ abc == `echo abc` ]] && echo yes; echo {a{b,c}}; echo ${x:-"}"} ; a\\=b; echo rc=$?; echo "a=$a"; echo hi > if; cat if; rm -f if; echo [[ ]] { }'
 
+same_as_bash "time residuals: nested time, stderr timing, bare time (#296)" \
+    'time time [[ a = a ]]; echo rc=$?; time for i in 1; do time [[ a = a ]]; echo inner=$?; done; echo rc=$?; x=$(time echo hi); echo "x=[$x]"; time; echo rc=$?; time -p; echo rc=$?'
+
+expect "long && and || chains are not depth-capped (#297)" 'ok
+ok' 0 \
+    "python3 -c 'print(\"true\" + \" && true\"*2000 + \"; echo ok\")' > c297.sh; '$ZISH' --norc c297.sh; python3 -c 'print(\"true\" + \" || true\"*2000 + \"; echo ok\")' > c297b.sh; '$ZISH' --norc c297b.sh; rm -f c297.sh c297b.sh"
+
 expect "time reserved-word prefix wraps pipelines and compounds (#267)" 'rc=0
 rc=0
 rc=0
