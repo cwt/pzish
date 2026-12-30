@@ -169,6 +169,7 @@ pub const Lexer = struct {
     buf_len: usize,
     buf_idx: u1, // alternates between 0 and 1
     use_buf: bool, // true if we're building into buffer
+    buf_limit: usize, // maximum growable capacity for a token buffer
 
     // nesting counters
     paren_depth: u32,
@@ -201,6 +202,7 @@ pub const Lexer = struct {
             .buf_len = 0,
             .buf_idx = 0,
             .use_buf = false,
+            .buf_limit = @max(input.len * 2 + 64, 256),
             .paren_depth = 0,
             .brace_depth = 0,
         };
@@ -311,7 +313,35 @@ pub const Lexer = struct {
         return c;
     }
 
+    /// Grow the active token buffer as needed (up to the script-size bound).
+    /// Tokens longer than the initial 16 KiB cap are valid in large scripts (#270).
+    fn ensureBuf(self: *Self, needed: usize) bool {
+        if (needed <= self.buf[self.buf_idx].len) return true;
+        if (needed > self.buf_limit) {
+            self.overflow = true;
+            return false;
+        }
+        const cur = self.buf[self.buf_idx].len;
+        var new_cap = if (cur > std.math.maxInt(usize) / 2) needed else cur * 2;
+        if (new_cap < needed) new_cap = needed;
+        if (new_cap > self.buf_limit) new_cap = self.buf_limit;
+        self.buf[self.buf_idx] = self.allocator.realloc(self.buf[self.buf_idx], new_cap) catch {
+            self.overflow = true;
+            return false;
+        };
+        return true;
+    }
+
+    fn copyToBuf(self: *Self, src: []const u8) bool {
+        if (src.len > 0 and !self.ensureBuf(src.len)) return false;
+        if (src.len > 0) @memcpy(self.buf[self.buf_idx][0..src.len], src);
+        self.buf_len = src.len;
+        self.use_buf = true;
+        return true;
+    }
+
     fn bufAppend(self: *Self, c: u8) void {
+        if (self.buf_len >= self.buf[self.buf_idx].len and !self.ensureBuf(self.buf_len + 1)) return;
         if (self.buf_len < self.buf[self.buf_idx].len) {
             self.buf[self.buf_idx][self.buf_len] = c;
             self.buf_len += 1;
@@ -559,9 +589,8 @@ pub const Lexer = struct {
         _ = self.advance(); // second (
         self.use_buf = true;
         self.buf_len = 0;
-        self.sub_quote = 0;
-        self.sub_esc = false;
-        var depth: i32 = 0;
+        self.resetSubstScanner();
+        var depth: u32 = 0;
         while (true) {
             const cc = self.peek() orelse return error.UnterminatedExpansion;
             if (self.parenBodyQuoted(cc)) {
@@ -574,10 +603,13 @@ pub const Lexer = struct {
                 self.bufAppend('(');
                 _ = self.advance();
             } else if (cc == ')') {
-                if (depth == 0 and self.peekN(1) == @as(u8, ')')) {
-                    _ = self.advance();
-                    _ = self.advance();
-                    break;
+                if (depth == 0) {
+                    if (self.peekN(1) == @as(u8, ')')) {
+                        _ = self.advance();
+                        _ = self.advance();
+                        break;
+                    }
+                    return error.UnterminatedExpansion;
                 }
                 depth -= 1;
                 self.bufAppend(')');
@@ -1200,8 +1232,7 @@ pub const Lexer = struct {
                             // brace-expansion depth ({${x},c}, {"${x}",c}) to restore.
                             self.outer_brace_depth = self.brace_depth;
                             self.brace_depth = 1;
-                            self.sub_quote = 0;
-                            self.sub_esc = false;
+                            self.resetSubstScanner();
                             self.state = .dq_dollar_brace;
                             _ = self.advance();
                         },
@@ -1287,9 +1318,7 @@ pub const Lexer = struct {
                             // Copy any word prefix but drop the '$' itself.
                             if (!self.use_buf) {
                                 const prefix = self.input[self.token_start .. self.pos - 1];
-                                @memcpy(self.buf[self.buf_idx][0..prefix.len], prefix);
-                                self.buf_len = prefix.len;
-                                self.use_buf = true;
+                                if (!self.copyToBuf(prefix)) return error.TokenTooLong;
                             } else if (self.buf_len > 0 and self.buf[self.buf_idx][self.buf_len - 1] == '$') {
                                 self.buf_len -= 1;
                             }
@@ -1304,8 +1333,7 @@ pub const Lexer = struct {
                             // brace-expansion depth ({${x},c}, {"${x}",c}) to restore.
                             self.outer_brace_depth = self.brace_depth;
                             self.brace_depth = 1;
-                            self.sub_quote = 0;
-                            self.sub_esc = false;
+                            self.resetSubstScanner();
                             self.state = .dollar_brace;
                             _ = self.advance();
                         },
@@ -1469,12 +1497,14 @@ pub const Lexer = struct {
                         // splitting/globbing, and any decoded control byte in
                         // 0x01..0x05 is escaped as `(LIT_CTRL, byte + 0x40)` so
                         // it cannot collide with the internal sentinels.
-                        const buf = self.buf[self.buf_idx];
                         var extra: usize = 0;
-                        for (buf[self.dsq_mark..self.buf_len]) |byte| {
+                        for (self.buf[self.buf_idx][self.dsq_mark..self.buf_len]) |byte| {
                             if (byte >= LIT_DOLLAR and byte <= LIT_CTRL) extra += 1;
                         }
-                        if (extra > 0 and self.buf_len + extra <= buf.len) {
+                        if (extra > 0) {
+                            // Grow instead of corrupting sentinels silently (#270).
+                            if (!self.ensureBuf(self.buf_len + extra)) return error.TokenTooLong;
+                            const buf = self.buf[self.buf_idx];
                             var src_i = self.buf_len;
                             var dst_i = self.buf_len + extra;
                             self.buf_len = dst_i;
@@ -1491,7 +1521,7 @@ pub const Lexer = struct {
                                 }
                             }
                         } else {
-                            for (buf[self.dsq_mark..self.buf_len]) |*b| {
+                            for (self.buf[self.buf_idx][self.dsq_mark..self.buf_len]) |*b| {
                                 if (b.* == '$') b.* = LIT_DOLLAR else if (b.* == '`') b.* = LIT_BACKTICK;
                             }
                         }
@@ -1568,9 +1598,7 @@ pub const Lexer = struct {
                             // had content before backslash, need to use buffer
                             // copy content without the backslash
                             const content = self.input[self.token_start .. self.pos - 2];
-                            @memcpy(self.buf[self.buf_idx][0..content.len], content);
-                            self.buf_len = content.len;
-                            self.use_buf = true;
+                            if (!self.copyToBuf(content)) return error.TokenTooLong;
                             self.state = .word;
                         } else {
                             // backslash-newline at start, just skip and restart
@@ -1585,9 +1613,7 @@ pub const Lexer = struct {
                             // Copy any word prefix, excluding the backslash (which sits at
                             // pos-1, since it was already consumed on entry to .esc).
                             const prefix = self.input[self.token_start .. self.pos - 1];
-                            @memcpy(self.buf[self.buf_idx][0..prefix.len], prefix);
-                            self.buf_len = prefix.len;
-                            self.use_buf = true;
+                            if (!self.copyToBuf(prefix)) return error.TokenTooLong;
                         }
                         switch (ch) {
                             '$' => self.bufAppend(LIT_DOLLAR),
@@ -1877,12 +1903,12 @@ pub const Lexer = struct {
 
     fn switchToBuf(self: *Self) void {
         if (!self.use_buf) {
-            // Copy the token accumulated so far into the buffer, which init
-            // sized past any token this input can produce.
             const current = self.input[self.token_start..self.pos];
-            @memcpy(self.buf[self.buf_idx][0..current.len], current);
-            self.buf_len = current.len;
-            self.use_buf = true;
+            if (!self.copyToBuf(current)) {
+                // overflow is set; nextToken reports TokenTooLong.
+                self.use_buf = true;
+                self.buf_len = 0;
+            }
         }
     }
 
