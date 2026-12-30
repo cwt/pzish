@@ -2,6 +2,17 @@
 
 pzish keeps its own `pzish-v<semver>` release line (fork baseline: upstream `zish 0.26.4`). The `v0.26.x` entries below are upstream history.
 
+## pzish-v0.3.1
+
+### fixed
+- `${arr[@]/pat/rep}` no longer reads a freed replacement operand, and `${arr[@]}`/`${arr[*]}` no longer leaks its join buffer (#269).
+- Lexer token buffers grow past the 16 KiB fast-path cap, fixing panics on long words followed by quotes/escapes and `$'...'` sentinel corruption (#270).
+- `\w`/`\b` regex classes no longer panic on non-Latin-1 UTF-8 input (#271).
+- Appending to an unset array with `a+=(...)` creates the array instead of panicking (#272).
+- Bare `declare -i x`/`local -i x` no longer dereferences a stale variable-map pointer after arithmetic rehash (#273).
+- Heredocs after quoted `((` are detected correctly again (#277).
+- Password-mode history validation decodes the 40-byte wire `EntryHeader` via `EntryHeader.fromBytes`, uses `randomSecure` for keys/nonces/salts, wipes temporary secrets, and writes key/salt files atomically (#283).
+
 ## pzish-v0.3.0
 
 ### added
