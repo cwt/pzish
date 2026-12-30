@@ -1659,7 +1659,11 @@ fn read(shell: *Shell, args: []const []const u8) !u8 {
         }
         var it = glob.IfsSplitter.init(value, ifs);
         while (it.next()) |field| {
-            try fields.append(shell.allocator, try decodedField(shell.allocator, field, encoded));
+            const decoded = try decodedField(shell.allocator, field, encoded);
+            fields.append(shell.allocator, decoded) catch |err| {
+                shell.allocator.free(decoded);
+                return err;
+            };
         }
         try shell.setArray(name, fields.items);
         return if ((hit_eof and exact_chars == null) or n_eof) 1 else 0;
@@ -1820,7 +1824,11 @@ fn mapfile(shell: *Shell, args: []const []const u8) !u8 {
             if (strip and line.len > 0 and line[line.len - 1] == delim) {
                 line = line[0 .. line.len - 1];
             }
-            try lines.append(shell.allocator, try shell.allocator.dupe(u8, line));
+            const line_copy = try shell.allocator.dupe(u8, line);
+            lines.append(shell.allocator, line_copy) catch |err| {
+                shell.allocator.free(line_copy);
+                return err;
+            };
             kept += 1;
         }
         if (!had_delim) break; // trailing partial line (no delimiter at EOF)
@@ -1993,7 +2001,7 @@ fn unset(shell: *Shell, args: []const []const u8) !u8 {
         // and remember the unset so inherited environ cannot resurrect it (#173).
         if (shell.exported.fetchRemove(arg)) |kv| shell.allocator.free(kv.key);
         if (shell.var_attrs.fetchRemove(arg)) |kv| shell.allocator.free(kv.key);
-        shell.markUnset(arg) catch {};
+        try shell.markUnset(arg);
     }
     return 0;
 }
@@ -2648,9 +2656,13 @@ fn exec(shell: *Shell, args: []const []const u8) !u8 {
     // error, it is just a longer argv. The process is replaced or exits below,
     // so the store is deliberately not freed.
     const argv_slices = try shell.allocator.dupe([]const u8, args[i..]);
+    errdefer shell.allocator.free(argv_slices);
     const base = argv0_name orelse cmd_name;
-    argv_slices[0] = if (login_dash) try std.mem.concat(shell.allocator, u8, &.{ "-", base }) else base;
+    const login_name: ?[]u8 = if (login_dash) try std.mem.concat(shell.allocator, u8, &.{ "-", base }) else null;
+    errdefer if (login_name) |n| shell.allocator.free(n);
+    argv_slices[0] = login_name orelse base;
     const argv_store = try argv_mod.fromSlices(shell.allocator, argv_slices);
+    errdefer argv_store.deinit();
     const argv = argv_store.view();
     // Pass the shell's full environment (exported vars set this session), not the
     // raw process environ — otherwise `FOO=1; exec env` loses FOO.
@@ -2658,6 +2670,7 @@ fn exec(shell: *Shell, args: []const []const u8) !u8 {
     const envp = eval_mod.buildEnvironment(shell) catch compat.posix.environ();
 
     const path_z = try shell.allocator.dupeSentinel(u8, full_path, 0);
+    errdefer shell.allocator.free(path_z);
     // execvpeZ returns an error value; it never returns on success.
     const err = compat.posix.execvpeZ(path_z.ptr, argv, envp);
     // bash: 127 and "not found" when nothing was found, 126 otherwise.

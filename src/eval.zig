@@ -1565,7 +1565,7 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
     // insert them only now that argument expansion has finished (#173).
     for (prefix) |*p| {
         if (p.name.len == 0) continue;
-        if (!p.was_exported) shell.markExported(p.name) catch {};
+        if (!p.was_exported) try shell.markExported(p.name);
         if (p.had_old) {
             if (shell.variables.getPtr(p.name)) |val_ptr| val_ptr.* = p.tmp_val;
         } else {
@@ -1745,7 +1745,7 @@ fn evaluateCommandInner(shell: *Shell, node: *const ast.AstNode) !u8 {
             // if we have old entries from disk, merge them into history first
             if (old_entries) |entries| {
                 for (entries) |entry| {
-                    h.mergeEntry(entry) catch {};
+                    try h.mergeEntry(entry);
                 }
             }
 
@@ -4020,7 +4020,7 @@ fn emitQuotedList(fb: *FieldBuilder, exp: []const u8) !bool {
     if (quotedIndicesAll(exp)) |name| {
         var indices: std.ArrayListUnmanaged(usize) = .empty;
         defer indices.deinit(fb.shell.allocator);
-        fb.shell.arrayIndices(name, &indices) catch {};
+        try fb.shell.arrayIndices(name, &indices);
         var nb: [16]u8 = undefined;
         for (indices.items, 0..) |idx, k| {
             if (k > 0) try fb.breakField();
@@ -5081,7 +5081,9 @@ fn matchRegexWithShell(shell: *Shell, pattern: []const u8, text: []const u8) boo
         else
             "";
     }
-    shell.setArray("BASH_REMATCH", values[0 .. last + 1]) catch {};
+    shell.setArray("BASH_REMATCH", values[0 .. last + 1]) catch |err| {
+        shell.diagnostics().print("pzish: BASH_REMATCH: {}\n", .{err}) catch {};
+    };
     return true;
 }
 
@@ -5541,14 +5543,23 @@ pub fn popLocalScope(shell: *Shell) void {
         var sv = frame.items[i];
         shell.clearVarState(sv.name);
         if (sv.scalar) |value| {
-            const key = shell.allocator.dupe(u8, sv.name) catch continue;
-            shell.variables.put(key, value) catch shell.allocator.free(key);
-            sv.scalar = null; // ownership moved to the map
+            if (shell.allocator.dupe(u8, sv.name)) |key| {
+                if (shell.variables.put(key, value)) |_| {
+                    sv.scalar = null; // ownership moved to the map
+                } else |_| {
+                    shell.allocator.free(key);
+                    // leave sv.scalar set so the cleanup below frees it
+                }
+            } else |_| {}
         }
         if (sv.array) |*arr| {
-            const key = shell.allocator.dupe(u8, sv.name) catch continue;
-            shell.arrays.put(key, arr.*) catch shell.allocator.free(key);
-            arr.* = .{ .alloc = shell.allocator }; // ownership moved; avoid double free
+            if (shell.allocator.dupe(u8, sv.name)) |key| {
+                if (shell.arrays.put(key, arr.*)) |_| {
+                    arr.* = .{ .alloc = shell.allocator }; // moved; no double free
+                } else |_| {
+                    shell.allocator.free(key);
+                }
+            } else |_| {}
         }
         if (sv.attrs) |attrs| shell.setVarAttrs(sv.name, attrs) catch {};
         if (sv.exported) shell.markExported(sv.name) catch {};

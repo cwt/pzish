@@ -449,9 +449,9 @@ pub const History = struct {
             self.allocator.free(entries);
         }
 
-        // merge with in-memory entries (silently skip failures)
+        // merge with in-memory entries
         for (entries) |entry| {
-            self.mergeEntry(entry) catch {};
+            try self.mergeEntry(entry);
         }
 
         // sort by timestamp to restore chronological order

@@ -318,8 +318,10 @@ pub const LogReader = struct {
                 return err;
             };
         } else {
-            self.readFileFrom(log_path, &entries, 0, end_offset) catch {
-                // silently ignore - file might not exist or be corrupted
+            self.readFileFrom(log_path, &entries, 0, end_offset) catch |err| {
+                // Missing/corrupt history is tolerated; resource errors are not.
+                if (err == error.OutOfMemory) return err;
+                if (err == error.AccessDenied) return err;
             };
         }
 
@@ -339,8 +341,9 @@ pub const LogReader = struct {
         const log_path = try std.fmt.allocPrint(self.allocator, "{s}/current.log.enc", .{self.log_dir});
         defer self.allocator.free(log_path);
 
-        self.readFileFrom(log_path, &entries, offset, end_offset) catch {
-            // silently ignore
+        self.readFileFrom(log_path, &entries, offset, end_offset) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            if (err == error.AccessDenied) return err;
         };
 
         return entries.toOwnedSlice(self.allocator);
