@@ -2251,31 +2251,35 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
             continue;
         }
 
-        // legacy style: set option [on|off]
-        const value = if (i + 1 < args.len) args[i + 1] else "on";
+        // legacy style: set option [on|off]. `i` already points past `arg`,
+        // so the value (if present) is args[i], not args[i+1] (#282).
+        const has_value = i < args.len and
+            (std.mem.eql(u8, args[i], "on") or std.mem.eql(u8, args[i], "off") or
+                std.mem.eql(u8, args[i], "1") or std.mem.eql(u8, args[i], "0") or
+                std.mem.eql(u8, args[i], "true") or std.mem.eql(u8, args[i], "false"));
+        const value = if (has_value) args[i] else "on";
         const enabled = std.mem.eql(u8, value, "on") or std.mem.eql(u8, value, "1") or std.mem.eql(u8, value, "true");
+        if (has_value) i += 1;
 
         if (std.mem.eql(u8, arg, "git_prompt")) {
             shell.show_git_info = enabled;
-            if (i + 1 < args.len) i += 1;
         } else if (std.mem.eql(u8, arg, "errexit")) {
             shell.opt_errexit = enabled;
-            if (i + 1 < args.len) i += 1;
         } else if (std.mem.eql(u8, arg, "nounset")) {
             shell.opt_nounset = enabled;
-            if (i + 1 < args.len) i += 1;
         } else if (std.mem.eql(u8, arg, "xtrace")) {
             shell.opt_xtrace = enabled;
-            if (i + 1 < args.len) i += 1;
         } else if (std.mem.eql(u8, arg, "noglob")) {
             shell.opt_noglob = enabled;
-            if (i + 1 < args.len) i += 1;
         } else if (std.mem.eql(u8, arg, "pipefail")) {
             shell.opt_pipefail = enabled;
-            if (i + 1 < args.len) i += 1;
+        } else if (std.mem.eql(u8, arg, "errtrace")) {
+            shell.opt_errtrace = enabled;
+        } else if (std.mem.eql(u8, arg, "noclobber")) {
+            shell.opt_noclobber = enabled;
+            @import("eval.zig").setNoclobber(enabled);
         } else if (std.mem.eql(u8, arg, "autosuggestion") or std.mem.eql(u8, arg, "ghost")) {
             shell.ghost.enabled = enabled;
-            if (i + 1 < args.len) i += 1;
         } else {
             try shell.diagnostics().print("set: unknown option: {s}\n", .{arg});
             return 1;
@@ -2304,8 +2308,8 @@ fn shift(shell: *Shell, args: []const []const u8) !u8 {
     // shift: $2 -> $1, $3 -> $2, etc
     var i: usize = 1;
     while (i <= argc - n) : (i += 1) {
-        var src_buf: [16]u8 = undefined;
-        var dst_buf: [16]u8 = undefined;
+        var src_buf: [24]u8 = undefined;
+        var dst_buf: [24]u8 = undefined;
         const src_str = std.fmt.bufPrint(&src_buf, "{d}", .{i + n}) catch continue;
         const dst_str = std.fmt.bufPrint(&dst_buf, "{d}", .{i}) catch continue;
 
@@ -2317,7 +2321,7 @@ fn shift(shell: *Shell, args: []const []const u8) !u8 {
     // remove extra parameters
     i = argc - n + 1;
     while (i <= argc) : (i += 1) {
-        var num_buf: [16]u8 = undefined;
+        var num_buf: [24]u8 = undefined;
         const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{i}) catch continue;
         if (shell.variables.fetchRemove(num_str)) |old| {
             shell.allocator.free(old.key);
@@ -2326,7 +2330,7 @@ fn shift(shell: *Shell, args: []const []const u8) !u8 {
     }
 
     // update $#
-    var count_buf: [16]u8 = undefined;
+    var count_buf: [24]u8 = undefined;
     const new_count = std.fmt.bufPrint(&count_buf, "{d}", .{argc - n}) catch "0";
     try setVar(shell, "#", new_count);
 
@@ -2348,14 +2352,48 @@ fn getopts(shell: *Shell, args: []const []const u8) !u8 {
 
     const optind_str = shell.variables.get("OPTIND") orelse "1";
     var optind = std.fmt.parseInt(usize, optind_str, 10) catch 1;
+    if (optind == 0) optind = 1;
 
-    var idx_buf: [16]u8 = undefined;
-    const idx_str = std.fmt.bufPrint(&idx_buf, "{d}", .{optind}) catch return 1;
-    // Own the positional argument: setVar(varname, ...) below can free the
-    // borrowed value from shell.variables, and arg[2..] is still needed after it.
-    const arg = try shell.allocator.dupe(u8, shell.variables.get(idx_str) orelse return 1);
+    // Bash allows explicit arguments after NAME; otherwise parse $1..$#.
+    const explicit = args.len > 3;
+    const argc: usize = if (explicit)
+        args.len - 3
+    else
+        std.fmt.parseInt(usize, shell.variables.get("#") orelse "0", 10) catch 0;
+    const getArg = struct {
+        fn get(sh: *Shell, av: []const []const u8, expl: bool, n: usize) ?[]const u8 {
+            if (expl) return av[3 + n - 1];
+            var nb: [24]u8 = undefined;
+            const ns = std.fmt.bufPrint(&nb, "{d}", .{n}) catch return null;
+            return sh.variables.get(ns);
+        }
+    }.get;
+
+    // Out-of-range OPTIND (including hostile huge values) ends option parsing
+    // at argc+1 instead of overflowing a fixed formatting buffer (#282).
+    if (optind > argc) {
+        try setVar(shell, varname, "?");
+        try setVar(shell, "OPTARG", "");
+        try setOptind(shell, argc + 1);
+        return 1;
+    }
+
+    // Own the argument: setVar(varname, ...) below can free the borrowed value
+    // from shell.variables, and arg[2..] is still needed after it.
+    const arg = try shell.allocator.dupe(u8, getArg(shell, args, explicit, optind) orelse {
+        try setVar(shell, varname, "?");
+        try setVar(shell, "OPTARG", "");
+        try setOptind(shell, argc + 1);
+        return 1;
+    });
     defer shell.allocator.free(arg);
 
+    if (std.mem.eql(u8, arg, "--")) {
+        try setVar(shell, varname, "?");
+        try setVar(shell, "OPTARG", "");
+        try setOptind(shell, optind + 1);
+        return 1;
+    }
     if (arg.len < 2 or arg[0] != '-') return 1;
 
     const opt = arg[1];
@@ -2389,9 +2427,7 @@ fn getopts(shell: *Shell, args: []const []const u8) !u8 {
             optind += 1;
         } else {
             optind += 1;
-            var next_buf: [16]u8 = undefined;
-            const next_str = std.fmt.bufPrint(&next_buf, "{d}", .{optind}) catch return 1;
-            const next_arg = shell.variables.get(next_str) orelse {
+            const next_arg = getArg(shell, args, explicit, optind) orelse {
                 try shell.diagnostics().print("getopts: option requires argument -- {c}\n", .{opt});
                 return 1;
             };
@@ -2564,29 +2600,14 @@ fn eval(shell: *Shell, args: []const []const u8) !u8 {
     if (start < args.len and std.mem.eql(u8, args[start], "--")) start += 1;
     if (start >= args.len) return 0;
 
-    var total_len: usize = 0;
-    for (args[start..]) |arg| {
-        total_len += arg.len + 1;
-    }
-
-    const cmd = try shell.allocator.alloc(u8, total_len);
+    const cmd = try std.mem.join(shell.allocator, " ", args[start..]);
     defer shell.allocator.free(cmd);
-
-    var pos: usize = 0;
-    for (args[start..], 0..) |arg, i| {
-        @memcpy(cmd[pos..][0..arg.len], arg);
-        pos += arg.len;
-        if (i < args.len - 2) {
-            cmd[pos] = ' ';
-            pos += 1;
-        }
-    }
 
     // Through the shell's one command owner, not a private parser: it is
     // what turns `<<EOF ... EOF` into a redirect, so a heredoc inside eval
     // (every command Claude Code runs is `eval '...'`) works as it does at
     // top level.
-    return shell.executeCommand(cmd[0..pos]);
+    return shell.executeCommand(cmd);
 }
 
 fn exec(shell: *Shell, args: []const []const u8) !u8 {
@@ -2690,11 +2711,16 @@ fn typeCmd(shell: *Shell, args: []const []const u8) !u8 {
             ret = 1;
             continue;
         }
-        if (type_only and isShellKeyword(name)) {
-            try shell.stdout().writeAll("keyword\n");
-            continue;
-        }
         var found = false;
+        if (isShellKeyword(name)) {
+            found = true;
+            if (type_only) {
+                try shell.stdout().writeAll("keyword\n");
+            } else {
+                try shell.stdout().print("{s} is a shell keyword\n", .{name});
+            }
+            if (!show_all) continue;
+        }
         if (shell.aliases.get(name)) |value| {
             found = true;
             if (type_only) try shell.stdout().writeAll("alias\n") else try shell.stdout().print("{s} is aliased to '{s}'\n", .{ name, value });
@@ -3600,7 +3626,10 @@ fn commandCmd(shell: *Shell, args: []const []const u8) !u8 {
                 else
                     try shell.stdout().print("{s}\n", .{name});
             } else if (isShellKeyword(name)) {
-                try shell.stdout().print("{s}\n", .{name});
+                if (verbose)
+                    try shell.stdout().print("{s} is a shell keyword\n", .{name})
+                else
+                    try shell.stdout().print("{s}\n", .{name});
             } else if (isBuiltin(name)) {
                 if (verbose)
                     try shell.stdout().print("{s} is a shell builtin\n", .{name})
@@ -4142,7 +4171,7 @@ fn setVar(shell: *Shell, name: []const u8, value: []const u8) !void {
 }
 
 fn setOptind(shell: *Shell, optind: usize) !void {
-    var buf: [16]u8 = undefined;
+    var buf: [24]u8 = undefined;
     const str = std.fmt.bufPrint(&buf, "{d}", .{optind}) catch "1";
     try setVar(shell, "OPTIND", str);
 }

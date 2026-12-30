@@ -1923,6 +1923,31 @@ rc=1' 0 \
 same_as_bash "case leading-( patterns inside nested command substitution (#268)" \
     'new_dirs=$( ( printf "/a\n/b\n" ) | ( new_dirs=; while read -r p; do case ":$XDG:" in (*":$p:"*) :;; (*) new_dirs=${new_dirs:+${new_dirs}:}$p;; esac; done; echo "$new_dirs" ) ); echo "new_dirs=$new_dirs"'
 
+same_as_bash "ulimit/umask use portable platform constants (#275)" \
+    'ulimit -n >/dev/null && echo ulimit_ok; umask 027; umask; umask 022; umask'
+
+same_as_bash "printf %q empty and wide numeric field (#276)" \
+    'printf "%q\n" ""; printf "%600d" 1 | wc -c | tr -d " "; printf "%.600d" 1 | wc -c | tr -d " "'
+
+same_as_bash "errtrace query and PIPESTATUS after status 48 (#278)" \
+    'set -E; [[ -o errtrace ]] && echo yes || echo no; set +E; [[ -o errtrace ]] && echo yes || echo no; (exit 0); (exit 48); echo "${PIPESTATUS[@]}"'
+
+same_as_bash "nocaseglob preserves distinct non-ASCII characters (#279)" \
+    'd=$(mktemp -d); touch "$d/ก" "$d/ข"; (cd "$d" && shopt -s nocaseglob && echo ก*); rm -rf "$d"'
+
+expect "cli: --help is not truncated at 1024 bytes (#280)" 'ok
+long' 0 \
+    "'$ZISH' --help > /tmp/opencode/h280.txt; grep -q -- --allow-write /tmp/opencode/h280.txt && echo ok; [ \$(wc -c < /tmp/opencode/h280.txt | tr -d ' ') -gt 1024 ] && echo long; rm -f /tmp/opencode/h280.txt"
+
+same_as_bash "array subscripts: sparse negative printf -v, -v bounds, div0 (#281)" \
+    'a[5]=x; printf -v "a[-1]" y; echo "0=${a[0]} 5=${a[5]}"; a=(hi); [[ -v "a[-99]" ]] && echo set || echo unset; x=abc; echo "${x:1/0}"; echo rc=$?'
+
+same_as_bash "type keywords, getopts OPTIND, eval -- (#282)" \
+    'type if; type -t if; command -V if; eval -- echo hi; OPTIND=99999999999999999; getopts a x -a; echo "rc=$? x=$x OPTIND=$OPTIND"'
+
+expect "legacy set option off consumes its value (#282)" 'ok' 0 \
+    'set -e; set errexit off; false; echo ok'
+
 same_as_bash "array modifier replacement does not use freed operand (#269)" \
     'a=(foo bar); echo "${a[@]/foo/baz}"; echo "${a[*]/bar/qux}"'
 
