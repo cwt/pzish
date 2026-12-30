@@ -117,6 +117,52 @@ fn deniedSyscalls() []const u32 {
     }
 }
 
+/// Build the classic-BPF program at comptime; jump-offset overflow or layout
+/// mismatch is a compile error (#294).
+fn buildFilter(comptime denied: []const u32, comptime is_x86_64: bool) [6 + @as(usize, if (is_x86_64) 1 else 0) + denied.len]SockFilter {
+    var prog: [6 + @as(usize, if (is_x86_64) 1 else 0) + denied.len]SockFilter = undefined;
+    var i: usize = 0;
+    const allow_idx: usize = 3 + @as(usize, if (is_x86_64) 1 else 0) + denied.len;
+    const eperm_idx: usize = allow_idx + 1;
+    const kill_idx: usize = allow_idx + 2;
+
+    prog[i] = .{ .code = LD_W_ABS, .jt = 0, .jf = 0, .k = OFF_ARCH };
+    i += 1;
+    prog[i] = .{
+        .code = JEQ_K,
+        .jt = 0,
+        .jf = @intCast(kill_idx - i - 1),
+        .k = native_audit_arch,
+    };
+    i += 1;
+    prog[i] = .{ .code = LD_W_ABS, .jt = 0, .jf = 0, .k = OFF_NR };
+    i += 1;
+    if (is_x86_64) {
+        prog[i] = .{
+            .code = JGE_K,
+            .jt = @intCast(kill_idx - i - 1),
+            .jf = 0,
+            .k = X32_SYSCALL_BIT,
+        };
+        i += 1;
+    }
+    for (denied) |nr| {
+        prog[i] = .{
+            .code = JEQ_K,
+            .jt = @intCast(eperm_idx - i - 1),
+            .jf = 0,
+            .k = nr,
+        };
+        i += 1;
+    }
+    prog[i] = .{ .code = RET_K, .jt = 0, .jf = 0, .k = SECCOMP.RET.ALLOW };
+    i += 1;
+    prog[i] = .{ .code = RET_K, .jt = 0, .jf = 0, .k = SECCOMP.RET.ERRNO | @as(u32, @intFromEnum(linux.E.PERM)) };
+    i += 1;
+    prog[i] = .{ .code = RET_K, .jt = 0, .jf = 0, .k = SECCOMP.RET.KILL_PROCESS };
+    return prog;
+}
+
 /// Apply the syscall filter to the current process, irreversibly. Call after
 /// Landlock (so the filter need not allow the landlock syscalls) and while
 /// still single-threaded. Fails closed: returns an error rather than
@@ -134,66 +180,7 @@ pub fn apply() Error!void {
 
     const denied = comptime deniedSyscalls();
     const is_x86_64 = builtin.cpu.arch == .x86_64;
-    // x32 guard instruction, x86_64 only. Comptime so it sizes the array.
-    const guard: usize = if (is_x86_64) 1 else 0;
-
-    // Build the program. Layout:
-    //   LD arch; JEQ current ? continue : KILL       (2)
-    //   LD nr                                         (1)
-    //   [x86_64] JGE X32_BIT ? KILL : continue        (guard)
-    //   for each denied nr: JEQ nr ? EPERM : continue (denied.len)
-    //   RET ALLOW; RET EPERM; RET KILL                (3)
-    var prog: [6 + guard + denied.len]SockFilter = undefined;
-    var i: usize = 0;
-
-    // Tail indices (three RET instructions at the very end).
-    const allow_idx: usize = 3 + guard + denied.len;
-    const eperm_idx: usize = allow_idx + 1;
-    const kill_idx: usize = allow_idx + 2;
-
-    // 0: load arch
-    prog[i] = .{ .code = LD_W_ABS, .jt = 0, .jf = 0, .k = OFF_ARCH };
-    i += 1;
-    // 1: if arch == native, fall through; else jump to KILL
-    prog[i] = .{
-        .code = JEQ_K,
-        .jt = 0,
-        .jf = @intCast(kill_idx - i - 1),
-        .k = native_audit_arch,
-    };
-    i += 1;
-    // 2: load nr
-    prog[i] = .{ .code = LD_W_ABS, .jt = 0, .jf = 0, .k = OFF_NR };
-    i += 1;
-    // 3 (x86_64 only): if nr >= X32_BIT, jump to KILL
-    if (is_x86_64) {
-        prog[i] = .{
-            .code = JGE_K,
-            .jt = @intCast(kill_idx - i - 1),
-            .jf = 0,
-            .k = X32_SYSCALL_BIT,
-        };
-        i += 1;
-    }
-    // deny checks: if nr == denied, jump to EPERM
-    for (denied) |nr| {
-        prog[i] = .{
-            .code = JEQ_K,
-            .jt = @intCast(eperm_idx - i - 1),
-            .jf = 0,
-            .k = nr,
-        };
-        i += 1;
-    }
-    // tail
-    prog[i] = .{ .code = RET_K, .jt = 0, .jf = 0, .k = SECCOMP.RET.ALLOW };
-    i += 1;
-    prog[i] = .{ .code = RET_K, .jt = 0, .jf = 0, .k = SECCOMP.RET.ERRNO | @as(u32, @intFromEnum(linux.E.PERM)) };
-    i += 1;
-    prog[i] = .{ .code = RET_K, .jt = 0, .jf = 0, .k = SECCOMP.RET.KILL_PROCESS };
-    i += 1;
-
-    std.debug.assert(i == prog.len);
+    const prog = comptime buildFilter(denied, is_x86_64);
 
     // seccomp filter install requires no_new_privs (unless CAP_SYS_ADMIN).
     // Landlock already set it, but set it here too so this is self-contained.
