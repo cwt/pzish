@@ -147,11 +147,14 @@ pub const table = [_]Builtin{
     .{ .name = "session", .run = withArgs(sessionCmd) },
 };
 
+const builtin_map = blk: {
+    var kvs: [table.len]struct { []const u8, Builtin } = undefined;
+    for (table, 0..) |b, i| kvs[i] = .{ b.name, b };
+    break :blk std.StaticStringMap(Builtin).initComptime(kvs);
+};
+
 fn lookup(name: []const u8) ?Builtin {
-    for (table) |b| {
-        if (std.mem.eql(u8, b.name, name)) return b;
-    }
-    return null;
+    return builtin_map.get(name);
 }
 
 /// Is `name` a builtin dispatch() knows about?

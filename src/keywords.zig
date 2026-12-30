@@ -81,16 +81,21 @@ pub const shell_builtins: [builtin_count][]const u8 = blk: {
     break :blk names;
 };
 
+const keyword_map = blk: {
+    var kvs: [shell_keywords.len]struct { []const u8, void } = undefined;
+    for (shell_keywords, 0..) |kw, i| kvs[i] = .{ kw, {} };
+    break :blk std.StaticStringMap(void).initComptime(kvs);
+};
+const builtin_map = blk: {
+    var kvs: [shell_builtins.len]struct { []const u8, void } = undefined;
+    for (shell_builtins, 0..) |b, i| kvs[i] = .{ b, {} };
+    break :blk std.StaticStringMap(void).initComptime(kvs);
+};
+
 pub fn isKeyword(word: []const u8) bool {
-    for (shell_keywords) |kw| {
-        if (std.mem.eql(u8, word, kw)) return true;
-    }
-    return false;
+    return keyword_map.has(word);
 }
 
 pub fn isBuiltin(word: []const u8) bool {
-    for (shell_builtins) |b| {
-        if (std.mem.eql(u8, word, b)) return true;
-    }
-    return false;
+    return builtin_map.has(word);
 }

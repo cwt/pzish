@@ -2211,38 +2211,39 @@ fn expandVars(self: *Shell, input: []const u8, tilde: bool, quoted: bool) !Expan
 /// Dynamic bash special variables, evaluated on lookup (#183).
 /// Returns a slice into `self.special_buf`, valid until the next lookup.
 pub fn dynamicSpecial(self: *Shell, key: []const u8) ?[]const u8 {
-    if (std.mem.eql(u8, key, "RANDOM")) {
-        var rnd: [2]u8 = undefined;
-        compat.posix.randomBytes(&rnd);
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{@as(u16, @bitCast(rnd)) % 32768}) catch null;
-    }
-    if (std.mem.eql(u8, key, "SECONDS")) {
-        const elapsed = @max(0, compat.timestamp() - self.start_time);
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{elapsed}) catch null;
-    }
-    if (std.mem.eql(u8, key, "LINENO")) {
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{@max(1, self.current_cmd_line)}) catch null;
-    }
-    if (std.mem.eql(u8, key, "BASHPID")) {
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getpid()}) catch null;
-    }
-    if (std.mem.eql(u8, key, "PPID")) {
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getppid()}) catch null;
-    }
-    if (std.mem.eql(u8, key, "UID")) {
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getuid()}) catch null;
-    }
-    if (std.mem.eql(u8, key, "EUID")) {
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.geteuid()}) catch null;
-    }
-    if (std.mem.eql(u8, key, "SHLVL")) {
-        const parent = std.fmt.parseInt(u32, posix.getenv("SHLVL") orelse "0", 10) catch 0;
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{parent + 1}) catch null;
-    }
-    if (std.mem.eql(u8, key, "EPOCHSECONDS")) {
-        return std.fmt.bufPrint(&self.special_buf, "{d}", .{@max(0, compat.timestamp())}) catch null;
-    }
-    return null;
+    const Special = enum {
+        RANDOM,
+        SECONDS,
+        LINENO,
+        BASHPID,
+        PPID,
+        UID,
+        EUID,
+        SHLVL,
+        EPOCHSECONDS,
+    };
+    const special = std.meta.stringToEnum(Special, key) orelse return null;
+    return switch (special) {
+        .RANDOM => blk: {
+            var rnd: [2]u8 = undefined;
+            compat.posix.randomBytes(&rnd);
+            break :blk std.fmt.bufPrint(&self.special_buf, "{d}", .{@as(u16, @bitCast(rnd)) % 32768}) catch null;
+        },
+        .SECONDS => blk: {
+            const elapsed = @max(0, compat.timestamp() - self.start_time);
+            break :blk std.fmt.bufPrint(&self.special_buf, "{d}", .{elapsed}) catch null;
+        },
+        .LINENO => std.fmt.bufPrint(&self.special_buf, "{d}", .{@max(1, self.current_cmd_line)}) catch null,
+        .BASHPID => std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getpid()}) catch null,
+        .PPID => std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getppid()}) catch null,
+        .UID => std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.getuid()}) catch null,
+        .EUID => std.fmt.bufPrint(&self.special_buf, "{d}", .{posix.geteuid()}) catch null,
+        .SHLVL => blk: {
+            const parent = std.fmt.parseInt(u32, posix.getenv("SHLVL") orelse "0", 10) catch 0;
+            break :blk std.fmt.bufPrint(&self.special_buf, "{d}", .{parent + 1}) catch null;
+        },
+        .EPOCHSECONDS => std.fmt.bufPrint(&self.special_buf, "{d}", .{@max(0, compat.timestamp())}) catch null,
+    };
 }
 
 pub fn expandVariablesZ(self: *Shell, input: []const u8) !ExpandResult {
