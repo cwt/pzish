@@ -1937,7 +1937,7 @@ same_as_bash "nocaseglob preserves distinct non-ASCII characters (#279)" \
 
 expect "cli: --help is not truncated at 1024 bytes (#280)" 'ok
 long' 0 \
-    "'$ZISH' --help > /tmp/opencode/h280.txt; grep -q -- --allow-write /tmp/opencode/h280.txt && echo ok; [ \$(wc -c < /tmp/opencode/h280.txt | tr -d ' ') -gt 1024 ] && echo long; rm -f /tmp/opencode/h280.txt"
+    "'$ZISH' --help > h280.txt; grep -q -- --allow-write h280.txt && echo ok; [ \$(wc -c < h280.txt | tr -d ' ') -gt 1024 ] && echo long; rm -f h280.txt"
 
 same_as_bash "array subscripts: sparse negative printf -v, -v bounds, div0 (#281)" \
     'a[5]=x; printf -v "a[-1]" y; echo "0=${a[0]} 5=${a[5]}"; a=(hi); [[ -v "a[-99]" ]] && echo set || echo unset; x=abc; echo "${x:1/0}"; echo rc=$?'
