@@ -2115,6 +2115,10 @@ pub fn appendArray(self: *Shell, name: []const u8, values: []const []const u8) !
             const copy = try self.allocator.dupe(u8, scalar);
             defer self.allocator.free(copy);
             try self.setArrayElement(name, 0, copy);
+        } else {
+            // Unset variable: `a+=(...)` creates the array (#272).
+            try self.setArray(name, values);
+            return;
         }
     }
     const arr_ptr = self.arrays.getPtr(name).?;
