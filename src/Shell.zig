@@ -2190,19 +2190,33 @@ const expansion_char_table: [256]bool = blk: {
     break :blk table;
 };
 
+/// Any byte that requires expansion: '$', '`', or a lexer sentinel (0x01..0x05).
+/// Scanned 16 bytes at a time with portable @Vector lowering to SSE2/NEON (#290).
+fn hasExpansionByte(input: []const u8) bool {
+    const V = @Vector(16, u8);
+    const one: V = @splat(lexer.LIT_DOLLAR);
+    const span: V = @splat(5);
+    const dollar: V = @splat('$');
+    const backtick: V = @splat('`');
+    var i: usize = 0;
+    while (i + 16 <= input.len) : (i += 16) {
+        const chunk: V = input[i..][0..16].*;
+        const sentinel = (chunk -% one) < span;
+        const hit = sentinel | (chunk == dollar) | (chunk == backtick);
+        if (@reduce(.Or, hit)) return true;
+    }
+    while (i < input.len) : (i += 1) {
+        if (expansion_char_table[input[i]]) return true;
+    }
+    return false;
+}
+
 /// Expand variables without allocation when possible
 fn expandVars(self: *Shell, input: []const u8, tilde: bool, quoted: bool) !ExpandResult {
     if (tilde and input.len > 0 and input[0] == '~') {
         // Tilde needs expansion.
     } else {
-        var needs_expansion = false;
-        for (input) |c| {
-            if (expansion_char_table[c]) {
-                needs_expansion = true;
-                break;
-            }
-        }
-        if (!needs_expansion) return .{ .slice = input, .owned = false };
+        if (!hasExpansionByte(input)) return .{ .slice = input, .owned = false };
     }
     const expanded = try expand.allocOpt(self, input, tilde, quoted);
     return .{ .slice = expanded, .owned = true };
