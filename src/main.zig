@@ -46,9 +46,10 @@ pub fn main(init: std.process.Init) void {
     };
 
     if (res.isSet("help")) {
-        var hbuf: [1024]u8 = undefined;
-        const text = cli.renderHelp(&params, "usage: pzish [options] [script [args...]]", &hbuf);
-        compat.writeAll(.stdout(), text) catch {};
+        var hbuf: [4096]u8 = undefined;
+        var hw = std.Io.File.stdout().writer(compat.io(), &hbuf);
+        cli.writeHelp(&params, "usage: pzish [options] [script [args...]]", &hw.interface) catch {};
+        hw.interface.flush() catch {};
         return;
     }
 

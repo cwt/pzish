@@ -173,6 +173,41 @@ fn shortIndex(spec: []const Flag, ch: u8) ?usize {
     return null;
 }
 
+/// Stream `--help` text directly to a writer with no fixed buffer cap (#280).
+pub fn writeHelp(spec: []const Flag, usage: []const u8, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    try w.writeAll(usage);
+    try w.writeAll("\n\n");
+    for (spec) |f| {
+        try w.writeAll("  ");
+        var col: usize = 2;
+        if (f.short) |s| {
+            try w.writeByte('-');
+            try w.writeByte(s);
+            col += 2;
+            if (f.long != null) {
+                try w.writeAll(", ");
+                col += 2;
+            }
+        } else {
+            try w.writeAll("    ");
+            col += 4;
+        }
+        if (f.long) |l| {
+            try w.writeAll("--");
+            try w.writeAll(l);
+            col += 2 + l.len;
+        }
+        if (f.takes_value) {
+            try w.writeByte(' ');
+            try w.writeAll(f.value_name);
+            col += 1 + f.value_name.len;
+        }
+        while (col < 30) : (col += 1) try w.writeByte(' ');
+        try w.writeAll(f.help);
+        try w.writeByte('\n');
+    }
+}
+
 /// Render `--help` text into `buf`, returning the used slice.
 pub fn renderHelp(spec: []const Flag, usage: []const u8, buf: []u8) []const u8 {
     var n: usize = 0;
