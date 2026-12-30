@@ -506,8 +506,10 @@ pub fn handleAction(self: *Shell, action: Action) !void {
                         // next key starts fresh (e.g. Esc during a pending 'd')
                         self.vi.pending_op = .none;
                         self.vi.awaiting_text_obj = false;
+                        self.vi.awaiting_find = false;
                         self.vi.pending_g = false;
                         self.vi.count = 0;
+                        self.vi.last_count = 0;
                         // vim: leaving insert mode pulls the cursor back off the
                         // end-of-line position onto the last typed character, so
                         // x/D/r operate on it instead of no-op'ing past the end.

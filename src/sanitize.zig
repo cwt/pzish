@@ -88,11 +88,33 @@ pub fn writeSanitized(writer: anytype, text: []const u8) !void {
 /// escapes, C1 or BiDi overrides). Used for untrusted filenames promoted to
 /// terminal output (#141).
 pub fn isSafeText(text: []const u8) bool {
-    var buf: [512]u8 = undefined;
-    if (text.len > buf.len) return false;
-    var w: std.Io.Writer = .fixed(&buf);
-    writeSanitized(&w, text) catch return false;
-    return std.mem.eql(u8, w.buffered(), text);
+    // Pure validation (no fixed buffer): safe text of any length passes (#285).
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c == 0x1b or c == 0x7f) return false;
+        if (c < 0x20) {
+            if (c != '\n' and c != '\t') return false;
+            i += 1;
+            continue;
+        }
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        const len = std.unicode.utf8ByteSequenceLength(c) catch return false;
+        if (i + len > text.len or !std.unicode.utf8ValidateSlice(text[i .. i + len])) return false;
+        if (len == 2 and c == 0xc2 and text[i + 1] <= 0x9f) return false;
+        if (len == 3 and c == 0xe2) {
+            const b1 = text[i + 1];
+            const b2 = text[i + 2];
+            const bidi = (b1 == 0x80 and b2 >= 0xaa and b2 <= 0xae) or
+                (b1 == 0x81 and b2 >= 0xa6 and b2 <= 0xa9);
+            if (bidi) return false;
+        }
+        i += len;
+    }
+    return true;
 }
 
 /// `i` points just past an ESC. Return the index just past the end of the
@@ -198,4 +220,10 @@ test "BiDi overrides and ESC ESC resync (#141)" {
     try expectSanitized("a\xe2\x80\xaeb", "ab"); // U+202E RLO
     try expectSanitized("a\xe2\x81\xa6b", "ab"); // U+2066 LRI
     try expectSanitized("a\x1b\x1b[2Jb", "ab"); // second ESC starts the stripped CSI
+}
+
+test "isSafeText accepts long safe text (#285)" {
+    const long = "a" ** 1024;
+    if (!isSafeText(long)) return error.TestUnexpectedResult;
+    if (isSafeText("a\x1b[2Jb")) return error.TestUnexpectedResult;
 }

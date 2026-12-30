@@ -3817,7 +3817,7 @@ fn runTimedCommand(shell: *Shell, cmd_args: []const []const u8) !BenchSample {
 
     shell.stdout().flush() catch {};
 
-    const start = compat.nanoTimestamp();
+    const start = compat.monotonicNs();
 
     // fork and run command
     const pid = compat.posix.fork() catch return BenchSample{
@@ -3859,7 +3859,7 @@ fn runTimedCommand(shell: *Shell, cmd_args: []const []const u8) !BenchSample {
 
     var rusage: compat.posix.rusage = std.mem.zeroes(compat.posix.rusage);
     const out = fg_session.reap(pid, cmd_buf[0..cmd_len], &rusage);
-    const end = compat.nanoTimestamp();
+    const end = compat.monotonicNs();
 
     const wall_ns = end - start;
     const user_ns = timevalToNs(rusage.utime);
@@ -3971,7 +3971,7 @@ fn computeStats(alloc: std.mem.Allocator, samples: []const BenchSample) !BenchSt
 }
 
 fn printSingleResult(writer: anytype, sample: BenchSample, quiet: bool, verbose: bool) !void {
-    const wall_s = @as(f64, @floatFromInt(sample.wall_ns)) / 1_000_000_000.0;
+    const wall_s = @max(0.0, @as(f64, @floatFromInt(sample.wall_ns)) / 1_000_000_000.0);
     const user_s = @as(f64, @floatFromInt(sample.user_ns)) / 1_000_000_000.0;
     const sys_s = @as(f64, @floatFromInt(sample.sys_ns)) / 1_000_000_000.0;
 

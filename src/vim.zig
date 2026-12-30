@@ -150,6 +150,12 @@ pub const Vim = struct {
             return .consumed;
         }
 
+        // After `di`/`da`, the next key is the text-object char; a digit is
+        // not a count (and must not leak into the following command) (#285).
+        if (self.pending_op != .none and self.awaiting_text_obj) {
+            return self.handleMotionForOperator(buf, key);
+        }
+
         // numeric prefix. Saturating: an interactive line is at most
         // LINE_BUF_SIZE chars, so a huge typed count can never be honored
         // anyway — better to clamp than to overflow-panic (--release=safe
@@ -668,6 +674,7 @@ pub const Vim = struct {
                     // yank, but `c` still enters insert right at the (empty)
                     // location — matches vim.
                     self.pending_op = .none;
+                    self.last_count = 0;
                     if (was_change) {
                         buf.saveUndo();
                         buf.cursor = range.start;
@@ -680,6 +687,7 @@ pub const Vim = struct {
                 return if (was_change) .mode_changed else .consumed;
             }
             self.pending_op = .none;
+            self.last_count = 0;
             return .consumed;
         }
 

@@ -604,7 +604,10 @@ fn tryVariableCompletion(self: *Shell, word_result: WordResult) !bool {
         const name = entry.key_ptr.*;
         if (std.mem.startsWith(u8, name, pattern)) {
             const full = std.fmt.allocPrint(self.allocator, "${s}", .{name}) catch continue;
-            seen.put(name, {}) catch continue;
+            seen.put(name, {}) catch {
+                self.allocator.free(full);
+                continue;
+            };
             matches.append(self.allocator, full) catch {
                 self.allocator.free(full);
                 _ = seen.remove(name);
@@ -626,7 +629,10 @@ fn tryVariableCompletion(self: *Shell, word_result: WordResult) !bool {
         if (seen.contains(name)) continue;
         if (std.mem.startsWith(u8, name, pattern)) {
             const full = std.fmt.allocPrint(self.allocator, "${s}", .{name}) catch continue;
-            seen.put(name, {}) catch continue;
+            seen.put(name, {}) catch {
+                self.allocator.free(full);
+                continue;
+            };
             matches.append(self.allocator, full) catch {
                 self.allocator.free(full);
                 _ = seen.remove(name);
@@ -1114,13 +1120,16 @@ fn tryDockerCompletion(self: *Shell, cmd: []const u8, word_result: WordResult) !
     if (!needs_container and !needs_image) return false;
 
     const pattern = word_result.word;
-    const list_cmd = if (needs_container)
-        &[_][]const u8{ "/bin/sh", "-c", "docker ps -a --format '{{.Names}}' 2>/dev/null" }
-    else
-        &[_][]const u8{ "/bin/sh", "-c", "docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null" };
+    var cmd_buf: [256]u8 = undefined;
+    const shell_cmd = std.fmt.bufPrint(&cmd_buf, "{s} {s} --format '{{{{.{s}}}}}' 2>/dev/null", .{
+        base_cmd,
+        if (needs_container) "ps -a" else "images",
+        if (needs_container) "Names" else "Repository}}:{{.Tag",
+    }) catch return false;
+    const list_cmd = [_][]const u8{ "/bin/sh", "-c", shell_cmd };
 
     var child = std.process.spawn(compat.io(), .{
-        .argv = list_cmd,
+        .argv = &list_cmd,
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .ignore,
@@ -2321,12 +2330,8 @@ fn sanitizedDisplayWidth(s: []const u8) usize {
     var cols: usize = 0;
     var buf: [64]u8 = undefined;
     while (i < s.len) {
-        if (s[i] < 0x20 or s[i] == 0x7f) {
-            cols += 1;
-            i += 1;
-            continue;
-        }
         const cl = unicode.nextCluster(s, i);
+        // Match writeSanitizedTruncated: dropped control bytes contribute 0.
         cols += unicode.displayWidth(cleanCluster(s[i .. i + cl.byte_len], &buf));
         i += cl.byte_len;
     }
@@ -3062,7 +3067,7 @@ pub fn updateGhostText(self: *Shell) void {
     // Strategy 1: frecency-ranked history prefix match (collect top N candidates)
     const h = self.history orelse return;
     const items = h.entries.items;
-    const now_ts: u32 = @intCast(@min(@as(u64, @intCast(compat.timestamp())), std.math.maxInt(u32)));
+    const now_ts: u32 = @intCast(@min(@as(u64, @intCast(@max(0, compat.timestamp()))), std.math.maxInt(u32)));
 
     const MAX_CANDIDATES = 8;
     var cand_scores: [MAX_CANDIDATES]f32 = @splat(0);

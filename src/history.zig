@@ -178,7 +178,7 @@ pub const History = struct {
         // Check if command already exists - move to end for recency
         if (self.hash_map.get(key)) |existing_index| {
             var entry = self.entries.items[existing_index];
-            entry.frequency = @min(65535, entry.frequency + 1);
+            entry.frequency +|= 1;
             entry.timestamp = nowU32();
             entry.exit_code = exit_code;
             entry.flags = if (exit_code == 0) HistoryEntry.SUCCESSFUL_FLAG else 0;

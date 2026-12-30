@@ -1043,6 +1043,15 @@ def _(sh):
     assert "eENDcho" not in out and "ENDcho" not in out, f"cursor wrapped: {out!r}"
 
 
+@test("Esc cancels a pending f find (#285)")
+def _(sh):
+    vi_edit(sh, "echo xyz", "f")
+    vi_normal(sh)  # Esc while awaiting the f target char
+    sh.send("x")
+    sh.send("\n")
+    expect_soon(sh, "xy\n")
+
+
 @test("vi undo covers ~, s, visual c and p (#253)")
 def _(sh):
     # Pace individual keys: CI runners can deliver a whole burst before the

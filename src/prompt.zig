@@ -387,7 +387,7 @@ const Tm = extern struct {
 const c_localtime_r = @extern(*const fn (*const c_long, *Tm) callconv(.c) ?*Tm, .{ .name = "localtime_r" });
 
 fn localTm() ?Tm {
-    var secs: c_long = @intCast(@max(0, compat.timestamp()));
+    var secs: c_long = std.math.cast(c_long, @max(0, compat.timestamp())) orelse 0;
     var tm: Tm = undefined;
     return if (c_localtime_r(&secs, &tm)) |_| tm else null;
 }
@@ -395,7 +395,7 @@ fn localTm() ?Tm {
 fn ps1Time(out: *[16]u8) []const u8 {
     const tm = localTm() orelse return "";
     return std.fmt.bufPrint(out, "{d:0>2}:{d:0>2}:{d:0>2}", .{
-        @as(u32, @intCast(tm.tm_hour)), @as(u32, @intCast(tm.tm_min)), @as(u32, @intCast(tm.tm_sec)),
+        @as(u32, @intCast(@max(0, tm.tm_hour))), @as(u32, @intCast(@max(0, tm.tm_min))), @as(u32, @intCast(@max(0, tm.tm_sec))),
     }) catch "";
 }
 
@@ -405,7 +405,7 @@ fn ps1Date(out: *[32]u8) []const u8 {
     const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
     const wday = if (tm.tm_wday >= 0 and tm.tm_wday < 7) wdays[@intCast(tm.tm_wday)] else "Sun";
     const mon = if (tm.tm_mon >= 0 and tm.tm_mon < 12) months[@intCast(tm.tm_mon)] else "Jan";
-    return std.fmt.bufPrint(out, "{s} {s} {d:0>2}", .{ wday, mon, @as(u32, @intCast(tm.tm_mday)) }) catch "";
+    return std.fmt.bufPrint(out, "{s} {s} {d:0>2}", .{ wday, mon, @as(u32, @intCast(@max(0, tm.tm_mday))) }) catch "";
 }
 
 pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
@@ -469,8 +469,8 @@ pub fn buildPrompt(self: *Shell, buf: *[PROMPT_BUF_SIZE]u8) PromptInfo {
         const pathz = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{".git/HEAD"}, 0) catch break :blk "";
         const fd = posix.openZ(pathz.ptr, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true }, 0) catch break :blk "";
         defer posix.close(fd);
-        const st = std.Io.Dir.cwd().statFile(compat.io(), ".git/HEAD", .{}) catch break :blk "";
-        if (st.kind != .file) break :blk "";
+        const st = compat.posix.fstat(fd) catch break :blk "";
+        if (st.mode & 0o170000 != 0o100000) break :blk "";
         var hbuf: [256]u8 = undefined;
         const n = compat.posix.read(fd, &hbuf) catch break :blk "";
         const content = std.mem.trim(u8, hbuf[0..n], " \t\r\n");

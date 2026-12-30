@@ -76,7 +76,7 @@ pub fn positionCursor(
 
     // Save state for change detection. rows_owned reflects on-screen rows so the
     // next "move to region start" never exceeds the viewport.
-    view.term.rows_owned = @min(render_row + 1, max_visible_row + 1);
+    view.term.rows_owned = @min(render_row +| 1, max_visible_row +| 1);
     view.last_hash = hash;
     view.last_cursor = cursor_pos;
 }

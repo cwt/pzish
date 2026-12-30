@@ -755,7 +755,7 @@ pub const TermView = struct {
 
     /// move to row/col relative to our region
     pub fn moveTo(self: *Self, row: u16, col: u16) void {
-        const dr = @as(i16, @intCast(row)) - @as(i16, @intCast(self.term.row));
+        const dr: i32 = @as(i32, row) - @as(i32, self.term.row);
         if (dr != 0 or col != self.term.col) {
             // absolute column is more reliable
             if (dr < 0) _ = self.emitCSI("{d}A", .{@as(u16, @intCast(-dr))});
