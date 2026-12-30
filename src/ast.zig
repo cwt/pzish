@@ -48,48 +48,99 @@ pub const AstNode = struct {
         .column = 0,
     };
 
-    // Deep clone AST node into a different allocator (for persistent storage)
+    // Deep clone AST node into a different allocator (for persistent storage).
+    // Iterative so a deep &&/redirect chain cannot overflow the call stack (#287).
     pub fn clone(self: *const AstNode, allocator: std.mem.Allocator) !*AstNode {
-        // Clone value
-        const value_copy = try allocator.dupe(u8, self.value);
-        errdefer allocator.free(value_copy);
-
-        // Clone children recursively
-        const children_copy = try allocator.alloc(*const AstNode, self.children.len);
-        var cloned: usize = 0;
-        errdefer {
-            for (children_copy[0..cloned]) |child| child.destroy(allocator);
-            allocator.free(children_copy);
-        }
-
-        for (self.children, 0..) |child, i| {
-            children_copy[i] = try child.clone(allocator);
-            cloned += 1;
-        }
-
-        // Create new node
-        const node = try allocator.create(AstNode);
-        node.* = .{
+        const Pair = struct { src: *const AstNode, dst: *AstNode };
+        const root = try allocator.create(AstNode);
+        const root_value = allocator.dupe(u8, self.value) catch |err| {
+            allocator.destroy(root);
+            return err;
+        };
+        const root_children = allocator.alloc(*const AstNode, self.children.len) catch |err| {
+            allocator.free(root_value);
+            allocator.destroy(root);
+            return err;
+        };
+        root.* = .{
             .node_type = self.node_type,
-            .value = value_copy,
-            .children = children_copy,
+            .value = root_value,
+            .children = root_children,
             .line = self.line,
             .column = self.column,
         };
-        return node;
+
+        var created: std.ArrayListUnmanaged(*AstNode) = .empty;
+        defer created.deinit(allocator);
+        var stack: std.ArrayListUnmanaged(Pair) = .empty;
+        defer stack.deinit(allocator);
+        created.append(allocator, root) catch {
+            allocator.free(root_children);
+            allocator.free(root_value);
+            allocator.destroy(root);
+            return error.OutOfMemory;
+        };
+        errdefer for (created.items) |n| {
+            allocator.free(n.children);
+            allocator.free(n.value);
+            allocator.destroy(n);
+        };
+        stack.append(allocator, .{ .src = self, .dst = root }) catch return error.OutOfMemory;
+
+        while (stack.pop()) |pair| {
+            for (pair.src.children, 0..) |src_child, i| {
+                const child = try allocator.create(AstNode);
+                const val = try allocator.dupe(u8, src_child.value);
+                const kids = allocator.alloc(*const AstNode, src_child.children.len) catch {
+                    allocator.free(val);
+                    allocator.destroy(child);
+                    return error.OutOfMemory;
+                };
+                child.* = .{
+                    .node_type = src_child.node_type,
+                    .value = val,
+                    .children = kids,
+                    .line = src_child.line,
+                    .column = src_child.column,
+                };
+                created.append(allocator, child) catch {
+                    allocator.free(kids);
+                    allocator.free(val);
+                    allocator.destroy(child);
+                    return error.OutOfMemory;
+                };
+                @constCast(pair.dst.children)[i] = child;
+                stack.append(allocator, .{ .src = src_child, .dst = child }) catch return error.OutOfMemory;
+            }
+        }
+        // Buffers are now owned by the shared `created` cleanup only on error;
+        // success cancels all errdefers below.
+        return root;
     }
 
-    // Free a cloned AST node and all its children
+    // Free a cloned AST node and all its children without recursion (#287).
     pub fn destroy(self: *const AstNode, allocator: std.mem.Allocator) void {
-        // Free children first (recursively)
-        for (self.children) |child| {
-            child.destroy(allocator);
+        var stack: std.ArrayListUnmanaged(*const AstNode) = .empty;
+        defer stack.deinit(allocator);
+        stack.append(allocator, self) catch {
+            destroyRecursive(self, allocator);
+            return;
+        };
+        while (stack.pop()) |n| {
+            for (n.children) |child| stack.append(allocator, child) catch {
+                destroyRecursive(child, allocator);
+            };
+            allocator.free(n.children);
+            allocator.free(n.value);
+            allocator.destroy(@constCast(n));
         }
+    }
+
+    fn destroyRecursive(self: *const AstNode, allocator: std.mem.Allocator) void {
+        for (self.children) |child| destroyRecursive(child, allocator);
         allocator.free(self.children);
         allocator.free(self.value);
-        // Cast away const to free (safe because we allocated this)
-        const mutable_self: *AstNode = @constCast(self);
-        allocator.destroy(mutable_self);
+        allocator.destroy(@constCast(self));
     }
 };
 
