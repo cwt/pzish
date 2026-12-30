@@ -2,6 +2,18 @@
 
 pzish keeps its own `pzish-v<semver>` release line (fork baseline: upstream `zish 0.26.4`). The `v0.26.x` entries below are upstream history.
 
+## pzish-v0.3.2
+
+### fixed
+- Portable `ulimit`/`umask` (std.posix RLIMIT_NOFILE + mode_t), `printf` empty `%q` and wide numeric fields (#275, #276).
+- `errtrace` shell-option query, `PIPESTATUS` after status 48, `nocaseglob` Unicode folding, `--help` streaming, shared array subscript bounds and arithmetic-error propagation (#278–#282).
+- `type` keywords, legacy `set option off`, explicit-argument `getopts` with 64-bit OPTIND, and `eval --` space handling (#282).
+- Session/trace/compat hardening (`.ctl` cleanup, usage overflow, monotonic write deadline, FIFO lstat, NUL path validation) and fork-time allocator rebasing for all managed containers (#274, #284).
+- Interactive/vim/history/prompt/sanitize state and overflow fixes, plus portability cleanup (#285–#286).
+- `time` reserved-word prefix: nested `time`, bare `time`/`time -p`, stderr timing reports (#296).
+- Long `&&`/`||` chains no longer hit a 1024-depth traversal cap; AST clone/destroy and traversal are iterative (#287, #297).
+- Performance/architecture cleanups: buffered feat stdin, zero-alloc PATH completion scan, StaticStringMap/stringToEnum tables, SIMD expansion scan, regex/crypto allocation fast paths, comptime seccomp BPF, and feat cleanups (#288–#295).
+
 ## pzish-v0.3.1
 
 ### fixed
