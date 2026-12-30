@@ -18,6 +18,7 @@ const compat = @import("compat.zig");
 /// string (`echo "a << b"`) for a heredoc and miss the real one later in the
 /// script.
 pub fn findOp(command: []const u8) ?usize {
+    if (std.mem.indexOf(u8, command, "<<") == null) return null;
     var i: usize = 0;
     var in_single = false;
     var in_dollar_single = false;
@@ -25,17 +26,6 @@ pub fn findOp(command: []const u8) ?usize {
     var at_word_start = true;
     while (i < command.len) : (i += 1) {
         const c = command[i];
-        // Plain arithmetic `(( 1 << 2 ))` is a shift, not a heredoc (#219).
-        if (i + 1 < command.len and c == '(' and command[i + 1] == '(') {
-            var k = i + 2;
-            var depth: u32 = 2;
-            while (k < command.len and depth > 0) : (k += 1) {
-                if (command[k] == '(') depth += 1 else if (command[k] == ')') depth -= 1;
-            }
-            i = k - 1;
-            at_word_start = false;
-            continue;
-        }
         if (in_dollar_single) {
             if (c == '\\' and i + 1 < command.len) {
                 i += 1;
@@ -50,6 +40,17 @@ pub fn findOp(command: []const u8) ?usize {
             if (c == '\\' and i + 1 < command.len) {
                 i += 1;
             } else if (c == '"') in_double = false;
+            continue;
+        }
+        // Plain arithmetic `(( 1 << 2 ))` is a shift, not a heredoc (#219).
+        if (i + 1 < command.len and c == '(' and command[i + 1] == '(') {
+            var k = i + 2;
+            var depth: u32 = 2;
+            while (k < command.len and depth > 0) : (k += 1) {
+                if (command[k] == '(') depth += 1 else if (command[k] == ')') depth -= 1;
+            }
+            i = k - 1;
+            at_word_start = false;
             continue;
         }
         switch (c) {
