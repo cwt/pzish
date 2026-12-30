@@ -61,19 +61,36 @@ pub fn env(environ_map: *const std.process.Environ.Map, name: []const u8) ?[]con
     return environ_map.get(name);
 }
 
+/// Cached stdin lookahead shared by readStdin/slurpStdin so byte-at-a-time
+/// protocol readers still issue block reads (#291).
+var stdin_cache: [8192]u8 = undefined;
+var stdin_pos: usize = 0;
+var stdin_len: usize = 0;
+
 /// Everything on stdin, read to EOF. Caller owns the slice.
 pub fn slurpStdin(alloc: std.mem.Allocator, io: std.Io) ![]u8 {
-    _ = io;
     var cap: usize = 8192;
     var buf = try alloc.alloc(u8, cap);
     errdefer alloc.free(buf);
     var len: usize = 0;
+    while (stdin_pos < stdin_len) {
+        if (len == cap) {
+            cap *= 2;
+            buf = try alloc.realloc(buf, cap);
+        }
+        const n = @min(cap - len, stdin_len - stdin_pos);
+        @memcpy(buf[len..][0..n], stdin_cache[stdin_pos..][0..n]);
+        len += n;
+        stdin_pos += n;
+    }
+    stdin_pos = 0;
+    stdin_len = 0;
     while (true) {
         if (len == cap) {
             cap *= 2;
             buf = try alloc.realloc(buf, cap);
         }
-        const n = try std.posix.read(0, buf[len..]);
+        const n = std.Io.File.stdin().readStreaming(io, &.{buf[len..]}) catch 0;
         if (n == 0) break;
         len += n;
     }
@@ -459,7 +476,22 @@ pub fn writeFd(io: std.Io, fd: std.posix.fd_t, bytes: []const u8) bool {
 
 /// Read up to `buf.len` bytes from stdin; 0 on EOF/error.
 pub fn readStdin(io: std.Io, buf: []u8) usize {
-    return std.Io.File.stdin().readStreaming(io, &.{buf}) catch 0;
+    if (buf.len == 0) return 0;
+    if (stdin_pos < stdin_len) {
+        const n = @min(buf.len, stdin_len - stdin_pos);
+        @memcpy(buf[0..n], stdin_cache[stdin_pos..][0..n]);
+        stdin_pos += n;
+        return n;
+    }
+    if (buf.len >= stdin_cache.len) return std.Io.File.stdin().readStreaming(io, &.{buf}) catch 0;
+    const got = std.Io.File.stdin().readStreaming(io, &.{stdin_cache[0..]}) catch 0;
+    if (got == 0) return 0;
+    stdin_pos = 0;
+    stdin_len = got;
+    const n = @min(buf.len, got);
+    @memcpy(buf[0..n], stdin_cache[0..n]);
+    stdin_pos = n;
+    return n;
 }
 
 /// Milliseconds on the non-suspending monotonic clock (for deadlines/durations).
