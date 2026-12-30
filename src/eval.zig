@@ -1139,11 +1139,11 @@ fn evaluateEchoBuiltinFast(shell: *Shell, node: *const ast.AstNode) !u8 {
 /// must not mutate inherited arrays (#171).
 fn setPipeStatus(shell: *Shell, status: u8) void {
     if (shell.forked_child) return;
-    if (shell.getArrayAll("PIPESTATUS")) |cur| {
-        if (cur.len == 1 and std.mem.eql(u8, cur[0], &.{status})) return;
-    }
     var b: [4]u8 = undefined;
     const s = std.fmt.bufPrint(&b, "{d}", .{status}) catch "0";
+    if (shell.getArrayAll("PIPESTATUS")) |cur| {
+        if (cur.len == 1 and std.mem.eql(u8, cur[0], s)) return;
+    }
     shell.setArray("PIPESTATUS", &.{s}) catch |err| {
         shell.diagnostics().print("pzish: PIPESTATUS: {}\n", .{err}) catch {};
     };
@@ -5036,6 +5036,7 @@ pub fn setOption(shell: *Shell, name: []const u8, enable: bool) bool {
 
 pub fn isShellOption(shell: *Shell, name: []const u8) bool {
     if (std.mem.eql(u8, name, "errexit")) return shell.opt_errexit;
+    if (std.mem.eql(u8, name, "errtrace")) return shell.opt_errtrace;
     if (std.mem.eql(u8, name, "nounset")) return shell.opt_nounset;
     if (std.mem.eql(u8, name, "xtrace")) return shell.opt_xtrace;
     if (std.mem.eql(u8, name, "noglob")) return shell.opt_noglob;

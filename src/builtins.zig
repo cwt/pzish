@@ -2185,6 +2185,8 @@ fn set(shell: *Shell, args: []const []const u8) !u8 {
         try shell.stdout().print("xtrace\t{s}\n", .{if (shell.opt_xtrace) "on" else "off"});
         try shell.stdout().print("noglob\t{s}\n", .{if (shell.opt_noglob) "on" else "off"});
         try shell.stdout().print("pipefail\t{s}\n", .{if (shell.opt_pipefail) "on" else "off"});
+        try shell.stdout().print("errtrace\t{s}\n", .{if (shell.opt_errtrace) "on" else "off"});
+        try shell.stdout().print("noclobber\t{s}\n", .{if (shell.opt_noclobber) "on" else "off"});
         return 0;
     }
 
