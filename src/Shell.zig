@@ -166,6 +166,7 @@ pub const TrapTable = struct {
             };
             // strip SIG prefix if present
             const sig_name = if (std.mem.startsWith(u8, upper, "SIG")) upper[3..] else upper;
+            if (std.meta.stringToEnum(Signal, sig_name)) |s| return s;
 
             inline for (@import("compat.zig").enumFields(Signal)) |field| {
                 if (std.mem.eql(u8, sig_name, field.name)) {

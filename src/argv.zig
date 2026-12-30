@@ -12,15 +12,15 @@
 const std = @import("std");
 
 pub const Argv = struct {
-    /// `args.len + 1` pointers; the last is the null terminator.
-    ptrs: []?[*:0]const u8,
+    /// `args.len` pointers plus a sentinel null terminator (#292).
+    ptrs: [:null]?[*:0]const u8,
     /// Owned NUL-terminated copies. Empty when the input was already terminated.
     arena: []u8,
     alloc: std.mem.Allocator,
 
     /// The `[*:null]` view `execvpeZ` takes.
     pub fn view(self: Argv) [*:null]const ?[*:0]const u8 {
-        return @ptrCast(self.ptrs.ptr);
+        return self.ptrs.ptr;
     }
 
     pub fn deinit(self: Argv) void {
@@ -32,10 +32,9 @@ pub const Argv = struct {
 /// Build argv from slices that are already NUL-terminated — the parser's tokens
 /// and the expansion output — so only the pointer array is allocated.
 pub fn fromSentinel(alloc: std.mem.Allocator, args: []const [:0]const u8) !Argv {
-    const ptrs = try alloc.alloc(?[*:0]const u8, args.len + 1);
+    const ptrs = try alloc.allocSentinel(?[*:0]const u8, args.len, null);
     errdefer alloc.free(ptrs);
     for (args, 0..) |arg, i| ptrs[i] = arg.ptr;
-    ptrs[args.len] = null;
     return .{ .ptrs = ptrs, .arena = &.{}, .alloc = alloc };
 }
 
@@ -48,7 +47,7 @@ pub fn fromSlices(alloc: std.mem.Allocator, args: []const []const u8) !Argv {
     for (args) |arg| total += arg.len + 1;
     const arena = try alloc.alloc(u8, total);
     errdefer alloc.free(arena);
-    const ptrs = try alloc.alloc(?[*:0]const u8, args.len + 1);
+    const ptrs = try alloc.allocSentinel(?[*:0]const u8, args.len, null);
     errdefer alloc.free(ptrs);
 
     var pos: usize = 0;
@@ -58,6 +57,5 @@ pub fn fromSlices(alloc: std.mem.Allocator, args: []const []const u8) !Argv {
         ptrs[i] = @ptrCast(arena[pos..].ptr);
         pos += arg.len + 1;
     }
-    ptrs[args.len] = null;
     return .{ .ptrs = ptrs, .arena = arena, .alloc = alloc };
 }
