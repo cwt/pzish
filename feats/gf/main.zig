@@ -389,40 +389,26 @@ fn execCapture(init: std.process.Init, argv: [*:null]const ?[*:0]const u8) ?[]u8
     return r.out;
 }
 
-/// sha256 of a file, as 64 hex chars, via sha256sum.
+/// sha256 of a file, as 64 hex chars, computed in-process (#295).
 fn sha256File(init: std.process.Init, path: []const u8) ?[]const u8 {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return null;
-    // GNU coreutils uses sha256sum; DragonFly/BSD use sha256 -q, macOS shasum.
-    const cmds = [_][]const [*:0]const u8{
-        &.{ "env", "sha256sum", "--" },
-        &.{ "env", "sha256", "-q" },
-        &.{ "env", "shasum", "-a", "256" },
-    };
-    var out: ?[]const u8 = null;
-    for (cmds) |cmd| {
-        var argv: [6]?[*:0]const u8 = undefined;
-        for (cmd, 0..) |c, i| argv[i] = c;
-        argv[cmd.len] = p;
-        argv[cmd.len + 1] = null;
-        if (execCapture(init, argv[0 .. cmd.len + 1 :null])) |o| {
-            out = o;
-            break;
-        }
+    const file = std.Io.Dir.cwd().openFile(init.io, path, .{}) catch return null;
+    defer file.close(init.io);
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    var buf: [64 * 1024]u8 = undefined;
+    while (true) {
+        const n = file.readStreaming(init.io, &.{buf[0..]}) catch return null;
+        if (n == 0) break;
+        hasher.update(buf[0..n]);
     }
-    const hex = out orelse return null;
-    if (hex.len < 64) return null;
-    for (hex[0..64]) |c| {
-        if (!std.ascii.isHex(c)) return null;
-    }
-    return hex[0..64];
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    return alloc.dupe(u8, &hex) catch null;
 }
 
 fn rmRf(init: std.process.Init, path: []const u8) void {
-    var z: [4096]u8 = undefined;
-    const p = toZ(&z, path) orelse return;
-    const argv = [_:null]?[*:0]const u8{ "env", "rm", "-rf", "--", p, null };
-    _ = execStatus(init, &argv);
+    _ = init;
+    feat.removeTree(g_io, path);
 }
 
 // ===========================================================================

@@ -108,11 +108,7 @@ fn nowNs(io: std.Io) i128 {
 }
 
 fn nap(io: std.Io) void {
-    const dur: std.Io.Clock.Duration = .{
-        .raw = .fromNanoseconds(@intCast(POLL_NS)),
-        .clock = .awake,
-    };
-    dur.sleep(io) catch {};
+    feat.sleepMs(io, 200);
 }
 
 fn writesFail(io: std.Io, what: []const u8) u8 {

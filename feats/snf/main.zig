@@ -30,7 +30,9 @@ pub fn main(init: std.process.Init) void {
     var w = std.Io.File.stdout().writer(init.io, &ob);
 
     for (argv[1..]) |path| {
+        var size: ?u64 = null;
         if (std.Io.Dir.cwd().statFile(init.io, path, .{})) |st| {
+            size = st.size;
             if (st.size > 1 << 20) {
                 w.interface.print("{s}\ttoo large\n", .{path}) catch {};
                 continue;
@@ -40,11 +42,7 @@ pub fn main(init: std.process.Init) void {
             w.interface.print("{s}\t{s}\n", .{ path, if (err == error.FileTooBig) "too large" else "open" }) catch {};
             continue;
         };
-        // true size from stat
-        var size: u64 = data.len;
-        if (std.Io.Dir.cwd().statFile(init.io, path, .{})) |st| {
-            size = st.size;
-        } else |_| {}
+        const out_size: u64 = size orelse data.len;
 
         // magic: first up to 6 bytes as hex
         var mb: [16]u8 = undefined;
@@ -58,7 +56,7 @@ pub fn main(init: std.process.Init) void {
         }
 
         w.interface.print("{s}\t{d}\t{d}\t{s}\t{s}\n", .{
-            path, size, countLines(data), extensionOf(path), mb[0..ml],
+            path, out_size, countLines(data), extensionOf(path), mb[0..ml],
         }) catch {};
         alloc.free(data);
     }

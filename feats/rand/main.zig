@@ -9,21 +9,6 @@
 const std = @import("std");
 const feat = @import("lib/feat.zig");
 
-/// A seeded xoshiro, seeded from fresh OS entropy so two feats started in the
-/// same millisecond do not draw the same sequence.
-fn rng(io: std.Io) std.Random {
-    var seed: [8]u8 = undefined;
-    std.Io.randomSecure(io, &seed) catch {
-        @memset(&seed, 0);
-    };
-    const prng = struct {
-        var p: std.Random.DefaultPrng = undefined;
-    };
-    prng.p = std.Random.DefaultPrng.init(std.mem.readInt(u64, &seed, .little) ^
-        (@as(u64, @intCast(feat.realMs(io))) << 20));
-    return prng.p.random();
-}
-
 pub fn main(init: std.process.Init) void {
     feat.restoreSigpipe();
     const alloc = init.arena.allocator();
@@ -34,7 +19,8 @@ pub fn main(init: std.process.Init) void {
         std.process.exit(feat.EXIT_USAGE);
     }
 
-    const r = rng(init.io);
+    var entropy = std.Random.IoSource{ .io = init.io };
+    const r = entropy.interface();
 
     if (std.mem.eql(u8, argv[1], "-j") or std.mem.eql(u8, argv[1], "-p")) {
         const pct = std.fmt.parseInt(u32, if (argv.len > 2) argv[2] else "0", 10) catch {
