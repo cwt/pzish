@@ -2,6 +2,11 @@
 
 pzish keeps its own `pzish-v<semver>` release line (fork baseline: upstream `zish 0.26.4`). The `v0.26.x` entries below are upstream history.
 
+## pzish-v0.3.3
+
+### fixed
+- Reserved-word `time` round-2 semantics: consecutive `time`/`!` prefixes collapse into one timing report (any `-p` selects POSIX), bare `time` is restricted to valid list terminators/closers, and `time return` unwinds without printing while `exit`/`break`/`continue` retain reports (#298).
+
 ## pzish-v0.3.2
 
 ### fixed
