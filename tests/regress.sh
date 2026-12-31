@@ -1910,6 +1910,20 @@ same_as_bash "lexer/parser: quote/case-aware substitutions, braces, [[ RHS, keyw
 same_as_bash "time residuals: nested time, stderr timing, bare time (#296)" \
     'time time [[ a = a ]]; echo rc=$?; time for i in 1; do time [[ a = a ]]; echo inner=$?; done; echo rc=$?; x=$(time echo hi); echo "x=[$x]"; time; echo rc=$?; time -p; echo rc=$?'
 
+same_as_bash "time round-2 nested/return/exit reports (#298)" \
+    'time time true; echo rc=$?; time -p time true; echo rc=$?; time ! time true; echo rc=$?; f(){ time return 5; }; f; echo rc=$?; (time exit 3); echo rc=$?'
+
+expect "time nested prints one report and POSIX wins (#298)" 'one=1
+posix=1
+noposix=0' 0 \
+    "'$ZISH' -c 'time time true' 2> n1.err; echo one=\$(grep -c 's total' n1.err); '$ZISH' -c 'time time -p true' 2> n2.err; echo posix=\$(grep -c '^real ' n2.err); echo noposix=\$(grep -c 's total' n2.err); rm -f n1.err n2.err"
+
+expect "bare time only before valid list terminators (#298)" 'rc=2
+rc=2
+rc=2
+rc=2' 0 \
+    "'$ZISH' -c 'time && echo hi' 2>/dev/null; echo rc=\$?; '$ZISH' -c 'time || echo hi' 2>/dev/null; echo rc=\$?; '$ZISH' -c 'time & wait' 2>/dev/null; echo rc=\$?; '$ZISH' -c 'case x in x) time;; esac' 2>/dev/null; echo rc=\$?"
+
 expect "long && and || chains are not depth-capped (#297)" 'ok
 ok' 0 \
     "python3 -c 'print(\"true\" + \" && true\"*2000 + \"; echo ok\")' > c297.sh; '$ZISH' --norc c297.sh; python3 -c 'print(\"true\" + \" || true\"*2000 + \"; echo ok\")' > c297b.sh; '$ZISH' --norc c297b.sh; rm -f c297.sh c297b.sh"

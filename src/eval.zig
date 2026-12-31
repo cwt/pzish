@@ -567,6 +567,9 @@ fn evaluateTimed(shell: *Shell, node: *const ast.AstNode) anyerror!u8 {
     const start_ms = compat.monotonicMs();
     const posix = std.mem.eql(u8, node.value, "-p");
     const code = evaluateAst(shell, node.children[0]) catch |err| {
+        // `return` unwinds a function silently; other control flow (exit,
+        // break, continue, err/loop) still prints the timing report (#298).
+        if (err == error.FunctionReturn) return err;
         printTimed(shell, posix, @as(f64, @floatFromInt(compat.monotonicMs() - start_ms)) / 1000.0);
         return err;
     };

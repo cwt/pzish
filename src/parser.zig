@@ -242,38 +242,47 @@ pub const Parser = struct {
     }
 
     fn parsepipeline(self: *Self) parsererror!*const ast.AstNode {
-        // leading `!` negates the pipeline's exit status
+        // Reserved prefixes: `!` negation and `time`/`time -p`. Collapse
+        // chains of consecutive prefixes at parse time so `time time true`
+        // prints one report and any `-p` in the chain selects POSIX (#296, #298).
         var negate = false;
-        while (self.current_token.ty == .Word and
-            self.current_token.value.len == 1 and self.current_token.value[0] == '!')
-        {
-            negate = !negate;
-            try self.nextToken(); // consume '!'
+        var timed_posix = false;
+        var timed_tok: ?lexer.Token = null;
+        while (true) {
+            if (self.current_token.ty == .Word and
+                self.current_token.value.len == 1 and self.current_token.value[0] == '!')
+            {
+                negate = !negate;
+                try self.nextToken();
+                continue;
+            }
+            if (self.current_token.ty == .Word and
+                std.mem.eql(u8, self.current_token.value, "time") and
+                !self.isBenchOption())
+            {
+                if (timed_tok == null) timed_tok = self.current_token;
+                try self.nextToken();
+                if (self.current_token.ty == .Word and std.mem.eql(u8, self.current_token.value, "-p")) {
+                    timed_posix = true;
+                    try self.nextToken();
+                }
+                continue;
+            }
+            break;
         }
 
-        // `time` is a reserved word prefixing a pipeline, not a builtin taking
-        // argv (#267). Nested `time time ...` works because each prefix consumes
-        // its own token; extended benchmark options keep the builtin path.
-        if (self.current_token.ty == .Word and
-            std.mem.eql(u8, self.current_token.value, "time") and
-            !self.isBenchOption())
-        {
-            const time_tok = self.current_token;
-            try self.nextToken(); // consume 'time'
-            var posix = false;
-            if (self.current_token.ty == .Word and std.mem.eql(u8, self.current_token.value, "-p")) {
-                posix = true;
-                try self.nextToken();
-            }
+        if (timed_tok) |time_tok| {
+            // Bare `time` is valid only before a command-list terminator or a
+            // compound-command closer, not before &&/||/&/;; or pipes (#298).
             const at_end = switch (self.current_token.ty) {
-                .Eof, .NewLine, .Semicolon, .Background, .And, .Or, .RightParen, .RightBrace, .Done, .Fi, .Else, .Elif, .Esac, .Then, .DoubleSemi, .SemiAnd, .SemiSemiAnd => true,
+                .Eof, .NewLine, .Semicolon, .RightParen, .RightBrace, .Done, .Fi, .Else, .Elif, .Esac, .Then => true,
                 else => false,
             };
             const timed_cmd = if (at_end)
                 try self.builder.createnode(.list, "", &[_]*const ast.AstNode{}, time_tok.line, time_tok.column)
             else
                 try self.parsepipeline();
-            const timed = try self.builder.createtimed(timed_cmd, posix, time_tok.line, time_tok.column);
+            const timed = try self.builder.createtimed(timed_cmd, timed_posix, time_tok.line, time_tok.column);
             return if (negate) self.builder.createnegate(timed, timed.line, timed.column) else timed;
         }
 
